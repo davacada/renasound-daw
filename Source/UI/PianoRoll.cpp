@@ -716,6 +716,10 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
     drawTool.setTooltip ("Draw (D): click to write notes, drag to set their length");
     setTool (Tool::Select);
 
+    addAndMakeVisible (scoreButton);
+    scoreButton.setTooltip ("Show this track as sheet music (and print it for other musicians)");
+    scoreButton.onClick = [this] { if (onShowScore) onShowScore(); };
+
     addAndMakeVisible (clearNotes);
     clearNotes.onClick = [this]
     {
@@ -802,6 +806,7 @@ void PianoRoll::resized()
     drawTool.setBounds (bar.removeFromLeft (70));
     bar.removeFromLeft (14);
     clearNotes.setBounds (bar.removeFromRight (64)); bar.removeFromRight (6);
+    scoreButton.setBounds (bar.removeFromRight (64)); bar.removeFromRight (6);
     quantize.setBounds (bar.removeFromRight (80));   bar.removeFromRight (6);
     snapBox.setBounds (bar.removeFromRight (100));   bar.removeFromRight (6);
     preset.setBounds (bar.removeFromRight (140));    bar.removeFromRight (6);

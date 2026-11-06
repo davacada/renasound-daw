@@ -6,6 +6,18 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.16: sheet music and Open Recent
+
+- **Score**: in the editor, press **Score** (next to Quantize) to see the track as sheet music.
+  - Played notes are rounded to a rhythm (1/8, 1/16 or 1/32), and the gaps become rests. Long notes are tied over beats and bar lines the way musicians read them, and a note let go a hair early is still written legato.
+  - The clef is chosen from the notes: treble, bass, both staves for piano parts, or drum notation (kick, snare, hi-hats, cymbals and toms in their usual places). You can also pick it, including guitar's octave-down treble clef.
+  - The key signature comes from the notes (or pick it), and notes are spelled in the key with accidentals once per bar.
+  - Eighths and sixteenths are beamed by the beat. Runs of empty bars become multi-bar rests.
+  - **Transpose for**: Bb instruments (trumpet, clarinet, tenor sax), Eb alto and baritone sax, F horn, or an octave up for guitar and bass.
+  - The playhead runs through the music while it plays. Click anywhere in the music to move the playhead there.
+- **Print / PDF**: makes a PDF of this part, or of every part each on its own pages, on A4 or US Letter. Each part has the song's title, the part's name, the tempo and page numbers. The PDF opens straight away, so you can print it or send it to the band.
+- **File > Open Recent**: the last 12 projects, MIDI files and imported Mixcraft / Ableton projects you opened or saved (also in the Dock / taskbar's recent list). "Clear the list" empties it.
+
 ## What's new in 0.15: imports match the sound
 
 - **Projects (Mixcraft, Ableton Live)**: every instrument track now gets the closest sound RENASOUND can find, and the import report lists what each track got and why.
@@ -320,6 +332,8 @@ Source/
   SoundMatch.*        picks the closest sound for imported tracks (plugins, names, General MIDI, notes)
   MidiImport.*        reads MIDI files
   AudioFit.*          tempo and key detection, time-stretch and pitch-shift to fit audio to the song
+  Score.*             sheet music: rhythm, spelling, beaming, page layout; draws on screen and into PDF
+  UI/ScoreView.*      the Score view in the editor and printing
   SynthFx.cpp         RENASYNTH: oscillators, filters, envelopes, 2 LFOs, mod matrix, its panel
   MultiSampler.*      the Multi Sampler: name mapping, SFZ, SoundFont (SF2), zones / layers / round robins, its panel
   NcwReader.h         reads NCW sample files

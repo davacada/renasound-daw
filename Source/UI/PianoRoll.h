@@ -34,6 +34,8 @@ public:
     Tool tool = Tool::Select;
     void setTool (Tool);
 
+    std::function<void()> onShowScore;   // the Score button
+
     ClipPtr clip;
     TrackPtr track;
     AppContext& ctx;
@@ -45,7 +47,7 @@ private:
     std::unique_ptr<Grid> grid;
     juce::ScrollBar hScroll { false }, vScroll { true };
     juce::ComboBox preset, snapBox;
-    juce::TextButton quantize { "Quantize" }, clearNotes { "Clear" };
+    juce::TextButton quantize { "Quantize" }, clearNotes { "Clear" }, scoreButton { "Score" };
     EditorRuler ruler { ctx };
     IconButton playClip { "Play clip", IconButton::Icon::Play };
 

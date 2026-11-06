@@ -184,11 +184,26 @@ MainComponent::MainComponent()
     {
         auto c = project.findClip (clipId);
         if (c == nullptr) return;
-        if (c->type == Clip::Type::Midi) pianoRoll.showClip (clipId);
+        TrackPtr owner;
+        project.findClip (clipId, &owner);
+        if (c->type == Clip::Type::Midi) { pianoRoll.showClip (clipId); if (owner != nullptr) scoreView.showTrack (owner->id); }
         else                             pitchEditor.showClip (clipId);
         editorPanel.showAudio (c->type == Clip::Type::Audio);
         tabs.setCurrentTabIndex (0);
     };
+    // the score: the selected instrument track as sheet music, in place of the piano roll
+    pianoRoll.onShowScore = [this]
+    {
+        if (pianoRoll.track != nullptr) scoreView.showTrack (pianoRoll.track->id);
+        else if (auto t = project.findTrack (ctx.selectedTrackId)) scoreView.showTrack (t->id);
+        editorPanel.showScore (true);
+    };
+    scoreView.onShowPianoRoll = [this] { editorPanel.showScore (false); };
+    scoreView.fallbackTitle = [this] { return suggestedProjectName; };
+    scoreView.notify = [this] (const juce::String& t) { notice.show (t); resized(); };
+
+    recentFiles.setMaxNumberOfItems (12);
+    recentFiles.restoreFromString (engine.pluginHost.settings->getValue ("recentFiles"));
     ctx.renameTrack = [this] (int id) { renameTrack (id); };
     ctx.openDevice = [this] (int id, FxPtr slot, bool instrument) { openDevice (id, std::move (slot), instrument); };
     ctx.showInMixer = [this] (int id) { showInMixer (id); };
@@ -211,6 +226,8 @@ MainComponent::MainComponent()
     logo = juce::ImageCache::getFromMemory (BinaryData::logo_mark_png, BinaryData::logo_mark_pngSize);
     ctx.onSelectionChanged = [this]
     {
+        if (auto t = project.findTrack (ctx.selectedTrackId); t != nullptr && t->type == Track::Type::Instrument)
+            scoreView.showTrack (t->id);
         if (auto c = project.findClip (ctx.selectedClipId))
         {
             if (c->type == Clip::Type::Midi) pianoRoll.showClip (c->id);
@@ -660,7 +677,7 @@ void MainComponent::openProject()
     {
         chooser = std::make_unique<juce::FileChooser> ("Open a RENASOUND, Ableton Live or Mixcraft project",
                                                        juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Renasound"),
-                                                       "*.renasound;*.als;*.mx4;*.mx5;*.mx6;*.mx7;*.mx8;*.mx9;*.mx10;*.mx11;*.mx12");
+                                                       "*.renasound;*.als;*.mid;*.midi;*.kar;*.mx4;*.mx5;*.mx6;*.mx7;*.mx8;*.mx9;*.mx10;*.mx11;*.mx12");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc)
         {
@@ -671,8 +688,43 @@ void MainComponent::openProject()
     });
 }
 
+void MainComponent::rememberRecent (const juce::File& f)
+{
+    if (! f.existsAsFile()) return;
+    recentFiles.addFile (f);
+    juce::RecentlyOpenedFilesList::registerRecentFileNatively (f);
+    engine.pluginHost.settings->setValue ("recentFiles", recentFiles.toString());
+    engine.pluginHost.settings->saveIfNeeded();
+}
+
+void MainComponent::menuItemSelected (int id, int)
+{
+    if (id == clearRecentId)
+    {
+        recentFiles.clear();
+        engine.pluginHost.settings->setValue ("recentFiles", recentFiles.toString());
+        engine.pluginHost.settings->saveIfNeeded();
+        menuItemsChanged();
+        return;
+    }
+    if (id >= recentMenuBase && id < recentMenuBase + 100)
+    {
+        const auto f = recentFiles.getFile (id - recentMenuBase);
+        if (! f.existsAsFile())
+        {
+            showMessage ("Can't find it", "\"" + f.getFullPathName() + "\" has been moved or deleted.");
+            recentFiles.removeFile (f);
+            engine.pluginHost.settings->setValue ("recentFiles", recentFiles.toString());
+            menuItemsChanged();
+            return;
+        }
+        askToSaveThen ([this, f] { if (! loadProjectFile (f)) showMessage ("Couldn't open project", "That file isn't a RENASOUND, Ableton Live or Mixcraft project, or a MIDI file."); });
+    }
+}
+
 bool MainComponent::loadProjectFile (const juce::File& f)
 {
+    rememberRecent (f);
     if (isMidiFile (f))
     {
         soundmatch::setInstalledPlugins (engine.pluginHost.knownPlugins.getTypes());
@@ -876,6 +928,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool)> done)
     if (! saveAs && project.file != juce::File())
     {
         const bool ok = project.save (project.file);
+        if (ok) rememberRecent (project.file);
         if (! ok) showMessage ("Couldn't save", "Renasound couldn't write " + project.file.getFullPathName());
         if (done) done (ok);
         return;
@@ -891,6 +944,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool)> done)
         if (f == juce::File()) { if (done) done (false); return; }
         f = f.withFileExtension ("renasound");
         const bool ok = project.save (f);
+        if (ok) rememberRecent (f);
         if (! ok) showMessage ("Couldn't save", "Renasound couldn't write " + f.getFullPathName());
         if (done) done (ok);
     });
@@ -1145,6 +1199,13 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
     {
         case 0:
             m.addCommandItem (cm, cmdNew); m.addCommandItem (cm, cmdOpen);
+            {
+                juce::PopupMenu recent;
+                recentFiles.removeNonExistentFiles();
+                recentFiles.createPopupMenuItems (recent, recentMenuBase, false, true);
+                if (recentFiles.getNumFiles() > 0) { recent.addSeparator(); recent.addItem (clearRecentId, "Clear the list"); }
+                m.addSubMenu ("Open Recent", recent, recentFiles.getNumFiles() > 0);
+            }
             m.addSeparator();
             m.addCommandItem (cm, cmdSave); m.addCommandItem (cm, cmdSaveAs);
             m.addSeparator();

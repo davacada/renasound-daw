@@ -6,6 +6,7 @@
 #include "../Source/MixcraftImport.h"
 #include "../Source/MidiImport.h"
 #include "../Source/AudioFit.h"
+#include "../Source/Score.h"
 #include "../Source/SoundMatch.h"
 #include "../Source/AbletonImport.h"
 #include "../Source/Drums.h"
@@ -1749,6 +1750,91 @@ int main (int argc, char** argv)
     }
 
     // RenderTest --match [gm.sf2] [mixcraft projects...]: sound matching from names, notes, MIDI files
+    // RenderTest --score outdir: engrave test parts to PNG (screen drawing) and PDF (print)
+    if (argc >= 3 && juce::String (argv[1]) == "--score")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        namespace sc = rs::score;
+        const juce::File dir (argv[2]);
+        dir.createDirectory();
+        bool ok = true;
+        auto expect = [&ok] (const juce::String& what, bool cond) { std::cout << (cond ? "  ok   " : "  FAIL ") << what << "\n"; ok = ok && cond; };
+
+        auto note = [] (int p, double s, double l) { rs::MidiNote n; n.pitch = p; n.start = s; n.length = l; return n; };
+        // a melody in G major: quarters, eighths, sixteenths, a dotted quarter, a tie over the bar, a C# (accidental), a rest
+        sc::Part melody; melody.name = "Flute";
+        double t = 0;
+        for (auto [p, l] : std::vector<std::pair<int, double>> { { 67, 1 }, { 71, 0.5 }, { 74, 0.5 }, { 72, 0.25 }, { 71, 0.25 }, { 69, 0.25 }, { 67, 0.25 }, { 66, 1 },
+                                                                 { 67, 1.5 }, { 69, 0.5 }, { 71, 1 }, { 73, 1 }, { 74, 3 }, { -1, 1 }, { 79, 0.75 }, { 78, 0.25 }, { 76, 2 }, { 74, 2 } })
+        {
+            if (p > 0) melody.notes.push_back (note (p, t, l));
+            t += l;
+        }
+        melody.notes.push_back (note (67, 16, 6));   // held over a bar line
+        sc::Part piano; piano.name = "Piano";
+        for (int bar = 0; bar < 6; ++bar)
+        {
+            static const int roots[6] = { 43, 48, 50, 43, 40, 50 };
+            const int r = roots[bar];
+            piano.notes.push_back (note (r, bar * 4.0, 2)); piano.notes.push_back (note (r + 7, bar * 4.0 + 2, 2));
+            for (int k : { 12, 16, 19 }) piano.notes.push_back (note (r + 12 + k, bar * 4.0, 1.5));
+            for (int k : { 12, 16, 19 }) piano.notes.push_back (note (r + 12 + k, bar * 4.0 + 2, 2));
+        }
+        piano.notes.push_back (note (72, 1.5, 0.5)); piano.notes.push_back (note (74, 1.5, 0.5));   // a second (heads either side)
+        sc::Part drums; drums.name = "Drums"; drums.drums = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            drums.notes.push_back (note (42, i * 0.5, 0.25));
+            if (i % 4 == 0) drums.notes.push_back (note (36, i * 0.5, 0.25));
+            if (i % 4 == 2) drums.notes.push_back (note (38, i * 0.5, 0.25));
+        }
+        drums.notes.push_back (note (49, 0, 1));
+
+        struct Case { sc::Part part; sc::Options opt; const char* file; int expectClef; int expectKey; };
+        sc::Options o;
+        sc::Options bb = o; bb.transpose = 2;
+        std::vector<Case> cases = { { melody, o, "melody", 1, 1 }, { piano, o, "piano", 3, 1 }, { drums, o, "drums", 5, 0 }, { melody, bb, "melody-bb", 1, 3 } };
+        for (auto& cs : cases)
+        {
+            sc::Engraver eng (cs.part, cs.opt, 4, 96, 32);
+            sc::Engraver::PageSpec spec;
+            spec.width = 900; spec.height = 0; spec.margin = 30; spec.staffSpace = 8;
+            spec.title = "Test Song"; spec.subtitle = "made with RENASOUND"; spec.footer = false;
+            eng.layout (spec);
+            const int h = (int) eng.pageHeight (0);
+            juce::Image img (juce::Image::RGB, 900, h, true);
+            {
+                juce::Graphics g (img);
+                g.fillAll (juce::Colour (0xfffbf8f1));
+                sc::GraphicsCanvas canvas (g);
+                eng.drawPage (canvas, 0, juce::Colour (0xff1a1a1a));
+                // the playhead at beat 5
+                juce::Point<float> pt; float ph = 0;
+                if (eng.beatToPoint (5.0, pt, ph)) { g.setColour (juce::Colours::orange); g.fillRect (pt.x - 1, pt.y, 2.0f, ph); }
+            }
+            auto f = dir.getChildFile (juce::String (cs.file) + ".png");
+            f.deleteFile();
+            juce::FileOutputStream os (f);
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            std::cout << "  " << cs.file << ": clef " << eng.clefUsed() << ", key " << eng.keyFifths() << ", " << eng.numBars() << " bars\n";
+            expect (juce::String (cs.file) + " clef", eng.clefUsed() == cs.expectClef);
+            expect (juce::String (cs.file) + " key", eng.keyFifths() == cs.expectKey);
+            juce::Point<float> pt; float ph;
+            expect (juce::String (cs.file) + " beat <-> point", eng.beatToPoint (4.0, pt, ph) && std::abs (eng.pointToBeat (pt + juce::Point<float> (1, ph / 2)) - 4.0) < 0.6);
+
+            // the same on A4 pages, as a PDF
+            sc::PdfDocument pdf (595.28f, 841.89f);
+            sc::Engraver::PageSpec ps;
+            ps.title = "Test Song"; ps.subtitle = "made with RENASOUND";
+            eng.layout (ps);
+            for (int pg = 0; pg < eng.numPages(); ++pg) eng.drawPage (pdf.newPage(), pg, juce::Colours::black);
+            auto pf = dir.getChildFile (juce::String (cs.file) + ".pdf");
+            expect (juce::String (cs.file) + " pdf saved", pdf.save (pf, "Test Song"));
+        }
+        std::cout << (ok ? "SCORE OK\n" : "SCORE FAILED\n");
+        return ok ? 0 : 1;
+    }
+
     // RenderTest --fit [audio files...]: tempo / key detection and stretching
     if (argc >= 2 && juce::String (argv[1]) == "--fit")
     {

@@ -1,6 +1,7 @@
 #pragma once
 #include "UI/TimelineView.h"
 #include "UI/PianoRoll.h"
+#include "UI/ScoreView.h"
 #include "UI/PitchEditor.h"
 #include "UI/MixerView.h"
 #include "UI/LibraryPanel.h"
@@ -55,7 +56,7 @@ public:
     // MenuBarModel
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex (int, const juce::String&) override;
-    void menuItemSelected (int, int) override {}
+    void menuItemSelected (int, int) override;
 
 private:
     AudioCache audioCache;
@@ -92,14 +93,20 @@ private:
     PitchEditor pitchEditor { ctx, pitchService };
 
     // The Editor tab: piano roll for MIDI clips, pitch editor for audio clips
+    ScoreView scoreView { ctx };
     struct EditorPanel : juce::Component
     {
-        EditorPanel (juce::Component& a, juce::Component& b) : midi (a), audio (b) { addAndMakeVisible (midi); addChildComponent (audio); }
-        void showAudio (bool yes) { midi.setVisible (! yes); audio.setVisible (yes); }
-        void resized() override { midi.setBounds (getLocalBounds()); audio.setBounds (getLocalBounds()); }
+        EditorPanel (juce::Component& a, juce::Component& b, juce::Component& c) : midi (a), audio (b), score (c)
+        { addAndMakeVisible (midi); addChildComponent (audio); addChildComponent (score); }
+        void showAudio (bool yes) { audioShown = yes; update(); }
+        void showScore (bool yes) { scoreShown = yes; update(); }
+        void update() { audio.setVisible (audioShown); midi.setVisible (! audioShown && ! scoreShown); score.setVisible (! audioShown && scoreShown); }
+        void resized() override { midi.setBounds (getLocalBounds()); audio.setBounds (getLocalBounds()); score.setBounds (getLocalBounds()); }
         juce::Component& midi;
         juce::Component& audio;
-    } editorPanel { pianoRoll, pitchEditor };
+        juce::Component& score;
+        bool audioShown = false, scoreShown = false;
+    } editorPanel { pianoRoll, pitchEditor, scoreView };
     MixerView mixer { ctx };
     LibraryPanel library { ctx };
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
@@ -132,6 +139,11 @@ private:
     void applyImport (DawImport&, const juce::File& source);
     void addMidiFile (const juce::File&, double beat);   // into the current song (or as the song, if it's empty)
     juce::String fitClipToSong (int clipId, bool automatic);
+
+    // File > Open Recent
+    juce::RecentlyOpenedFilesList recentFiles;
+    void rememberRecent (const juce::File&);
+    static constexpr int recentMenuBase = 9000, clearRecentId = 8999;
 
     // a short note at the top of the timeline that fades away by itself
     class Notice : public juce::Component, private juce::Timer
