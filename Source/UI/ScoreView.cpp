@@ -46,6 +46,16 @@ public:
     {
         // space / Tab: the next note; "-": a syllable of a longer word, then the next note;
         // Return: done; Escape: leave it as it was; shift+Tab: the note before
+        if (owner.chordBeat >= 0)
+        {
+            // chord symbols: space / Tab the next slot, shift+Tab the one before, Return done
+            if (k == juce::KeyPress::spaceKey || (k.getKeyCode() == juce::KeyPress::tabKey && ! k.getModifiers().isShiftDown()))
+            { owner.commitChord (getText().trim(), 1); return true; }
+            if (k.getKeyCode() == juce::KeyPress::tabKey) { owner.commitChord (getText().trim(), -1); return true; }
+            if (k == juce::KeyPress::returnKey) { owner.commitChord (getText().trim(), 0); return true; }
+            if (k == juce::KeyPress::escapeKey) { owner.chordBeat = -1; setVisible (false); owner.viewport.getViewedComponent()->grabKeyboardFocus(); return true; }
+            return juce::TextEditor::keyPressed (k);
+        }
         if (k == juce::KeyPress::spaceKey || (k.getKeyCode() == juce::KeyPress::tabKey && ! k.getModifiers().isShiftDown()))
         { owner.commitLyric (getText().trim(), 1); return true; }
         if (k.getKeyCode() == juce::KeyPress::tabKey) { owner.commitLyric (getText().trim(), -1); return true; }
@@ -56,7 +66,8 @@ public:
     }
     void focusLost (FocusChangeType) override
     {
-        if (isVisible() && owner.lyricNote.first >= 0) owner.commitLyric (getText().trim(), 0);
+        if (isVisible() && owner.chordBeat >= 0) owner.commitChord (getText().trim(), 0);
+        else if (isVisible() && owner.lyricNote.first >= 0) owner.commitLyric (getText().trim(), 0);
     }
     ScoreView& owner;
 };
@@ -106,7 +117,8 @@ public:
         hover = e.position;
         if (owner.tool == Tool::Add) repaint();
         const bool overNote = owner.engraver != nullptr && owner.engraver->noteAt (e.position) >= 0;
-        setMouseCursor (owner.tool == Tool::Add ? juce::MouseCursor::CrosshairCursor
+        setMouseCursor (owner.tool == Tool::Chords ? juce::MouseCursor::IBeamCursor
+                        : owner.tool == Tool::Add ? juce::MouseCursor::CrosshairCursor
                         : overNote ? (owner.tool == Tool::Lyrics ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::UpDownResizeCursor)
                         : juce::MouseCursor::NormalCursor);
     }
@@ -129,6 +141,12 @@ public:
         if (owner.tool == Tool::Lyrics)
         {
             if (n >= 0) owner.editLyric (n);
+            return;
+        }
+        if (owner.tool == Tool::Chords)
+        {
+            double beat = 0; juce::String shown; juce::Rectangle<float> area;
+            if (owner.engraver->chordSlotAt (e.position, beat, shown, area)) owner.editChord (beat, shown, area);
             return;
         }
         if (n >= 0)
@@ -252,15 +270,12 @@ ScoreView::ScoreView (AppContext& c) : ctx (c)
     swing.setTooltip ("Swung eighths (long-short) are written as plain eighths with \"Swing\" on top");
     swing.onChange = [this] { options().swing = swing.getSelectedId() - 1; dirty = true; };
 
-    addAndMakeVisible (tripletsToggle);
-    tripletsToggle.setTooltip ("Write triplets where the notes fall in threes");
-    tripletsToggle.onClick = [this] { options().triplets = tripletsToggle.getToggleState(); dirty = true; };
-    addAndMakeVisible (dynamicsToggle);
-    dynamicsToggle.setTooltip ("pp to ff, and getting louder / softer, from how hard the notes are played");
-    dynamicsToggle.onClick = [this] { options().dynamics = dynamicsToggle.getToggleState(); dirty = true; };
+    addAndMakeVisible (showButton);
+    showButton.setTooltip ("What the score shows: triplets, dynamics, articulations, slurs, chord symbols, lyrics");
+    showButton.onClick = [this] { showOptionsMenu(); };
 
     // tools
-    for (auto* b : { &selectTool, &addTool, &lyricsTool })
+    for (auto* b : { &selectTool, &addTool, &lyricsTool, &chordsTool })
     {
         addAndMakeVisible (*b);
         b->setClickingTogglesState (false);
@@ -272,6 +287,15 @@ ScoreView::ScoreView (AppContext& c) : ctx (c)
     selectTool.onClick = [this] { setTool (Tool::Select); };
     addTool.onClick = [this] { setTool (Tool::Add); };
     lyricsTool.onClick = [this] { setTool (Tool::Lyrics); };
+    chordsTool.setTooltip ("Click above the staff and type a chord symbol (Am7, F/C ...). Space or Tab goes to the next slot; \"-\" hides one; empty brings back the one RENASOUND found");
+    chordsTool.onClick = [this] { setTool (Tool::Chords); };
+    for (auto* b : { &staccatoButton, &accentButton, &slurButton }) addAndMakeVisible (*b);
+    staccatoButton.setTooltip ("Staccato on / off for the selected notes (plays them short)");
+    accentButton.setTooltip ("Accent on / off for the selected notes (plays them harder)");
+    slurButton.setTooltip ("Slur the selected notes (plays them legato), or take the slur off");
+    staccatoButton.onClick = [this] { toggleStaccato(); };
+    accentButton.onClick = [this] { toggleAccent(); };
+    slurButton.onClick = [this] { toggleSlur(); };
     for (int i = 0; i < 5; ++i)
     {
         auto& b = lengthButtons[i];
@@ -314,8 +338,6 @@ void ScoreView::refreshControls()
     for (int i = 0; i < (int) std::size (transposeValues); ++i)
         if (transposeValues[i] == o.transpose) transpose.setSelectedId (i + 1, juce::dontSendNotification);
     swing.setSelectedId (o.swing + 1, juce::dontSendNotification);
-    tripletsToggle.setToggleState (o.triplets, juce::dontSendNotification);
-    dynamicsToggle.setToggleState (o.dynamics, juce::dontSendNotification);
 }
 
 void ScoreView::setTool (Tool t)
@@ -324,12 +346,18 @@ void ScoreView::setTool (Tool t)
     selectTool.setToggleState (t == Tool::Select, juce::dontSendNotification);
     addTool.setToggleState (t == Tool::Add, juce::dontSendNotification);
     lyricsTool.setToggleState (t == Tool::Lyrics, juce::dontSendNotification);
+    chordsTool.setToggleState (t == Tool::Chords, juce::dontSendNotification);
     for (int i = 0; i < 5; ++i) lengthButtons[i].setToggleState (t == Tool::Add && i == addLength, juce::dontSendNotification);
-    hint.setText (t == Tool::Add    ? "Click on the staff to write a note. Right-click a note to remove it."
+    hint.setText (t == Tool::Chords ? "Click above the staff and type a chord. Space / Tab: next. \"-\" hides one."
+                : t == Tool::Add    ? "Click on the staff to write a note. Right-click a note to remove it."
                 : t == Tool::Lyrics ? "Click a note, type, then space / Tab for the next note (\"-\" splits a word)."
                                     : "Drag notes up or down. Arrows: semitone (shift: octave). Delete removes. Double-click: lyric.",
                   juce::dontSendNotification);
-    if (t != Tool::Lyrics && lyricEditor != nullptr && lyricEditor->isVisible()) commitLyric (lyricEditor->getText().trim(), 0);
+    if (lyricEditor != nullptr && lyricEditor->isVisible())
+    {
+        if (chordBeat >= 0 && t != Tool::Chords) commitChord (lyricEditor->getText().trim(), 0);
+        else if (lyricNote.first >= 0 && t != Tool::Lyrics) commitLyric (lyricEditor->getText().trim(), 0);
+    }
     sheet->repaint();
 }
 
@@ -364,6 +392,7 @@ void ScoreView::rebuild()
     }
     part = score::partForTrack (ctx.project, *t);
     engraver = std::make_unique<score::Engraver> (part, options(), ctx.project.beatsPerBar, ctx.project.bpm, ctx.project.getEndBeat());
+    engraver->setHarmony (harmonyNotes(), ctx.project.chordSymbols);
     score::Engraver::PageSpec spec;
     spec.width = (float) juce::jmax (520, viewport.getMaximumVisibleWidth());
     spec.height = 0;
@@ -411,9 +440,12 @@ void ScoreView::resized()
     addTool.setBounds (tools.removeFromLeft (80)); tools.removeFromLeft (2);
     for (auto& b : lengthButtons) { b.setBounds (tools.removeFromLeft (40)); tools.removeFromLeft (2); }
     dottedButton.setBounds (tools.removeFromLeft (56)); tools.removeFromLeft (4);
-    lyricsTool.setBounds (tools.removeFromLeft (64)); tools.removeFromLeft (12);
-    dynamicsToggle.setBounds (tools.removeFromRight (92));
-    tripletsToggle.setBounds (tools.removeFromRight (84)); tools.removeFromRight (4);
+    lyricsTool.setBounds (tools.removeFromLeft (58)); tools.removeFromLeft (2);
+    chordsTool.setBounds (tools.removeFromLeft (60)); tools.removeFromLeft (10);
+    staccatoButton.setBounds (tools.removeFromLeft (68)); tools.removeFromLeft (2);
+    accentButton.setBounds (tools.removeFromLeft (58)); tools.removeFromLeft (2);
+    slurButton.setBounds (tools.removeFromLeft (44)); tools.removeFromLeft (10);
+    showButton.setBounds (tools.removeFromRight (70)); tools.removeFromRight (6);
     swing.setBounds (tools.removeFromRight (150)); tools.removeFromRight (8);
     hint.setBounds (tools);
 
@@ -667,10 +699,181 @@ void ScoreView::commitLyric (const juce::String& text, int moveBy)
     else sheet->grabKeyboardFocus();
 }
 
+// ---- what the score shows ---------------------------------------------------------
+void ScoreView::showOptionsMenu()
+{
+    auto& o = options();
+    juce::PopupMenu m;
+    m.addItem (1, "Triplets", true, o.triplets);
+    m.addItem (2, "Dynamics (pp - ff, hairpins)", true, o.dynamics);
+    m.addItem (3, "Articulations (staccato, accents)", true, o.articulations);
+    m.addItem (4, "Slurs", true, o.slurs);
+    m.addItem (5, "Chord symbols", true, o.chords);
+    m.addItem (6, "Lyrics", true, o.lyrics);
+    m.addItem (7, "Multi-bar rests", true, o.multiRests);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&showButton), [this] (int r)
+    {
+        auto& op = options();
+        switch (r)
+        {
+            case 1: op.triplets = ! op.triplets; break;
+            case 2: op.dynamics = ! op.dynamics; break;
+            case 3: op.articulations = ! op.articulations; break;
+            case 4: op.slurs = ! op.slurs; break;
+            case 5: op.chords = ! op.chords; break;
+            case 6: op.lyrics = ! op.lyrics; break;
+            case 7: op.multiRests = ! op.multiRests; break;
+            default: return;
+        }
+        dirty = true;
+    });
+}
+
+std::vector<MidiNote> ScoreView::harmonyNotes() const
+{
+    std::vector<MidiNote> out;
+    for (auto& t : ctx.project.tracks)
+    {
+        if (t->type != Track::Type::Instrument || t->mute) continue;
+        const auto p = score::partForTrack (ctx.project, *t);
+        if (p.drums) continue;
+        out.insert (out.end(), p.notes.begin(), p.notes.end());
+    }
+    return out;
+}
+
+// ---- articulations: set by changing how the notes are played --------------------
+double ScoreView::gapAfter (int i) const
+{
+    const double t0 = part.notes[(size_t) i].start;
+    for (auto& n : part.notes) if (n.start > t0 + 1.0e-3) return n.start - t0;
+    return 1.0;
+}
+
+void ScoreView::toggleStaccato()
+{
+    const auto sel = selectedIndices();
+    if (sel.empty() || engraver == nullptr) { if (notify) notify ("Select some notes first (Select tool)."); return; }
+    bool allOn = true;
+    for (int i : sel) if (! (engraver->marks (i) & score::Engraver::staccato)) allOn = false;
+    ctx.project.beginEdit();
+    {
+        const juce::ScopedLock sl (ctx.project.lock);
+        for (int i : sel)
+            if (auto* n = noteFor (part.refs[(size_t) i]))
+            {
+                const double gap = std::min (1.0, gapAfter (i));
+                n->length = allOn ? gap * 0.95 : std::max (0.06, std::min (n->length, gap * 0.3));
+            }
+    }
+    ctx.project.changed();
+    rebuild();
+}
+
+void ScoreView::toggleAccent()
+{
+    const auto sel = selectedIndices();
+    if (sel.empty() || engraver == nullptr) { if (notify) notify ("Select some notes first (Select tool)."); return; }
+    bool allOn = true;
+    for (int i : sel) if (! (engraver->marks (i) & score::Engraver::accent)) allOn = false;
+    ctx.project.beginEdit();
+    {
+        const juce::ScopedLock sl (ctx.project.lock);
+        for (int i : sel)
+        {
+            // how hard the neighbours are played
+            float sum = 0; int count = 0;
+            for (int j = 0; j < (int) part.notes.size(); ++j)
+                if (! sel.count (j) && std::abs (part.notes[(size_t) j].start - part.notes[(size_t) i].start) <= 2.0) { sum += part.notes[(size_t) j].velocity; ++count; }
+            const float around = count > 0 ? sum / count : 0.65f;
+            if (auto* n = noteFor (part.refs[(size_t) i]))
+                n->velocity = allOn ? around : juce::jlimit (0.0f, 1.0f, std::max (around + 0.3f, 0.8f));
+        }
+    }
+    ctx.project.changed();
+    rebuild();
+}
+
+void ScoreView::toggleSlur()
+{
+    const auto sel = selectedIndices();
+    if (sel.size() < 3 || engraver == nullptr) { if (notify) notify ("Select three or more notes in a row to slur them."); return; }
+    bool allOn = true;
+    for (int i : sel) if (! (engraver->marks (i) & score::Engraver::slurred)) allOn = false;
+    std::vector<int> order (sel.begin(), sel.end());
+    std::sort (order.begin(), order.end(), [this] (int a, int b) { return part.notes[(size_t) a].start < part.notes[(size_t) b].start; });
+    ctx.project.beginEdit();
+    {
+        const juce::ScopedLock sl (ctx.project.lock);
+        for (size_t k = 0; k + 1 < order.size(); ++k)
+        {
+            const double next = part.notes[(size_t) order[k + 1]].start - part.notes[(size_t) order[k]].start;
+            if (next <= 1.0e-3) continue;
+            if (auto* n = noteFor (part.refs[(size_t) order[k]]))
+                n->length = allOn ? next * 0.75 : next + 0.02;   // legato: held into the next note
+        }
+    }
+    ctx.project.changed();
+    rebuild();
+}
+
+// ---- chord symbols ---------------------------------------------------------------
+void ScoreView::editChord (double beat, const juce::String& shown, juce::Rectangle<float> area)
+{
+    if (lyricEditor->isVisible() && lyricNote.first >= 0) commitLyric (lyricEditor->getText().trim(), 0);
+    chordBeat = beat;
+    lyricEditor->setText (shown, false);
+    lyricEditor->setBounds (area.toNearestInt().withSizeKeepingCentre (juce::jmax (80, area.toNearestInt().getWidth()), 24));
+    lyricEditor->setVisible (true);
+    lyricEditor->grabKeyboardFocus();
+    lyricEditor->selectAll();
+    sheet->repaint();
+}
+
+void ScoreView::commitChord (const juce::String& typedText, int moveBy)
+{
+    const double beat = chordBeat;
+    chordBeat = -1;
+    lyricEditor->setVisible (false);
+    if (beat < 0 || engraver == nullptr) return;
+
+    // typed for the part as written: store it at concert pitch
+    const bool flats = engraver->keyFifths() < 0;
+    juce::String text = typedText.removeCharacters (" ");
+    if (text.isNotEmpty() && text != "-") text = score::transposeChordSymbol (text, -options().transpose, flats);
+
+    auto it = ctx.project.chordSymbols.find (beat);
+    const juce::String before = it != ctx.project.chordSymbols.end() ? it->second : juce::String();
+    if (text != before)
+    {
+        ctx.project.beginEdit();
+        {
+            const juce::ScopedLock sl (ctx.project.lock);
+            if (text.isEmpty()) ctx.project.chordSymbols.erase (beat);   // empty: back to the one found from the notes
+            else ctx.project.chordSymbols[beat] = text;
+        }
+        ctx.project.changed();
+        rebuild();
+    }
+    if (moveBy == 0) { sheet->grabKeyboardFocus(); return; }
+
+    // the next / previous slot: find where it is drawn by asking the layout at the slot's beat
+    const double next = beat + moveBy * engraver->chordStep();
+    juce::Point<float> pt; float h = 0;
+    if (next >= 0 && engraver->beatToPoint (next + 1.0e-4, pt, h))
+    {
+        double b2 = 0; juce::String shown; juce::Rectangle<float> area;
+        if (engraver->chordSlotAt ({ pt.x + 1.0f, pt.y }, b2, shown, area) && std::abs (b2 - next) < 1.0e-6)
+        { editChord (b2, shown, area); return; }
+    }
+    sheet->grabKeyboardFocus();
+}
+
 // ---- printing ----------------------------------------------------------------
 bool ScoreView::savePdf (const juce::File& file, const std::vector<int>& trackIds, bool letter, juce::String& error)
 {
     score::PdfDocument pdf (letter ? 612.0f : 595.28f, letter ? 792.0f : 841.89f);
+    const auto harmony = harmonyNotes();
     int parts = 0;
     for (int id : trackIds)
     {
@@ -680,6 +883,7 @@ bool ScoreView::savePdf (const juce::File& file, const std::vector<int>& trackId
         if (part.notes.empty() && trackIds.size() > 1) continue;
         auto opts = optionsByTrack.count (id) ? optionsByTrack[id] : score::Options();
         score::Engraver eng (part, opts, ctx.project.beatsPerBar, ctx.project.bpm, ctx.project.getEndBeat());
+        eng.setHarmony (harmony, ctx.project.chordSymbols);
         score::Engraver::PageSpec spec;
         spec.width = pdf.width(); spec.height = pdf.height();
         spec.title = songTitle(); spec.subtitle = songSubtitle();

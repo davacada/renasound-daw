@@ -368,6 +368,16 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         se->setAttribute ("kbps", song.oggKbps);  se->setAttribute ("rate", song.sampleRate);
         se->setAttribute ("stems", song.stems);   se->setAttribute ("stemsWithMix", song.stemsWithMix);
     }
+    if (! chordSymbols.empty())
+    {
+        auto* ce = root->createNewChildElement ("CHORDS");
+        for (auto& [beat, text] : chordSymbols)
+        {
+            auto* e = ce->createNewChildElement ("CHORD");
+            e->setAttribute ("beat", beat);
+            e->setAttribute ("text", text);
+        }
+    }
     root->setAttribute ("beatsPerBar", beatsPerBar);
     root->setAttribute ("loopEnabled", loopEnabled);
     root->setAttribute ("loopStart", loopStart);
@@ -734,6 +744,10 @@ void Project::fromXml (const juce::XmlElement& root)
             song.oggKbps = se->getIntAttribute ("kbps", 256);  song.sampleRate = se->getDoubleAttribute ("rate", 0);
             song.stems = se->getBoolAttribute ("stems");       song.stemsWithMix = se->getBoolAttribute ("stemsWithMix", true);
         }
+        chordSymbols.clear();
+        if (auto* ce = root.getChildByName ("CHORDS"))
+            for (auto* e : ce->getChildWithTagNameIterator ("CHORD"))
+                chordSymbols[e->getDoubleAttribute ("beat")] = e->getStringAttribute ("text");
         beatsPerBar = root.getIntAttribute ("beatsPerBar", 4);
         loopEnabled = root.getBoolAttribute ("loopEnabled");
         loopStart = root.getDoubleAttribute ("loopStart", 0);

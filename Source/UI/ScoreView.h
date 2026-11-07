@@ -36,7 +36,7 @@ public:
 private:
     class Sheet;
     class LyricEditor;
-    enum class Tool { Select, Add, Lyrics };
+    enum class Tool { Select, Add, Lyrics, Chords };
 
     AppContext& ctx;
     int trackId = -1;
@@ -50,9 +50,9 @@ private:
     juce::Label title, hint;
     juce::TextButton pianoRollButton { "Piano roll" }, printButton { "Print / PDF..." };
     juce::ComboBox rhythm, clef, key, transpose, swing;
-    juce::TextButton selectTool { "Select" }, addTool { "Add notes" }, lyricsTool { "Lyrics" };
+    juce::TextButton selectTool { "Select" }, addTool { "Add notes" }, lyricsTool { "Lyrics" }, chordsTool { "Chords" };
+    juce::TextButton staccatoButton { "Staccato" }, accentButton { "Accent" }, slurButton { "Slur" }, showButton { "Show..." };
     juce::TextButton lengthButtons[5], dottedButton { "dotted" };
-    juce::ToggleButton tripletsToggle { "Triplets" }, dynamicsToggle { "Dynamics" };
     Tool tool = Tool::Select;
     int addLength = 2;            // index into lengthButtons: whole, half, quarter, eighth, sixteenth
     bool dirty = true;
@@ -82,6 +82,15 @@ private:
     void editLyric (int partIndex);
     void commitLyric (const juce::String& text, int moveBy);
     std::pair<int, int> lyricNote { -1, -1 };
+    double chordBeat = -1;                  // the chord symbol being typed (song beat), -1 = none
+    void editChord (double beat, const juce::String& shown, juce::Rectangle<float> area);
+    void commitChord (const juce::String& text, int moveBy);
+    void showOptionsMenu();
+    std::vector<MidiNote> harmonyNotes() const;   // every pitched track's notes (for chord symbols)
+    void toggleStaccato();
+    void toggleAccent();
+    void toggleSlur();
+    double gapAfter (int partIndex) const;  // beats to the next note starting after this one
     double addLengthBeats() const;
 };
 

@@ -605,6 +605,73 @@ void Engraver::build()
             }
     }
 
+    // ---- articulations: short notes with space after them are staccato, notes played harder than their neighbours accented ----
+    noteMarks_.assign (part.notes.size(), 0);
+    slurs.clear();
+    {
+        std::vector<double> onsets;
+        for (auto& n : written) onsets.push_back (n.start);
+        std::sort (onsets.begin(), onsets.end());
+        auto nextOnset = [&] (double t) { auto it = std::upper_bound (onsets.begin(), onsets.end(), t + 1.0e-3); return it != onsets.end() ? *it : 1.0e9; };
+        if (opt.articulations && clef_ != 5)
+            for (auto& n : written)
+            {
+                const double gap = nextOnset (n.start) - n.start;
+                if (gap <= 1.0 + 1.0e-6 && gap > 0.12 && n.len <= 0.4 * gap)
+                {
+                    noteMarks_[(size_t) n.idx] |= staccato;
+                    n.len = gap;   // written as the full value, with a dot
+                }
+            }
+        if (opt.articulations)
+            for (auto& n : written)
+            {
+                float sum = 0; int count = 0;
+                for (auto& o : written)
+                    if (o.idx != n.idx && std::abs (o.start - n.start) <= 2.0 && std::abs (o.start - n.start) > 1.0e-3) { sum += o.vel; ++count; }
+                if (count >= 2 && n.vel >= sum / count + 0.18f && n.vel >= 0.55f) noteMarks_[(size_t) n.idx] |= accent;
+            }
+
+        // slurs: three or more single notes in a row, each held until the next one starts
+        if (opt.slurs && clef_ != 5)
+            for (int st = 0; st < (clef_ == 3 ? 2 : 1); ++st)
+            {
+                std::vector<const WN*> line;
+                for (auto& n : written) if (clef_ != 3 || ((st == 0) == (n.pitch >= 60))) line.push_back (&n);
+                std::sort (line.begin(), line.end(), [] (auto* a, auto* b) { return a->start < b->start; });
+                std::map<long, int> perStart;
+                for (auto* n : line) ++perStart[std::lround (n->start * 1000)];
+                std::vector<const WN*> cur;
+                auto flush = [&]
+                {
+                    if (cur.size() >= 3)
+                    {
+                        std::vector<int> members;
+                        for (auto* n : cur) { members.push_back (n->idx); noteMarks_[(size_t) n->idx] |= slurred; }
+                        slurs.push_back (members);
+                    }
+                    cur.clear();
+                };
+                for (auto* n : line)
+                {
+                    const bool single = perStart[std::lround (n->start * 1000)] == 1;
+                    if (! cur.empty())
+                    {
+                        const auto* a = cur.back();
+                        const double step = n->start - a->start;
+                        const bool joined = single && step > 1.0e-3 && step <= 4.0 && a->pitch != n->pitch
+                                         && a->start + a->len >= n->start - std::max (0.02, 0.03 * step)
+                                         && (noteMarks_[(size_t) a->idx] & staccato) == 0
+                                         && n->start - cur.front()->start < (double) bpb;   // a phrase of up to a bar
+                        if (! joined) flush();
+                    }
+                    if (single && (noteMarks_[(size_t) n->idx] & staccato) == 0) cur.push_back (n);
+                    else flush();
+                }
+                flush();
+            }
+    }
+
     // ---- triplets: beat by beat, does the triplet grid fit the notes better than the straight one? ----
     const int bt = barTicks();
     const int totalTicks = numBars_ * bt;
@@ -825,7 +892,7 @@ void Engraver::build()
                         else spell (pitch, h.step, h.alter);
                         h.tiedFromPrev = i > 0 && clef_ != 5;
                         h.tieToNext = i + 1 < pieces.size() && clef_ != 5;
-                        if (i == 0) h.lyric = written[(size_t) idx].lyric;
+                        if (i == 0) { h.lyric = written[(size_t) idx].lyric; h.marks = noteMarks_[(size_t) idx] & (staccato | accent); }
                         bool dup = false;
                         for (auto& o : e.heads) if (o.step == h.step) dup = true;
                         if (! dup) e.heads.push_back (h);
@@ -947,14 +1014,22 @@ void Engraver::build()
         }
     }
 
-    // ---- merge runs of empty bars into multi-bar rests ----
+    bars = std::move (built);
+    merged = false;
+}
+
+void Engraver::mergeRests()
+{
+    // runs of empty bars become multi-bar rests (not where a chord symbol has to be shown)
+    merged = true;
+    std::vector<Bar> built = std::move (bars);
     bars.clear();
     for (size_t i = 0; i < built.size();)
     {
-        if (opt.multiRests && built[i].empty)
+        if (opt.multiRests && built[i].empty && built[i].chords.empty())
         {
             size_t j = i;
-            while (j < built.size() && built[j].empty) ++j;
+            while (j < built.size() && built[j].empty && built[j].chords.empty()) ++j;
             if (j - i >= 2)
             {
                 Bar m = built[i];
@@ -967,6 +1042,182 @@ void Engraver::build()
         bars.push_back (built[i]);
         ++i;
     }
+}
+
+// ---- chord symbols ------------------------------------------------------------
+namespace
+{
+    struct ChordType { const char* suffix; std::vector<int> tones; float extra; };
+    const std::vector<ChordType>& chordTypes()
+    {
+        static const std::vector<ChordType> t = {
+            { "", { 0, 4, 7 }, 0.0f }, { "m", { 0, 3, 7 }, 0.0f }, { "7", { 0, 4, 7, 10 }, 0.08f }, { "maj7", { 0, 4, 7, 11 }, 0.08f },
+            { "m7", { 0, 3, 7, 10 }, 0.08f }, { "6", { 0, 4, 7, 9 }, 0.1f }, { "m6", { 0, 3, 7, 9 }, 0.1f }, { "dim", { 0, 3, 6 }, 0.05f },
+            { "m7b5", { 0, 3, 6, 10 }, 0.1f }, { "aug", { 0, 4, 8 }, 0.08f }, { "sus4", { 0, 5, 7 }, 0.05f }, { "sus2", { 0, 2, 7 }, 0.06f },
+            { "5", { 0, 7 }, 0.12f } };
+        return t;
+    }
+    const char* const sharpNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const char* const flatNames[12]  = { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
+
+}
+
+// "Am7/G" moved by some semitones (for transposing instruments)
+juce::String transposeChordSymbol (const juce::String& text, int semis, bool flats)
+    {
+        if (semis == 0 || text.isEmpty() || text == "-") return text;
+        auto moveRoot = [&] (const juce::String& part)
+        {
+            if (part.isEmpty()) return part;
+            const auto letter = juce::CharacterFunctions::toUpperCase (part[0]);
+            if (letter < 'A' || letter > 'G') return part;
+            static const int base[7] = { 9, 11, 0, 2, 4, 5, 7 };
+            int pc = base[letter - 'A'], len = 1;
+            if (part.length() > 1 && (part[1] == '#' || part[1] == 'b')) { pc += part[1] == '#' ? 1 : -1; len = 2; }
+            pc = ((pc + semis) % 12 + 12) % 12;
+            return juce::String (flats ? flatNames[pc] : sharpNames[pc]) + part.substring (len);
+        };
+        const int slash = text.indexOfChar ('/');
+    if (slash > 0) return moveRoot (text.substring (0, slash)) + "/" + moveRoot (text.substring (slash + 1));
+    return moveRoot (text);
+}
+
+void Engraver::setHarmony (const std::vector<MidiNote>& songNotes, const std::map<double, juce::String>& typed)
+{
+    hasChords = false;
+    for (auto& b : bars) b.chords.clear();
+    if (! opt.chords || clef_ == 5) return;
+    const double step = chordStep();
+    const bool flats = keyFifths_ < 0;
+    const int shift = opt.transpose;   // chord symbols follow the written key (not guitar's octave)
+    juce::String prev;
+    for (auto& bar : bars)
+    {
+        if (bar.multiRest > 1) { prev.clear(); continue; }
+        bool typedInBar = false;
+        for (double w = 0; w < bpb - 1.0e-9; w += step)
+        {
+            const double b0 = bar.index * bpb + w, b1 = b0 + step;
+            juce::String text;
+
+            // typed symbols win over found ones inside their window
+            std::vector<std::pair<double, juce::String>> mine;
+            for (auto it = typed.lower_bound (b0 - 1.0e-6); it != typed.end() && it->first < b1 - 1.0e-6; ++it) mine.push_back (*it);
+            if (typedInBar && mine.empty()) continue;   // a typed symbol (or "-") holds until the bar line
+            if (! mine.empty())
+            {
+                typedInBar = true;
+                for (auto& [beat, t] : mine)
+                {
+                    if (t == "-" || t.isEmpty()) { prev.clear(); continue; }
+                    const auto shown = transposeChordSymbol (t, shift, flats);
+                    bar.chords.push_back ({ (int) std::lround ((beat - bar.index * bpb) * Q), shown });
+                    prev = shown;
+                    hasChords = true;
+                }
+                continue;
+            }
+
+            float wgt[12] {};
+            float total = 0;
+            int bass = 999;
+            for (auto& n : songNotes)
+            {
+                const double ov = std::min (n.start + n.length, b1) - std::max (n.start, b0);
+                if (ov <= 0) continue;
+                const int p = n.pitch + shift;
+                const float v = (float) ov * (0.5f + 0.5f * n.velocity);
+                wgt[((p % 12) + 12) % 12] += v;
+                total += v;
+                if (ov > 0.25 * step) bass = std::min (bass, p);
+            }
+            if (total < 0.25f * (float) step) { prev.clear(); continue; }
+            float maxW = 0;
+            for (float v : wgt) maxW = std::max (maxW, v);
+            float best = -1.0e9f;
+            int bestRoot = -1; const ChordType* bestType = nullptr;
+            for (int r = 0; r < 12; ++r)
+                for (auto& ct : chordTypes())
+                {
+                    float in = 0;
+                    bool has[12] {};
+                    for (int tn : ct.tones) { in += wgt[(r + tn) % 12]; has[(r + tn) % 12] = true; }
+                    if (wgt[r] <= 0) continue;
+                    // the third (or the sus / power note) has to be there too
+                    if (ct.tones.size() >= 2 && wgt[(r + ct.tones[1]) % 12] <= 0.05f * maxW) continue;
+                    float out = 0;
+                    for (int k = 0; k < 12; ++k) if (! has[k]) out += wgt[k];
+                    float score = in - 0.8f * out - ct.extra * total;
+                    if (bass < 999 && bass % 12 == r) score += 0.15f * total;
+                    if (score > best) { best = score; bestRoot = r; bestType = &ct; }
+                }
+            if (bestType == nullptr) { prev.clear(); continue; }
+            text = juce::String (flats ? flatNames[bestRoot] : sharpNames[bestRoot]) + bestType->suffix;
+            // an inversion worth reading: the third or the seventh in the bass (a fifth in the bass is just a bass line)
+            if (bass < 999 && bass % 12 != bestRoot)
+                for (size_t ti = 1; ti < bestType->tones.size(); ++ti)
+                    if ((bestRoot + bestType->tones[ti]) % 12 == bass % 12 && bestType->tones[ti] != 7)
+                    { text << "/" << (flats ? flatNames[bass % 12] : sharpNames[bass % 12]); break; }
+            if (text != prev)
+            {
+                bar.chords.push_back ({ (int) std::lround (w * Q), text });
+                prev = text;
+                hasChords = true;
+            }
+        }
+    }
+}
+
+int Engraver::numChordSymbols() const
+{
+    int n = 0;
+    for (auto& b : bars) n += (int) b.chords.size();
+    return n;
+}
+
+float Engraver::aboveRoom() const { return hasChords ? 3.0f * spec.staffSpace : 0.0f; }
+
+float Engraver::xForTick (const PlacedBar& pb, double inBar) const
+{
+    const double bt = barTicks();
+    if (pb.slots.empty()) return pb.x + (float) (inBar / bt) * pb.width;
+    float prevX = pb.x + 1.0f * spec.staffSpace; double prevT = 0;
+    for (auto& sl : pb.slots)
+    {
+        if (sl.tick >= inBar - 1.0e-9)
+            return sl.tick <= inBar + 1.0e-9 ? sl.x : prevX + (float) ((inBar - prevT) / std::max (1.0e-9, sl.tick - prevT)) * (sl.x - prevX);
+        prevX = sl.x; prevT = sl.tick;
+    }
+    return prevX + (float) ((inBar - prevT) / std::max (1.0, bt - prevT)) * (pb.x + pb.width - prevX);
+}
+
+bool Engraver::chordSlotAt (juce::Point<float> p, double& beat, juce::String& shown, juce::Rectangle<float>& area) const
+{
+    if (clef_ == 5) return false;
+    const float sp = spec.staffSpace;
+    const double step = chordStep();
+    for (auto& sys : systems)
+    {
+        if (p.y < sys.chordY - 3.5f * sp || p.y > sys.y + 0.5f * sp) continue;
+        for (auto& pb : sys.bars)
+        {
+            if (p.x < pb.x || p.x >= pb.x + pb.width) continue;
+            const auto& bar = bars[(size_t) pb.bar];
+            if (bar.multiRest > 1) return false;
+            // the window under the click: the one whose start is nearest to the left
+            int w = 0;
+            for (int k = 0; k * step < bpb - 1.0e-9; ++k)
+                if (xForTick (pb, k * step * Q) - 1.0f * sp <= p.x) w = k;
+            const double inBar = w * step;
+            beat = bar.index * bpb + inBar;
+            shown = {};
+            for (auto& [tick, t] : bar.chords) if (std::abs (tick - inBar * Q) < 1.0) shown = t;
+            const float x = xForTick (pb, inBar * Q);
+            area = { x - 0.3f * sp, sys.chordY - 2.4f * sp, 9.0f * sp, 3.0f * sp };
+            return true;
+        }
+    }
+    return false;
 }
 
 juce::String Engraver::partLabel() const
@@ -1049,6 +1300,7 @@ float Engraver::barMinWidth (const Bar& bar, std::vector<std::pair<int, float>>&
 
 void Engraver::layout (const PageSpec& ps)
 {
+    if (! merged) mergeRests();
     spec = ps;
     systems.clear();
     pageSystems.clear();
@@ -1107,14 +1359,14 @@ void Engraver::layout (const PageSpec& ps)
     pageSystems.push_back ({});
     for (size_t s = 0; s < systems.size(); ++s)
     {
-        if (spec.height > 0 && ! pageSystems.back().empty() && y + sysH + 3.0f * sp > spec.height - spec.margin - footerH)
+        if (spec.height > 0 && ! pageSystems.back().empty() && y + aboveRoom() + sysH + 3.0f * sp > spec.height - spec.margin - footerH)
         {
             pageSystems.push_back ({});
             y = spec.margin + 4.0f * sp;
         }
-        systems[s].y = y;
+        systems[s].y = y + aboveRoom();
         pageSystems.back().push_back ((int) s);
-        y += sysH + gapBetween;
+        y += aboveRoom() + sysH + gapBetween;
     }
     endlessHeight = y + spec.margin;
 }
@@ -1238,10 +1490,23 @@ void Engraver::drawSystem (Canvas& c, const System& sys, juce::Colour ink, const
         }
     }
 
+    // chord symbols sit above the highest note of the line
+    {
+        int highStep = bottomStep (0) + 8;
+        for (auto& pb : sys.bars)
+            for (auto& e : bars[(size_t) pb.bar].staff[0])
+                if (! e.rest && ! e.heads.empty()) highStep = std::max (highStep, e.heads.back().step + (e.stemUp ? 7 : 0));
+        const float highY = staffTop[0] + 4.0f * sp - (highStep - bottomStep (0)) * sp / 2;
+        sys.chordY = std::min (sys.y - 1.6f * sp, highY - 1.8f * sp);
+    }
+    const size_t hitsStart = hits.size();
+
     std::vector<std::pair<juce::Point<float>, int>> openTies[2];
     for (auto& pb : sys.bars)
     {
         const auto& bar = bars[(size_t) pb.bar];
+        for (auto& [tick, text] : bar.chords)
+            c.text (text, xForTick (pb, tick) - 0.2f * sp, sys.chordY, 2.1f * sp, true, false, true, -1);
         for (int s = 0; s < staffCount; ++s)
         {
             if (bar.multiRest > 1)
@@ -1291,6 +1556,38 @@ void Engraver::drawSystem (Canvas& c, const System& sys, juce::Colour ink, const
     for (int s = 0; s < staffCount; ++s)
         for (auto& [pt, dir] : openTies[s])
             c.fillPath (tie (pt.x, x1 + 0.5f * sp, pt.y, dir > 0, sp));
+
+    // slurs over legato phrases (a phrase running on from / into another line is cut at the edge)
+    const float musicStart = sys.bars.empty() ? x0 : sys.bars.front().x;
+    for (auto& members : slurs)
+    {
+        std::vector<const HitHead*> here;
+        for (int m : members)
+            for (size_t h = hitsStart; h < hits.size(); ++h)
+                if (hits[h].note == m) { here.push_back (&hits[h]); break; }
+        if (here.empty()) continue;
+        int down = 0;
+        for (auto* h : here) if (! h->stemUp) ++down;
+        const bool above = down * 2 >= (int) here.size();   // the slur goes on the side away from the stems
+        const bool startsHere = here.front()->note == members.front(), endsHere = here.back()->note == members.back();
+        float xa = startsHere ? here.front()->box.getCentreX() : musicStart;
+        float xb = endsHere ? here.back()->box.getCentreX() : x1;
+        if (xb - xa < 1.5f * sp) continue;
+        const float off = (above ? -1.0f : 1.0f) * 1.1f * sp;
+        float ya = here.front()->box.getCentreY() + off, yb = here.back()->box.getCentreY() + off;
+        // clear every note under it
+        float extreme = above ? std::min (ya, yb) : std::max (ya, yb);
+        for (auto* h : here) extreme = above ? std::min (extreme, h->box.getCentreY() + off) : std::max (extreme, h->box.getCentreY() + off);
+        const float bow = juce::jlimit (0.8f * sp, 2.6f * sp, (xb - xa) * 0.08f);
+        const float cy = above ? extreme - bow : extreme + bow;
+        const float th = 0.22f * sp * (above ? -1.0f : 1.0f);
+        juce::Path p;
+        p.startNewSubPath (xa, ya);
+        p.cubicTo (xa + (xb - xa) * 0.2f, cy, xb - (xb - xa) * 0.2f, cy, xb, yb);
+        p.cubicTo (xb - (xb - xa) * 0.2f, cy - th, xa + (xb - xa) * 0.2f, cy - th, xa, ya);
+        p.closeSubPath();
+        c.fillPath (p);
+    }
 }
 
 void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBar& pb, float top, float sp, juce::Colour ink,
@@ -1441,7 +1738,7 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
             if (sel) c.setColour (highlight);
             c.fillPath (noteHead (headX[k], y, sp, b32 (e.base), h.cross));
             if (sel) c.setColour (ink);
-            hits.push_back ({ juce::Rectangle<float> (headX[k] - 0.2f * sp, y - 0.7f * sp, (headW + 0.4f) * sp, 1.4f * sp), h.note, lyricY (s, top) });
+            hits.push_back ({ juce::Rectangle<float> (headX[k] - 0.2f * sp, y - 0.7f * sp, (headW + 0.4f) * sp, 1.4f * sp), h.note, lyricY (s, top), e.stemUp, middleY });
             for (int st = bottom - 2; st >= h.step; st -= 2)
                 c.line (headX[k] - 0.35f * sp, yOf (st), headX[k] + (headW + 0.35f) * sp, yOf (st), 0.14f * sp);
             for (int st = bottom + 10; st <= h.step; st += 2)
@@ -1477,6 +1774,40 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
             if (h.tieToNext)
                 openTies.push_back ({ { headX[k] + (headW - 0.05f) * sp, y + (e.stemUp ? 0.55f : -0.55f) * sp }, e.stemUp ? 1 : -1 });
             if (h.lyric.isNotEmpty() && e.voice == 0) lyrics.push_back ({ e.x + headW * sp / 2, h.lyric });
+        }
+
+        // staccato dot and accent on the side away from the stem (outside the stems for two voices)
+        {
+            bool stacc = false, acc = false;
+            for (auto& h : e.heads) if (! h.tiedFromPrev) { stacc = stacc || (h.marks & staccato); acc = acc || (h.marks & accent); }
+            if (stacc || acc)
+            {
+                const bool markAbove = two ? e.voice == 0 : ! e.stemUp;
+                const int edgeStep = markAbove ? e.heads.back().step : e.heads.front().step;
+                float my = yOf (edgeStep) + (markAbove ? -1.1f : 1.1f) * sp;
+                if (two) my = markAbove ? std::min (my, e.stemEndY - 0.9f * sp) : std::max (my, e.stemEndY + 0.9f * sp);
+                // a dot inside the staff sits in a space, not on a line
+                const float rel = (top + 4.0f * sp - my) / (sp / 2);
+                const int stepPos = (int) std::lround (rel);
+                if (stepPos >= 0 && stepPos <= 8 && stepPos % 2 == 0) my += (markAbove ? -0.5f : 0.5f) * sp;
+                const float cx = e.x + headW * sp / 2;
+                if (stacc)
+                {
+                    juce::Path d; d.addEllipse (cx - 0.2f * sp, my - 0.2f * sp, 0.4f * sp, 0.4f * sp);
+                    c.fillPath (d);
+                    my += (markAbove ? -1.0f : 1.0f) * sp;
+                }
+                if (acc)
+                {
+                    juce::Path a;
+                    a.startNewSubPath (cx - 0.7f * sp, my - 0.42f * sp);
+                    a.lineTo (cx + 0.7f * sp, my);
+                    a.lineTo (cx - 0.7f * sp, my + 0.42f * sp);
+                    juce::Path stroked;
+                    juce::PathStrokeType (0.13f * sp).createStrokedPath (stroked, a);
+                    c.fillPath (stroked);
+                }
+            }
         }
 
         if (e.base < 96)

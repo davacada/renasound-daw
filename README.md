@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.18: articulations, slurs and chord symbols
+
+- **Staccato and accents**: a note played short with space after it gets a staccato dot (and is written at its full value, not "note + rest"). A note played clearly harder than its neighbours gets an accent. Both sit on the side away from the stem.
+- **Slurs**: three or more single notes played legato (each held into the next) get a slur, up to a bar long. It goes on the side away from the stems and is cut at the edge where a phrase runs into the next line.
+- **Chord symbols** above the staff (Am7, G/B, Cmaj7, Dsus4 ...), worked out from the harmony of the whole song, every pitched track, every half bar. Inversions are shown when the third or seventh is in the bass, and symbols follow the part's transposition.
+- **Chords tool**: click above the staff and type a symbol. Space or Tab goes to the next slot, and a typed chord holds until the bar line. "-" hides a symbol, and an empty one brings back the one RENASOUND found. Typed chords are saved with the project.
+- **Staccato / Accent / Slur buttons**: they act on the selected notes by changing how they're played (shorter, harder, held into the next note), so the score and the sound always agree. Press again to take it off.
+- **Show...**: turn triplets, dynamics, articulations, slurs, chord symbols, lyrics and multi-bar rests on or off for each part.
+
 ## What's new in 0.17: a fuller score, and you can edit it
 
 - **Edit in the score**:

@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include <map>
 #include "Synth.h"
 #include "Effects.h"
 
@@ -266,6 +267,7 @@ public:
     int beatsPerBar = 4;
     bool loopEnabled = false;
     double loopStart = 0, loopEnd = 16;   // beats
+    std::map<double, juce::String> chordSymbols;   // chord symbols typed in the score, by song beat ("-" hides a found one)
     std::vector<TrackPtr> tracks;
     float masterVolume = 0.9f;
     std::vector<FxPtr> masterFx;

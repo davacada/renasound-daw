@@ -13,6 +13,8 @@
 //      the key with accidentals once per bar
 //    - beams by the beat, multi-bar rests, dynamics (pp..ff and hairpins) from
 //      how hard the notes are played, lyrics under the notes
+//    - staccato / accents and slurs from how the notes are played, chord
+//      symbols from the whole song's harmony (or typed)
 //    - transposition for Bb / Eb / F instruments
 //  Drawn the same way on screen and into a PDF (for printing), through Canvas.
 // =============================================================================
@@ -74,6 +76,9 @@ struct Options
     int swing = 2;          // 0 straight, 1 swing (long-short eighths written as even eighths), 2 find out from the notes
     bool dynamics = true;   // pp .. ff and hairpins from how hard the notes are played
     bool lyrics = true;
+    bool articulations = true;   // staccato dots and accents, from how the notes are played
+    bool slurs = true;           // over legato phrases
+    bool chords = true;          // chord symbols above the staff, from the whole song's harmony
 };
 
 struct NoteRef { int clipId = -1; int index = -1; };   // where a part's note lives in the project
@@ -88,6 +93,7 @@ struct Part
 
 Part partForTrack (const Project&, const Track&);
 juce::String transposeName (int semitones);   // "Bb instrument", "Concert pitch" ...
+juce::String transposeChordSymbol (const juce::String&, int semitones, bool flats);   // "Am7/G" up 2 = "Bm7/A"
 
 class Engraver
 {
@@ -124,6 +130,18 @@ public:
     bool swingUsed() const { return swing_; }
     int tripletBeats() const;
 
+    // articulations found for a note (bits): what the score shows
+    enum Mark { staccato = 1, accent = 2, slurred = 4 };
+    int marks (int note) const { return note >= 0 && note < (int) noteMarks_.size() ? noteMarks_[(size_t) note] : 0; }
+
+    // chord symbols: worked out from the notes of the whole song (all pitched tracks), with the ones typed in on top.
+    // Call before layout().
+    void setHarmony (const std::vector<MidiNote>& songNotes, const std::map<double, juce::String>& typedChords);
+    double chordStep() const { return bpb % 2 == 0 && bpb >= 4 ? bpb / 2.0 : (double) bpb; }   // a symbol per half bar (or bar)
+    // the chord slot above the staff at a point: its song beat, the symbol shown there, and where it's drawn
+    bool chordSlotAt (juce::Point<float>, double& beat, juce::String& shown, juce::Rectangle<float>& area) const;
+    int numChordSymbols() const;
+
     // the part's description for headers
     juce::String partLabel() const;
 
@@ -136,6 +154,7 @@ private:
         bool showAccidental = false, tiedFromPrev = false, tieToNext = false, cross = false;
         int note = -1;                 // index into part.notes
         juce::String lyric;            // on the first piece of the note only
+        int marks = 0;                 // staccato / accent (first piece only)
     };
     struct Event
     {
@@ -162,6 +181,7 @@ private:
         juce::String dynamic;  // "mf" at dynamicTick
         int dynamicTick = 0;
         int hairpin = 0;       // +1 getting louder through the bar, -1 softer
+        std::vector<std::pair<int, juce::String>> chords;   // (tick in the bar, symbol)
     };
     struct SlotX { int tick; float x; };
     struct PlacedBar { int bar; float x, width; std::vector<SlotX> slots; };
@@ -171,8 +191,9 @@ private:
         float y = 0;           // top line of the top staff
         float headerWidth = 0;
         bool first = false;
+        mutable float chordY = 0;   // the chord symbols' baseline (set while drawing)
     };
-    struct HitHead { juce::Rectangle<float> box; int note; float lyricY; };
+    struct HitHead { juce::Rectangle<float> box; int note; float lyricY; bool stemUp; float middleY; };
 
     Part part;
     Options opt;
@@ -190,6 +211,12 @@ private:
     float endlessHeight = 0;
     mutable std::vector<HitHead> hits;
     mutable float sysLyricY = 0, sysDynamicY = 0;   // for the system being drawn: below its lowest notes
+    std::vector<int> noteMarks_;
+    std::vector<std::vector<int>> slurs;            // notes joined by a slur, in order
+    bool hasChords = false, merged = false;
+    void mergeRests();
+    float aboveRoom() const;
+    float xForTick (const PlacedBar&, double tick) const;
 
     int barTicks() const { return bpb * Q; }
     void build();

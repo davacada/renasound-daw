@@ -1818,14 +1818,41 @@ int main (int argc, char** argv)
             std::cout << "  straight: " << sw2.tripletBeats() << " triplet beats\n"; expect ("without swing: written as triplets", ! sw2.swingUsed() && sw2.tripletBeats() == 8);
         }
 
+        // articulations, slurs and chord symbols
+        sc::Part line; line.name = "Clarinet";
+        {
+            auto add = [&] (int p, double st, double l, float v) { auto n = note (p, st, l); n.velocity = v; line.notes.push_back (n); };
+            // bar 1: four short (staccato) quarters, the third one accented
+            add (67, 0, 0.25, 0.6f); add (71, 1, 0.25, 0.6f); add (74, 2, 0.25, 0.95f); add (71, 3, 0.25, 0.6f);
+            // bar 2: a legato run of eighths (slurred)
+            for (int i = 0; i < 6; ++i) add (72 - i, 4 + i * 0.5, 0.5, 0.6f);
+            add (65, 7, 1, 0.6f);
+        }
+        {
+            sc::Options o; sc::Engraver eng (line, o, 4, 100, 24);
+            expect ("staccato found", (eng.marks (0) & sc::Engraver::staccato) && (eng.marks (1) & sc::Engraver::staccato));
+            expect ("accent found", (eng.marks (2) & sc::Engraver::accent) && ! (eng.marks (1) & sc::Engraver::accent));
+            expect ("slur over the legato run", (eng.marks (5) & sc::Engraver::slurred) && ! (eng.marks (0) & sc::Engraver::slurred));
+            std::vector<rs::MidiNote> harmony = piano.notes;
+            eng.setHarmony (harmony, {});
+            std::cout << "  chord symbols: " << eng.numChordSymbols() << "\n";
+            expect ("a chord symbol per bar of the piano (6)", eng.numChordSymbols() == 6);
+            sc::Engraver eng2 (piano, o, 4, 96, 32);
+            std::map<double, juce::String> typed { { 4.0, "Cmaj7" }, { 8.0, "-" } };
+            eng2.setHarmony (harmony, typed);
+            expect ("typed chords: one replaced, one hidden (5)", eng2.numChordSymbols() == 5);
+            expect ("transposed chord symbol", sc::transposeChordSymbol ("Am7/G", 2, false) == "Bm7/A" && sc::transposeChordSymbol ("F", 2, true) == "G");
+        }
+
         struct Case { sc::Part part; sc::Options opt; const char* file; int expectClef; int expectKey; };
         sc::Options o;
         sc::Options bb = o; bb.transpose = 2;
         std::vector<Case> cases = { { melody, o, "melody", 1, 1 }, { piano, o, "piano", 3, 1 }, { drums, o, "drums", 5, 0 }, { melody, bb, "melody-bb", 1, 3 },
-                                    { song, o, "song", 1, 0 }, { swingPart, o, "swing", 1, -2 } };
+                                    { song, o, "song", 1, 0 }, { swingPart, o, "swing", 1, -2 }, { line, o, "line", 1, -1 } };
         for (auto& cs : cases)
         {
             sc::Engraver eng (cs.part, cs.opt, 4, 96, 32);
+            eng.setHarmony (piano.notes, {});
             sc::Engraver::PageSpec spec;
             spec.width = 900; spec.height = 0; spec.margin = 30; spec.staffSpace = 8;
             spec.title = "Test Song"; spec.subtitle = "made with RENASOUND"; spec.footer = false;
