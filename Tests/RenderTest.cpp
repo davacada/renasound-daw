@@ -1781,6 +1781,7 @@ int main (int argc, char** argv)
             for (int k : { 12, 16, 19 }) piano.notes.push_back (note (r + 12 + k, bar * 4.0 + 2, 2));
         }
         piano.notes.push_back (note (72, 1.5, 0.5)); piano.notes.push_back (note (74, 1.5, 0.5));   // a second (heads either side)
+        piano.notes.back().lyric = "la";
         sc::Part drums; drums.name = "Drums"; drums.drums = true;
         for (int i = 0; i < 16; ++i)
         {
@@ -1790,10 +1791,38 @@ int main (int argc, char** argv)
         }
         drums.notes.push_back (note (49, 0, 1));
 
+        // triplets, a second voice, lyrics and dynamics
+        sc::Part song; song.name = "Voice";
+        {
+            auto add = [&] (int p, double st, double l, float v, const char* ly) { auto n = note (p, st, l); n.velocity = v; n.lyric = ly; song.notes.push_back (n); };
+            // bar 1: quarter, a triplet of eighths, two eighths, quarter (soft)
+            add (67, 0, 1, 0.3f, "Hap-"); add (69, 1, 1.0 / 3, 0.3f, "py"); add (71, 1 + 1.0 / 3, 1.0 / 3, 0.32f, "birth-"); add (72, 1 + 2.0 / 3, 1.0 / 3, 0.35f, "day");
+            add (74, 2, 0.5, 0.4f, "to"); add (72, 2.5, 0.5, 0.45f, "you,"); add (71, 3, 1, 0.5f, "dear");
+            // bar 2: a held note under a moving line (two voices), getting louder
+            add (60, 4, 4, 0.5f, ""); add (67, 4, 1, 0.45f, "friend,"); add (69, 5, 1, 0.6f, "it's"); add (71, 6, 1, 0.75f, "your"); add (72, 7, 1, 0.9f, "day");
+            // bar 3: quarter-note triplet feel inside one beat (2:1) and loud
+            add (74, 8, 2.0 / 3, 0.9f, ""); add (72, 8 + 2.0 / 3, 1.0 / 3, 0.9f, ""); add (71, 9, 3, 0.9f, "");
+        }
+        sc::Part swingPart; swingPart.name = "Sax";
+        for (int i = 0; i < 8; ++i) { swingPart.notes.push_back (note (67 + (i % 4), i * 1.0, 0.6)); swingPart.notes.push_back (note (69 + (i % 3), i * 1.0 + 2.0 / 3, 0.3)); }
+
+        {
+            sc::Options so;
+            sc::Engraver eng (song, so, 4, 100, 12);
+            std::cout << "  song: " << eng.tripletBeats() << " triplet beats\n";
+            expect ("triplets found (bar 1 beat 2 and bar 3 beat 1)", eng.tripletBeats() == 2);
+            sc::Engraver sw (swingPart, so, 4, 140, 8);
+            expect ("swing found", sw.swingUsed() && sw.tripletBeats() == 0);
+            sc::Options straight; straight.swing = 0;
+            sc::Engraver sw2 (swingPart, straight, 4, 140, 8);
+            std::cout << "  straight: " << sw2.tripletBeats() << " triplet beats\n"; expect ("without swing: written as triplets", ! sw2.swingUsed() && sw2.tripletBeats() == 8);
+        }
+
         struct Case { sc::Part part; sc::Options opt; const char* file; int expectClef; int expectKey; };
         sc::Options o;
         sc::Options bb = o; bb.transpose = 2;
-        std::vector<Case> cases = { { melody, o, "melody", 1, 1 }, { piano, o, "piano", 3, 1 }, { drums, o, "drums", 5, 0 }, { melody, bb, "melody-bb", 1, 3 } };
+        std::vector<Case> cases = { { melody, o, "melody", 1, 1 }, { piano, o, "piano", 3, 1 }, { drums, o, "drums", 5, 0 }, { melody, bb, "melody-bb", 1, 3 },
+                                    { song, o, "song", 1, 0 }, { swingPart, o, "swing", 1, -2 } };
         for (auto& cs : cases)
         {
             sc::Engraver eng (cs.part, cs.opt, 4, 96, 32);

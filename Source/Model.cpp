@@ -448,6 +448,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
                     ne->setAttribute ("s", n.start);
                     ne->setAttribute ("l", n.length);
                     ne->setAttribute ("v", n.velocity);
+                    if (n.lyric.isNotEmpty()) ne->setAttribute ("ly", n.lyric);
                 }
             }
         }
@@ -689,7 +690,7 @@ void Project::fromXml (const juce::XmlElement& root)
                 c->lengthBeats = ce->getDoubleAttribute ("lengthBeats", 4);
                 for (auto* ne : ce->getChildWithTagNameIterator ("NOTE"))
                     c->notes.push_back ({ ne->getIntAttribute ("p"), ne->getDoubleAttribute ("s"),
-                                          ne->getDoubleAttribute ("l"), (float) ne->getDoubleAttribute ("v", 0.8) });
+                                          ne->getDoubleAttribute ("l"), (float) ne->getDoubleAttribute ("v", 0.8), ne->getStringAttribute ("ly") });
             }
             t->clips.push_back (c);
         }

@@ -6,6 +6,18 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.17: a fuller score, and you can edit it
+
+- **Edit in the score**:
+  - **Select**: click a note (shift-click for more) and drag it up or down the staff; it moves through the key's notes. The arrow keys move it by a semitone (shift: an octave), and Delete removes it. Left / right steps through the notes.
+  - **Add notes**: pick a length (1/1 to 1/16, dotted if you like) and click on the staff. The note lands on its own rhythm (quarters on the beat, eighths on the half beat) at the pitch you clicked, in the key. Right-click a note to remove it. Keys 1 to 5 pick the length, "." makes it dotted.
+  - **Lyrics**: click a note (or double-click it, or press L) and type the syllable. Space or Tab goes to the next note, "-" splits a word across notes (the hyphen is drawn between them), and shift+Tab goes back. Lyrics are saved with the project.
+  - Every change is one undo step and you hear each note as you write or move it.
+- **Two voices on a staff**: where one line holds while another moves (a sustained chord under a melody, a pedal note), each gets its own rhythm, the upper with stems up and the lower with stems down.
+- **Triplets**: found beat by beat when the notes fall in threes, drawn with a "3" (and a bracket when they aren't beamed).
+- **Swing**: swung (long-short) eighths are written as even eighths under a "Swing" marking. It's automatic; set it to straight to see them as triplets instead.
+- **Dynamics**: pp to ff from how hard the notes are played, marked where the level changes, with hairpins where a bar gets louder or softer.
+
 ## What's new in 0.16: sheet music and Open Recent
 
 - **Score**: in the editor, press **Score** (next to Quantize) to see the track as sheet music.

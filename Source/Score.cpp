@@ -412,27 +412,30 @@ bool PdfDocument::save (const juce::File& file, const juce::String& title) const
 // =============================================================================
 //  Parts
 // =============================================================================
-Part partForTrack (const Project& p, const Track& t)
+Part partForTrack (const Project&, const Track& t)
 {
     Part part;
     part.name = t.name;
     std::vector<soundmatch::NoteInfo> forDrums;
+    struct Item { MidiNote n; NoteRef r; };
+    std::vector<Item> items;
     for (auto& c : t.clips)
     {
         if (c->type != Clip::Type::Midi) continue;
-        for (auto n : c->notes)
+        for (int i = 0; i < (int) c->notes.size(); ++i)
         {
+            auto n = c->notes[(size_t) i];
             if (n.start < 0 || n.start >= c->lengthBeats) continue;
             n.length = juce::jmin (n.length, c->lengthBeats - n.start);
             n.start += c->startBeat;
-            part.notes.push_back (n);
+            items.push_back ({ n, { c->id, i } });
             forDrums.push_back ({ n.pitch, n.start, n.length, n.velocity });
         }
     }
-    std::sort (part.notes.begin(), part.notes.end(), [] (auto& a, auto& b) { return a.start < b.start || (a.start == b.start && a.pitch < b.pitch); });
+    std::sort (items.begin(), items.end(), [] (auto& a, auto& b) { return a.n.start < b.n.start || (a.n.start == b.n.start && a.n.pitch < b.n.pitch); });
+    for (auto& it : items) { part.notes.push_back (it.n); part.refs.push_back (it.r); }
     const auto type = t.instrument != nullptr ? t.instrument->type : juce::String();
     part.drums = type == "builtin:drums" || type == "builtin:drummachine" || soundmatch::notesLookLikeDrums (forDrums);
-    juce::ignoreUnused (p);
     return part;
 }
 
@@ -454,6 +457,29 @@ juce::String transposeName (int semitones)
 // =============================================================================
 //  Engraving
 // =============================================================================
+namespace
+{
+    int drumPitchForStep (int step)
+    {
+        switch (step)
+        {
+            case 31: return 36; case 35: return 38; case 39: return 42; case 29: return 44; case 40: return 49;
+            case 38: return 51; case 37: return 48; case 36: return 45; case 33: return 43; case 32: return 41;
+            default: return step < 31 ? 36 : step > 39 ? 49 : 38;
+        }
+    }
+
+    juce::String dynamicFor (float v)
+    {
+        if (v < 0.22f) return "pp";
+        if (v < 0.38f) return "p";
+        if (v < 0.54f) return "mp";
+        if (v < 0.70f) return "mf";
+        if (v < 0.86f) return "f";
+        return "ff";
+    }
+}
+
 Engraver::Engraver (const Part& p, const Options& o, int beatsPerBar, double tempo, double songEndBeat)
     : part (p), opt (o), bpb (juce::jlimit (1, 16, beatsPerBar)), bpm (tempo)
 {
@@ -463,16 +489,16 @@ Engraver::Engraver (const Part& p, const Options& o, int beatsPerBar, double tem
     build();
 }
 
+int Engraver::tripletBeats() const { return (int) std::count (tripletBeat.begin(), tripletBeat.end(), true); }
+
 void Engraver::spell (int pitch, int& step, int& alter) const
 {
     const int pc = ((pitch % 12) + 12) % 12;
     int bestLetter = 0, bestAlter = 99;
-    // in the key?
     for (int l = 0; l < 7; ++l)
         if (((naturalPc[l] + keyAlter[l]) % 12 + 12) % 12 == pc) { bestLetter = l; bestAlter = keyAlter[l]; break; }
     if (bestAlter == 99)
     {
-        // outside the key: a natural if there is one, else a sharp in sharp keys / a flat in flat keys
         for (int l = 0; l < 7; ++l)
             if (naturalPc[l] == pc) { bestLetter = l; bestAlter = 0; }
         if (bestAlter == 99)
@@ -494,38 +520,36 @@ int Engraver::staffClef (int s) const
     return clef_;
 }
 
-int Engraver::bottomStep (int s) const
-{
-    const int c = staffClef (s);
-    return c == 2 ? 18 : 30;   // G2 in the bass clef, E4 in treble / drums
-}
+int Engraver::bottomStep (int s) const { return staffClef (s) == 2 ? 18 : 30; }
 
 void Engraver::build()
 {
-    // ---- written pitches ----
-    std::vector<MidiNote> written = part.notes;
-    if (! part.drums)
-        for (auto& n : written) n.pitch = juce::jlimit (0, 127, n.pitch + opt.transpose + (opt.clef == 4 ? 12 : 0));
+    struct WN { int pitch; double start, len; float vel; int idx; juce::String lyric; };
+    std::vector<WN> written;
+    for (int i = 0; i < (int) part.notes.size(); ++i)
+    {
+        const auto& n = part.notes[(size_t) i];
+        int p = n.pitch;
+        if (! part.drums) p = juce::jlimit (0, 127, p + opt.transpose + (opt.clef == 4 ? 12 : 0));
+        written.push_back ({ p, n.start, n.length, n.velocity, i, opt.lyrics ? n.lyric : juce::String() });
+    }
 
     // ---- clef ----
     if (part.drums || opt.clef == 5) clef_ = 5;
     else if (opt.clef >= 1 && opt.clef <= 3) clef_ = opt.clef;
-    else if (opt.clef == 4) clef_ = 1;   // guitar: written an octave up, treble clef (marked "8" below)
+    else if (opt.clef == 4) clef_ = 1;
+    else if (written.empty()) clef_ = 1;
     else
     {
-        if (written.empty()) clef_ = 1;
-        else
-        {
-            std::vector<int> ps;
-            int lo = 127, hi = 0;
-            for (auto& n : written) { ps.push_back (n.pitch); lo = std::min (lo, n.pitch); hi = std::max (hi, n.pitch); }
-            std::nth_element (ps.begin(), ps.begin() + (long) ps.size() / 2, ps.end());
-            const int median = ps[ps.size() / 2];
-            int below = 0, above = 0;
-            for (int p : ps) { if (p < 57) ++below; if (p > 64) ++above; }
-            if (below > (int) ps.size() / 8 && above > (int) ps.size() / 8 && hi - lo > 19) clef_ = 3;
-            else clef_ = median >= 57 ? 1 : 2;
-        }
+        std::vector<int> ps;
+        int lo = 127, hi = 0;
+        for (auto& n : written) { ps.push_back (n.pitch); lo = std::min (lo, n.pitch); hi = std::max (hi, n.pitch); }
+        std::nth_element (ps.begin(), ps.begin() + (long) ps.size() / 2, ps.end());
+        const int median = ps[ps.size() / 2];
+        int below = 0, above = 0;
+        for (int p : ps) { if (p < 57) ++below; if (p > 64) ++above; }
+        if (below > (int) ps.size() / 8 && above > (int) ps.size() / 8 && hi - lo > 19) clef_ = 3;
+        else clef_ = median >= 57 ? 1 : 2;
     }
     staffCount = clef_ == 3 ? 2 : 1;
 
@@ -535,10 +559,9 @@ void Engraver::build()
     else
     {
         std::array<double, 12> chroma {};
-        for (auto& n : written) chroma[(size_t) (n.pitch % 12)] += std::min (n.length, 4.0);
-        double best = -2; int bestKey = 0; bool bestMinor = false;
         double total = 0;
-        for (auto v : chroma) total += v;
+        for (auto& n : written) { chroma[(size_t) (n.pitch % 12)] += std::min (n.len, 4.0); total += std::min (n.len, 4.0); }
+        double best = -2; int bestKey = 0; bool bestMinor = false;
         if (total > 0)
             for (int k = 0; k < 12; ++k)
                 for (int m = 0; m < 2; ++m)
@@ -561,111 +584,258 @@ void Engraver::build()
     static const int sharpOrder[7] = { 3, 0, 4, 1, 5, 2, 6 }, flatOrder[7] = { 6, 2, 5, 1, 4, 0, 3 };
     for (int i = 0; i < std::abs (keyFifths_); ++i) keyAlter[keyFifths_ > 0 ? sharpOrder[i] : flatOrder[i]] = keyFifths_ > 0 ? 1 : -1;
 
-    // ---- per staff: chords and rests on the 32nd grid ----
-    const int q = juce::jlimit (1, 8, opt.grid);
+    // ---- swing: long-short eighths (on the triplet's 2/3) are written as even eighths, with "Swing" on top ----
+    auto frac = [] (double x) { return x - std::floor (x); };
+    {
+        int swung = 0, even = 0;
+        for (auto& n : written)
+        {
+            const double f = frac (n.start);
+            if (f > 0.6 && f < 0.73) ++swung;
+            else if (f > 0.44 && f < 0.56) ++even;
+        }
+        swing_ = opt.swing == 1 || (opt.swing == 2 && swung >= 4 && swung > 2 * even);
+        if (swing_)
+            for (auto& n : written)
+            {
+                auto straighten = [&] (double x) { const double f = frac (x); return (f > 0.55 && f < 0.8) ? std::floor (x) + 0.5 : x; };
+                const double e = straighten (n.start + n.len);
+                n.start = straighten (n.start);
+                n.len = std::max (0.05, e - n.start);
+            }
+    }
+
+    // ---- triplets: beat by beat, does the triplet grid fit the notes better than the straight one? ----
     const int bt = barTicks();
     const int totalTicks = numBars_ * bt;
+    const int gS = juce::jlimit (3, 24, opt.grid * 3);   // the straight grid in ticks
+    const int gT = gS <= 3 ? 4 : 8;                      // the triplet grid
+    const int numBeats = numBars_ * bpb;
+    tripletBeat.assign ((size_t) numBeats + 1, false);
+    if (opt.triplets && clef_ != 5)
+    {
+        std::vector<std::vector<double>> points ((size_t) numBeats + 1);
+        for (auto& n : written)
+            for (double x : { n.start, n.start + n.len })
+            {
+                const int b = (int) std::floor (x + 1.0e-6);
+                if (b >= 0 && b < numBeats && frac (x + 1.0e-6) > 0.02) points[(size_t) b].push_back ((x - b) * Q);
+            }
+        for (int b = 0; b < numBeats; ++b)
+        {
+            const auto& pts = points[(size_t) b];
+            if (pts.size() < 2) continue;
+            double errS = 0, errT = 0, worstS = 0;
+            for (double t : pts)
+            {
+                const double es = std::abs (t - std::round (t / gS) * gS), et = std::abs (t - std::round (t / gT) * gT);
+                errS += es; errT += et; worstS = std::max (worstS, es);
+            }
+            tripletBeat[(size_t) b] = errT * 1.5 + 0.2 < errS && worstS > gS * 0.25;
+        }
+    }
+    auto quant = [&] (double beatPos)
+    {
+        const int b = (int) std::floor (beatPos + 1.0e-6);
+        const int g = (b >= 0 && b < numBeats && tripletBeat[(size_t) b]) ? gT : gS;
+        return (int) std::lround (beatPos * Q / g) * g;
+    };
+
+    // ---- staves, voices, and the timeline of each voice ----
     std::vector<Bar> built ((size_t) numBars_);
     for (int b = 0; b < numBars_; ++b) built[(size_t) b].index = b;
 
     for (int s = 0; s < staffCount; ++s)
     {
-        struct Chord { std::set<int> pitches; int end = 0; };
-        std::map<int, Chord> chords;
-        for (auto& n : written)
+        struct Chord { std::vector<std::pair<int, int>> pitches; int end = 0; };   // (pitch, note index)
+        std::map<int, Chord> voices[2];
         {
-            if (staffCount == 2 && ((s == 0) != (n.pitch >= 60))) continue;
-            const int st = (int) std::lround (n.start * 8.0 / q) * q;
-            int en = (int) std::lround ((n.start + n.length) * 8.0 / q) * q;
-            if (en <= st) en = st + q;
-            if (st >= totalTicks || st < 0) continue;
-            auto& c = chords[st];
-            c.pitches.insert (n.pitch);
-            c.end = clef_ == 5 ? totalTicks : std::max (c.end, std::min (en, totalTicks));   // drum hits ring until the next one
-        }
-        // a timeline of (start, end, pitches): each chord lasts until it ends or the next one starts
-        struct Seg { int start, end; std::vector<int> pitches; };
-        std::vector<Seg> segs;
-        int cursor = 0;
-        for (auto it = chords.begin(); it != chords.end(); ++it)
-        {
-            const int st = it->first;
-            auto next = std::next (it);
-            const int nextStart = next != chords.end() ? next->first : totalTicks;
-            int en = std::min (it->second.end, nextStart);
-            // a long note let go a sixteenth early is played legato, not "note + tiny rest": hold it to the next note / bar line
-            const int barEnd = (st / barTicks() + 1) * barTicks();
-            const int target = std::min (nextStart, barEnd);
-            if (en - st >= 8 && target > en && target - en <= 2) en = target;
-            if (st > cursor) segs.push_back ({ cursor, st, {} });
-            segs.push_back ({ st, en, std::vector<int> (it->second.pitches.begin(), it->second.pitches.end()) });
-            cursor = en;
-        }
-        if (cursor < totalTicks) segs.push_back ({ cursor, totalTicks, {} });
-
-        // cut into bars, then into values a musician reads (ties between the pieces)
-        for (auto& sg : segs)
-        {
-            struct Piece { int bar, tick, len; };
-            std::vector<Piece> pieces;
-            for (int t = sg.start; t < sg.end;)
+            // notes starting together and ending together are one chord; a chord still sounding when another
+            // starts goes to a second voice (stems down) so each keeps its own rhythm
+            struct Group { int start, end; std::vector<std::pair<int, int>> pitches; };
+            std::map<std::pair<int, int>, Group> groups;
+            for (auto& n : written)
             {
-                const int bar = t / bt, inBar = t % bt;
-                int remaining = std::min (sg.end - t, bt - inBar);
-                int p = inBar;
-                while (remaining > 0)
-                {
-                    static const int values[] = { 32, 24, 16, 12, 8, 6, 4, 3, 2, 1 };
-                    int v = 1;
-                    for (int cand : values)
-                    {
-                        if (cand > remaining || p + cand > bt) continue;
-                        bool ok;
-                        if (cand == 32)      ok = p == 0;
-                        else if (cand == 24) ok = p == 0 && ! sg.pitches.empty();
-                        else if (cand == 16) ok = p % 16 == 0;
-                        else if (cand == 12) ok = p % 16 == 0 && ! sg.pitches.empty();
-                        else if (cand == 8)  ok = p % 8 == 0;
-                        else if (cand == 6)  ok = p % 8 == 0 && (p % 8) + 6 <= 8 && ! sg.pitches.empty();
-                        else if (cand == 4)  ok = p % 4 == 0;
-                        else if (cand == 3)  ok = p % 4 == 0 && ! sg.pitches.empty();
-                        else if (cand == 2)  ok = p % 2 == 0;
-                        else                 ok = true;
-                        if (cand < 8 && (p % 8) + cand > 8) ok = false;   // short values don't cross the beat
-                        if (ok) { v = cand; break; }
-                    }
-                    pieces.push_back ({ bar, p, v });
-                    p += v; remaining -= v;
-                }
-                t = bar * bt + p;
+                if (staffCount == 2 && ((s == 0) != (n.pitch >= 60))) continue;
+                const int st = quant (n.start);
+                int en = clef_ == 5 ? totalTicks : quant (n.start + n.len);
+                if (en <= st) en = st + (tripletBeat[(size_t) juce::jlimit (0, numBeats, st / Q)] ? gT : gS);
+                if (st < 0 || st >= totalTicks) continue;
+                en = std::min (en, totalTicks);
+                auto& g = groups[{ st, clef_ == 5 ? totalTicks : en }];
+                g.start = st; g.end = en;
+                g.pitches.push_back ({ n.pitch, n.idx });
             }
-            for (size_t i = 0; i < pieces.size(); ++i)
+            std::vector<Group> sorted;
+            for (auto& [k, g] : groups) sorted.push_back (g);
+            std::sort (sorted.begin(), sorted.end(), [] (auto& a, auto& b)
             {
-                Event e;
-                e.tick = pieces[i].tick;
-                e.dur = pieces[i].len;
-                e.dotted = e.dur == 24 || e.dur == 12 || e.dur == 6 || e.dur == 3;
-                e.base = e.dotted ? e.dur * 2 / 3 : e.dur;
-                e.rest = sg.pitches.empty();
-                for (int pitch : sg.pitches)
+                if (a.start != b.start) return a.start < b.start;
+                int ta = 0, tb = 0;
+                for (auto& p : a.pitches) ta = std::max (ta, p.first);
+                for (auto& p : b.pitches) tb = std::max (tb, p.first);
+                return ta > tb;   // the higher chord first: it's the upper voice
+            });
+            // notes of one chord let go at slightly different times are still one chord
+            for (size_t k = 0; k + 1 < sorted.size();)
+            {
+                auto& a = sorted[k];
+                auto& b = sorted[k + 1];
+                const int la = a.end - a.start, lb = b.end - b.start;
+                if (a.start == b.start && std::abs (a.end - b.end) <= std::max (gS, std::min (la, lb) / 4))
                 {
-                    Head h;
-                    h.pitch = pitch;
-                    if (clef_ == 5) h.step = drumStep (pitch, h.cross);
-                    else spell (pitch, h.step, h.alter);
-                    h.tiedFromPrev = i > 0;
-                    h.tieToNext = i + 1 < pieces.size();
-                    if (clef_ == 5) { h.tiedFromPrev = false; h.tieToNext = false; }   // drum hits aren't held
-                    // two drums on one line (open + closed hat): keep one head
-                    bool dup = false;
-                    for (auto& o : e.heads) if (o.step == h.step) dup = true;
-                    if (! dup) e.heads.push_back (h);
+                    a.end = std::max (a.end, b.end);
+                    for (auto& p : b.pitches) a.pitches.push_back (p);
+                    sorted.erase (sorted.begin() + (long) k + 1);
                 }
-                std::sort (e.heads.begin(), e.heads.end(), [] (auto& a, auto& b) { return a.step < b.step; });
-                auto& bar = built[(size_t) pieces[i].bar];
-                if (! e.rest) bar.empty = false;
-                bar.staff[s].push_back (e);
-                if (clef_ == 5 && ! e.rest) break;   // drums: just the hit, the rest of its length is silence
+                else ++k;
+            }
+            int vEnd[2] = { 0, 0 }, lastStart[2] = { -1, -1 }, lastTop[2] = { 0, 0 };
+            auto topOf = [] (const Group& g) { int t = 0; for (auto& p : g.pitches) t = std::max (t, p.first); return t; };
+            for (auto& g : sorted)
+            {
+                int v = 0;
+                if (clef_ != 5)
+                {
+                    if (g.start >= vEnd[0] - gS) v = 0;   // (a slight overlap is just legato playing)
+                    else if (g.start >= vEnd[1])
+                    {
+                        v = 1;
+                        // a line moving above a held chord: the moving line is the upper voice, the chord steps down
+                        if (topOf (g) > lastTop[0] && lastStart[0] >= 0 && voices[0].count (lastStart[0]) && vEnd[1] <= lastStart[0])
+                        {
+                            voices[1][lastStart[0]] = voices[0][lastStart[0]];
+                            voices[0].erase (lastStart[0]);
+                            vEnd[1] = voices[1][lastStart[0]].end; lastStart[1] = lastStart[0]; lastTop[1] = lastTop[0];
+                            vEnd[0] = 0;
+                            for (auto& [st, ch] : voices[0]) vEnd[0] = std::max (vEnd[0], ch.end);
+                            v = 0;
+                        }
+                    }
+                    else v = 0;   // a third line: joins the upper voice
+                }
+                auto& c = voices[v][g.start];
+                for (auto& p : g.pitches) c.pitches.push_back (p);
+                c.end = std::max (c.end, g.end);
+                vEnd[v] = std::max (vEnd[v], c.end);
+                lastStart[v] = g.start;
+                lastTop[v] = std::max (topOf (g), lastStart[v] == g.start ? lastTop[v] : 0);
+                lastTop[v] = topOf (g);
+            }
+        }
+
+        for (int v = 0; v < 2; ++v)
+        {
+            if (voices[v].empty()) continue;
+            struct Seg { int start, end; std::vector<std::pair<int, int>> pitches; };
+            std::vector<Seg> segs;
+            int cursor = 0;
+            for (auto it = voices[v].begin(); it != voices[v].end(); ++it)
+            {
+                const int st = it->first;
+                auto next = std::next (it);
+                const int nextStart = next != voices[v].end() ? next->first : totalTicks;
+                int en = std::min (it->second.end, nextStart);
+                // a long note let go a sixteenth early is played legato: hold it to the next note / bar line
+                const int barEnd = (st / bt + 1) * bt;
+                const int target = std::min (nextStart, barEnd);
+                if (en - st >= Q && target > en && target - en <= 6) en = target;
+                if (st > cursor) segs.push_back ({ cursor, st, {} });
+                segs.push_back ({ st, en, it->second.pitches });
+                cursor = en;
+            }
+            if (cursor < totalTicks) segs.push_back ({ cursor, totalTicks, {} });
+
+            for (auto& sg : segs)
+            {
+                const bool isNote = ! sg.pitches.empty();
+                struct Piece { int bar, tick, len; bool tuplet; };
+                std::vector<Piece> pieces;
+                for (int t = sg.start; t < sg.end;)
+                {
+                    const int bar = t / bt;
+                    int p = t % bt;
+                    const int stop = std::min (sg.end - bar * bt, bt);
+                    while (p < stop)
+                    {
+                        const int remaining = stop - p;
+                        const int beat = bar * bpb + p / Q;
+                        const int inBeat = p % Q;
+                        int v = 0;
+                        bool tup = false;
+                        if (tripletBeat[(size_t) beat] && ! (inBeat == 0 && remaining >= Q))
+                        {
+                            // inside a triplet beat: triplet quarters, eighths, sixteenths, never past the beat
+                            const int toBeatEnd = Q - inBeat;
+                            for (int cand : { 16, 8, 4 })
+                                if (cand <= remaining && cand <= toBeatEnd && inBeat % (cand == 16 ? 8 : cand) == 0) { v = cand; break; }
+                            if (v == 0) v = std::min (remaining, toBeatEnd);
+                            tup = true;
+                        }
+                        else
+                        {
+                            static const int values[] = { 96, 72, 48, 36, 24, 18, 12, 9, 6, 3 };
+                            for (int cand : values)
+                            {
+                                if (cand > remaining || p + cand > bt) continue;
+                                bool ok;
+                                if (cand == 96)      ok = p == 0;
+                                else if (cand == 72) ok = p == 0 && isNote;
+                                else if (cand == 48) ok = p % 48 == 0;
+                                else if (cand == 36) ok = p % 48 == 0 && isNote;
+                                else if (cand == 24) ok = p % 24 == 0;
+                                else if (cand == 18) ok = p % 24 == 0 && isNote;
+                                else if (cand == 12) ok = p % 12 == 0;
+                                else if (cand == 9)  ok = p % 12 == 0 && isNote;
+                                else if (cand == 6)  ok = p % 6 == 0;
+                                else                 ok = p % 3 == 0;
+                                if (cand < Q && (p % Q) + cand > Q) ok = false;   // short values don't cross the beat
+                                // long values may cover whole triplet beats, but not start or stop inside one
+                                if (ok && cand >= Q)
+                                    for (int b2 = beat; b2 < beat + cand / Q; ++b2) if (tripletBeat[(size_t) b2] && (p % Q) != 0) ok = false;
+                                if (ok) { v = cand; break; }
+                            }
+                            if (v == 0) v = std::min (remaining, 3);
+                        }
+                        pieces.push_back ({ bar, p, v, tup });
+                        p += v;
+                    }
+                    t = bar * bt + p;
+                }
+                for (size_t i = 0; i < pieces.size(); ++i)
+                {
+                    Event e;
+                    e.tick = pieces[i].tick;
+                    e.dur = pieces[i].len;
+                    e.tuplet = pieces[i].tuplet;
+                    e.voice = v;
+                    if (e.tuplet) { e.base = e.dur * 3 / 2; e.dotted = false; }
+                    else
+                    {
+                        e.dotted = e.dur == 72 || e.dur == 36 || e.dur == 18 || e.dur == 9;
+                        e.base = e.dotted ? e.dur * 2 / 3 : e.dur;
+                    }
+                    e.rest = ! isNote;
+                    for (auto& [pitch, idx] : sg.pitches)
+                    {
+                        Head h;
+                        h.pitch = pitch;
+                        h.note = idx;
+                        if (clef_ == 5) h.step = drumStep (pitch, h.cross);
+                        else spell (pitch, h.step, h.alter);
+                        h.tiedFromPrev = i > 0 && clef_ != 5;
+                        h.tieToNext = i + 1 < pieces.size() && clef_ != 5;
+                        if (i == 0) h.lyric = written[(size_t) idx].lyric;
+                        bool dup = false;
+                        for (auto& o : e.heads) if (o.step == h.step) dup = true;
+                        if (! dup) e.heads.push_back (h);
+                    }
+                    std::sort (e.heads.begin(), e.heads.end(), [] (auto& a, auto& b) { return a.step < b.step; });
+                    auto& bar = built[(size_t) pieces[i].bar];
+                    if (! e.rest) bar.empty = false;
+                    bar.staff[s].push_back (e);
+                    if (clef_ == 5 && ! e.rest) break;   // a drum hit: just the hit
+                }
             }
         }
     }
@@ -675,69 +845,107 @@ void Engraver::build()
         for (auto& bar : built)
         {
             auto& ev = bar.staff[0];
-            std::vector<Event> hits;
-            for (auto& e : ev) if (! e.rest) hits.push_back (e);
-            std::sort (hits.begin(), hits.end(), [] (auto& a, auto& b) { return a.tick < b.tick; });
+            std::vector<Event> hitsInBar;
+            for (auto& e : ev) if (! e.rest) hitsInBar.push_back (e);
+            std::sort (hitsInBar.begin(), hitsInBar.end(), [] (auto& a, auto& b) { return a.tick < b.tick; });
             std::vector<Event> fixed;
             auto restsBetween = [&] (int from, int to)
             {
                 for (int p = from; p < to;)
                 {
-                    static const int values[] = { 32, 16, 8, 4, 2, 1 };
-                    int v = 1;
+                    static const int values[] = { 96, 48, 24, 12, 6, 3 };
+                    int v = 3;
                     for (int cand : values)
-                        if (p + cand <= to && p % cand == 0 && (cand >= 8 || (p % 8) + cand <= 8)) { v = cand; break; }
+                        if (p + cand <= to && p % cand == 0 && (cand >= Q || (p % Q) + cand <= Q)) { v = cand; break; }
                     Event r; r.tick = p; r.dur = v; r.base = v; r.rest = true;
                     fixed.push_back (r);
                     p += v;
                 }
             };
             int cursor = 0;
-            for (size_t i = 0; i < hits.size(); ++i)
+            for (size_t i = 0; i < hitsInBar.size(); ++i)
             {
-                auto h = hits[i];
+                auto h = hitsInBar[i];
                 if (h.tick < cursor) continue;
                 restsBetween (cursor, h.tick);
-                const int next = i + 1 < hits.size() ? hits[i + 1].tick : bt;
+                const int next = i + 1 < hitsInBar.size() ? hitsInBar[i + 1].tick : bt;
                 if (h.tick + h.dur > next)
                 {
-                    // the hit is as long as the gap to the next one allows, in a value that fits the beat
-                    static const int values[] = { 32, 16, 8, 4, 2, 1 };
+                    static const int values[] = { 96, 48, 24, 12, 6, 3 };
                     for (int cand : values)
-                        if (h.tick + cand <= next && h.tick % cand == 0 && (cand >= 8 || (h.tick % 8) + cand <= 8)) { h.dur = h.base = cand; h.dotted = false; break; }
+                        if (h.tick + cand <= next && h.tick % cand == 0 && (cand >= Q || (h.tick % Q) + cand <= Q)) { h.dur = h.base = cand; h.dotted = false; break; }
                 }
                 fixed.push_back (h);
                 cursor = h.tick + h.dur;
             }
-            if (! hits.empty()) restsBetween (cursor, bt);
+            if (! hitsInBar.empty()) restsBetween (cursor, bt);
             ev = fixed;
         }
 
-    // ---- accidentals, once per bar ----
+    // ---- per bar: drop a second voice where it has nothing to say, accidentals once per bar ----
+    hasLyrics = false;
     for (auto& bar : built)
         for (int s = 0; s < staffCount; ++s)
         {
-            std::map<int, int> state;   // step -> alteration in force
-            std::sort (bar.staff[s].begin(), bar.staff[s].end(), [] (auto& a, auto& b) { return a.tick < b.tick; });
-            for (auto& e : bar.staff[s])
+            auto& ev = bar.staff[s];
+            bool notes[2] = { false, false };
+            for (auto& e : ev) if (! e.rest) notes[e.voice] = true;
+            if (! notes[1]) ev.erase (std::remove_if (ev.begin(), ev.end(), [] (auto& e) { return e.voice == 1; }), ev.end());
+            bar.twoVoices[s] = notes[1];
+            std::stable_sort (ev.begin(), ev.end(), [] (auto& a, auto& b) { return a.tick < b.tick; });
+
+            std::map<int, int> state;
+            for (auto& e : ev)
                 for (auto& h : e.heads)
                 {
-                    if (clef_ == 5) continue;
+                    if (h.lyric.isNotEmpty()) hasLyrics = true;
+                    if (clef_ == 5 || h.tiedFromPrev) continue;
                     const int letter = ((h.step % 7) + 7) % 7;
                     const int current = state.count (h.step) ? state[h.step] : keyAlter[letter];
-                    if (h.tiedFromPrev) continue;
                     if (h.alter != current) { h.showAccidental = true; state[h.step] = h.alter; }
                 }
-            // a staff with nothing in this bar: one bar rest
-            bool any = false;
-            for (auto& e : bar.staff[s]) if (! e.rest) any = true;
-            if (! any)
+            if (! notes[0] && ! notes[1])
             {
-                bar.staff[s].clear();
-                Event r; r.tick = 0; r.dur = bt; r.base = 32; r.rest = true; r.barRest = true;
-                bar.staff[s].push_back (r);
+                ev.clear();
+                Event r; r.tick = 0; r.dur = bt; r.base = 96; r.rest = true; r.barRest = true;
+                ev.push_back (r);
             }
         }
+
+    // ---- dynamics: from how hard the notes are played, bar by bar ----
+    hasDynamics = false;
+    if (opt.dynamics && ! written.empty())
+    {
+        juce::String current;
+        for (int b = 0; b < numBars_; ++b)
+        {
+            std::vector<std::pair<double, float>> vs;   // (time, velocity)
+            for (auto& n : part.notes)
+                if (n.start >= b * bpb - 1.0e-6 && n.start < (b + 1) * bpb - 1.0e-6) vs.push_back ({ n.start, n.velocity });
+            if (vs.empty()) continue;
+            std::sort (vs.begin(), vs.end());
+            float sum = 0;
+            for (auto& v : vs) sum += v.second;
+            const auto mark = dynamicFor (sum / (float) vs.size());
+            auto& bar = built[(size_t) b];
+            if (mark != current)
+            {
+                bar.dynamic = mark;
+                bar.dynamicTick = juce::jlimit (0, bt - 1, (int) std::lround ((vs.front().first - b * bpb) * Q));
+                current = mark;
+                hasDynamics = true;
+            }
+            if (vs.size() >= 4 && clef_ != 5)
+            {
+                const size_t third = vs.size() / 3;
+                float a = 0, z = 0;
+                for (size_t i = 0; i < third; ++i) { a += vs[i].second; z += vs[vs.size() - 1 - i].second; }
+                const float diff = (z - a) / (float) third;
+                bar.hairpin = diff > 0.18f ? 1 : diff < -0.18f ? -1 : 0;
+                if (bar.hairpin != 0) hasDynamics = true;
+            }
+        }
+    }
 
     // ---- merge runs of empty bars into multi-bar rests ----
     bars.clear();
@@ -768,19 +976,33 @@ juce::String Engraver::partLabel() const
     return s;
 }
 
-float Engraver::staffGap() const { return 7.0f * spec.staffSpace; }
+float Engraver::staffGap() const { return (7.0f + (hasLyrics ? 3.0f : 0.0f)) * spec.staffSpace; }
+
+float Engraver::belowRoom() const
+{
+    if (staffCount == 2) return 0;
+    return ((hasLyrics ? 3.4f : 0.0f) + (hasDynamics ? 3.0f : 0.0f)) * spec.staffSpace;
+}
 
 float Engraver::systemHeight() const
 {
     return 4.0f * spec.staffSpace + (staffCount == 2 ? staffGap() + 4.0f * spec.staffSpace : 0.0f);
 }
 
+float Engraver::lyricY (int, float staffTop) const { return sysLyricY > 0 ? sysLyricY : staffTop + 7.4f * spec.staffSpace; }
+
+float Engraver::dynamicY (int, float staffTop) const
+{
+    if (sysDynamicY > 0) return sysDynamicY;
+    return staffTop + ((staffCount == 1 && hasLyrics) ? 10.6f : 7.6f) * spec.staffSpace;
+}
+
 float Engraver::headerWidthFor (bool first) const
 {
     const float sp = spec.staffSpace;
-    float w = (staffCount == 2 ? 1.6f : 0.0f) * sp + 4.6f * sp;          // brace + clef
+    float w = (staffCount == 2 ? 1.6f : 0.0f) * sp + 4.6f * sp;
     w += std::abs (keyFifths_) * 1.0f * sp + (keyFifths_ != 0 ? 0.6f * sp : 0.0f);
-    if (first) w += 2.6f * sp;                                             // time signature
+    if (first) w += 2.6f * sp;
     return w + 0.8f * sp;
 }
 
@@ -793,27 +1015,34 @@ float Engraver::barMinWidth (const Bar& bar, std::vector<std::pair<int, float>>&
     for (int s = 0; s < staffCount; ++s) for (auto& e : bar.staff[s]) if (! e.barRest) allBarRests = false;
     if (allBarRests) { slotWidths.push_back ({ 0, 6.0f * sp }); return 7.0f * sp; }
 
-    std::map<int, std::pair<int, float>> slots;   // tick -> (shortest value, extra room)
+    struct Slot { int shortest = 0; float extra = 0, lyric = 0; };
+    std::map<int, Slot> slots;
     for (int s = 0; s < staffCount; ++s)
         for (auto& e : bar.staff[s])
         {
             if (e.barRest) continue;
             auto& sl = slots[e.tick];
-            if (sl.first == 0 || e.dur < sl.first) sl.first = e.dur;
+            if (sl.shortest == 0 || e.dur < sl.shortest) sl.shortest = e.dur;
             float extra = 0;
             int nAcc = 0;
-            for (auto& h : e.heads) if (h.showAccidental) ++nAcc;
+            for (auto& h : e.heads)
+            {
+                if (h.showAccidental) ++nAcc;
+                if (h.lyric.isNotEmpty()) sl.lyric = std::max (sl.lyric, (float) h.lyric.length() * 0.95f + 1.4f);
+            }
             if (nAcc > 0) extra += 1.3f + (nAcc > 1 ? 1.0f : 0.0f);
             if (e.dotted) extra += 0.6f;
             for (size_t k = 1; k < e.heads.size(); ++k) if (e.heads[k].step - e.heads[k - 1].step == 1) { extra += 1.0f; break; }
-            sl.second = std::max (sl.second, extra);
+            if (bar.twoVoices[s]) extra += 0.6f;
+            sl.extra = std::max (sl.extra, extra);
         }
     float total = 1.2f * sp;
     for (auto& [tick, sl] : slots)
     {
-        const float w = sp * (1.6f + 2.4f * std::sqrt (sl.first / 8.0f) + sl.second);
-        slotWidths.push_back ({ tick, w });
-        total += w;
+        float w = 1.6f + 2.4f * std::sqrt (sl.shortest / (float) Q) + sl.extra;
+        w = std::max (w, sl.lyric);
+        slotWidths.push_back ({ tick, w * sp });
+        total += w * sp;
     }
     return total + 0.6f * sp;
 }
@@ -826,7 +1055,6 @@ void Engraver::layout (const PageSpec& ps)
     const float sp = spec.staffSpace;
     const float contentW = spec.width - 2 * spec.margin;
 
-    // ---- systems ----
     std::vector<std::vector<std::pair<int, float>>> slotW (bars.size());
     std::vector<float> minW (bars.size());
     for (size_t i = 0; i < bars.size(); ++i) minW[i] = barMinWidth (bars[i], slotW[i]);
@@ -854,12 +1082,12 @@ void Engraver::layout (const PageSpec& ps)
             float sx = x + 1.2f * sp * scale;
             for (auto& [tick, w] : slotW[k])
             {
-                // the head goes after the room kept for accidentals
                 float acc = 0;
                 for (int s = 0; s < staffCount; ++s)
                     for (auto& e : bars[k].staff[s])
                         if (e.tick == tick && ! e.barRest)
                             for (auto& h : e.heads) if (h.showAccidental) acc = 1.3f * sp;
+                // a long lyric is centred under its note: keep the head in the middle of the room it needs
                 pb.slots.push_back ({ tick, sx + acc });
                 sx += w * scale;
             }
@@ -871,8 +1099,7 @@ void Engraver::layout (const PageSpec& ps)
         first = false;
     }
 
-    // ---- pages ----
-    const float sysH = systemHeight();
+    const float sysH = systemHeight() + belowRoom();
     const float gapBetween = 8.5f * sp;
     const float headerH = spec.title.isNotEmpty() ? 16.0f * sp : 4.0f * sp;
     const float footerH = spec.footer ? 4.0f * sp : 0.0f;
@@ -894,8 +1121,9 @@ void Engraver::layout (const PageSpec& ps)
 
 float Engraver::pageHeight (int) const { return spec.height > 0 ? spec.height : endlessHeight; }
 
-void Engraver::drawPage (Canvas& c, int page, juce::Colour ink) const
+void Engraver::drawPage (Canvas& c, int page, juce::Colour ink, const std::set<int>& selected, juce::Colour highlight) const
 {
+    hits.clear();
     if (page < 0 || page >= (int) pageSystems.size()) return;
     const float sp = spec.staffSpace;
     c.setColour (ink);
@@ -910,17 +1138,17 @@ void Engraver::drawPage (Canvas& c, int page, juce::Colour ink) const
             if (spec.subtitle.isNotEmpty()) c.text (spec.subtitle, spec.width / 2, y + 1.4f * sp, 1.9f * sp, false, true, true, 0);
             y += 4.0f * sp;
         }
-        // the part's name on the left, the tempo above the first bar
         c.text (partLabel(), spec.margin, y + 1.0f * sp, 1.9f * sp, true, false, true, -1);
         const float tx = spec.margin + ((float) partLabel().length() * 1.05f + 3.0f) * sp;
         const float ty = y + 0.75f * sp;
         c.fillPath (noteHead (tx, ty, sp * 0.8f, 8, false));
         c.line (tx + headW * sp * 0.8f - 0.08f * sp, ty, tx + headW * sp * 0.8f - 0.08f * sp, ty - 2.6f * sp, 0.12f * sp);
         c.text ("= " + juce::String (juce::roundToInt (bpm)), tx + 1.5f * sp, ty + 0.45f * sp, 1.7f * sp, true, false, true, -1);
+        if (swing_) c.text ("Swing", tx + 7.0f * sp, ty + 0.45f * sp, 1.8f * sp, true, true, true, -1);
         if (spec.height > 0) c.text (juce::String (bpb) + "/4 time", spec.width - spec.margin, y + 1.0f * sp, 1.5f * sp, false, true, true, 1);
     }
 
-    for (int s : pageSystems[(size_t) page]) drawSystem (c, systems[(size_t) s], 0, ink);
+    for (int s : pageSystems[(size_t) page]) drawSystem (c, systems[(size_t) s], ink, selected, highlight);
 
     if (spec.footer && spec.height > 0)
     {
@@ -930,7 +1158,7 @@ void Engraver::drawPage (Canvas& c, int page, juce::Colour ink) const
     }
 }
 
-void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink) const
+void Engraver::drawSystem (Canvas& c, const System& sys, juce::Colour ink, const std::set<int>& selected, juce::Colour highlight) const
 {
     const float sp = spec.staffSpace;
     const float x0 = spec.margin + (staffCount == 2 ? 1.6f * sp : 0.0f);
@@ -946,7 +1174,6 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
     c.line (x0, sys.y, x0, bottomY, 0.16f * sp);
     if (staffCount == 2)
     {
-        // a brace
         const float bx = x0 - 0.5f * sp, top = sys.y, bot = bottomY, mid = (top + bot) / 2;
         juce::Path br;
         br.startNewSubPath (bx, top);
@@ -958,7 +1185,6 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
         c.fillPath (br);
     }
 
-    // clef, key, time
     for (int s = 0; s < staffCount; ++s)
     {
         const int cl = staffClef (s);
@@ -974,15 +1200,13 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
         x = x0 + 4.6f * sp;
         if (keyFifths_ != 0)
         {
-            // where each sharp / flat sits, as steps above the bottom line (treble); the bass clef is two steps lower
-            static const int sharpSteps[7] = { 8, 5, 9, 6, 3, 7, 4 };   // F C G D A E B
-            static const int flatSteps[7]  = { 4, 7, 3, 6, 2, 5, 1 };   // B E A D G C F
+            static const int sharpSteps[7] = { 8, 5, 9, 6, 3, 7, 4 };
+            static const int flatSteps[7]  = { 4, 7, 3, 6, 2, 5, 1 };
             const int shift = cl == 2 ? -2 : 0;
             for (int k = 0; k < std::abs (keyFifths_); ++k)
             {
                 const int st = (keyFifths_ > 0 ? sharpSteps[k] : flatSteps[k]) + shift;
-                const float y = top + 4.0f * sp - st * sp / 2;
-                c.fillPath (accidental (keyFifths_ > 0 ? 1 : -1, x, y, sp));
+                c.fillPath (accidental (keyFifths_ > 0 ? 1 : -1, x, top + 4.0f * sp - st * sp / 2, sp));
                 x += 1.0f * sp;
             }
             x += 0.6f * sp;
@@ -995,6 +1219,24 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
     }
     if (! sys.first && ! sys.bars.empty())
         c.text (juce::String (bars[(size_t) sys.bars.front().bar].index + 1), x0, sys.y - 1.2f * sp, 1.3f * sp, false, true, true, -1);
+
+    // lyrics and dynamics go below the lowest note of the top staff in this line
+    {
+        int lowStep = bottomStep (0);
+        for (auto& pb : sys.bars)
+            for (auto& e : bars[(size_t) pb.bar].staff[0])
+                if (! e.rest && ! e.heads.empty()) lowStep = std::min (lowStep, e.heads.front().step - (e.stemUp ? 0 : 7));
+        const float lowY = staffTop[0] + 4.0f * sp - (lowStep - bottomStep (0)) * sp / 2;
+        sysLyricY = 0; sysDynamicY = 0;
+        sysLyricY = std::max (staffTop[0] + 7.4f * sp, lowY + 2.8f * sp);
+        sysDynamicY = (staffCount == 1 && hasLyrics) ? sysLyricY + 3.2f * sp : std::max (staffTop[0] + 7.6f * sp, lowY + 3.0f * sp);
+        if (staffCount == 2)
+        {
+            // between the two staves of a piano part
+            sysDynamicY = std::min (sysDynamicY, staffTop[1] - (hasLyrics ? 0.6f : 1.6f) * sp);
+            sysLyricY = std::min (sysLyricY, staffTop[1] - 3.6f * sp);
+        }
+    }
 
     std::vector<std::pair<juce::Point<float>, int>> openTies[2];
     for (auto& pb : sys.bars)
@@ -1011,9 +1253,33 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
                 c.text (juce::String (bar.multiRest), pb.x + pb.width / 2, staffTop[s] - 0.8f * sp, 2.4f * sp, true, false, true, 0);
                 continue;
             }
-            drawStaffEvents (c, bar, s, pb, staffTop[s], sp, ink, openTies[s], x1);
+            drawStaffEvents (c, bar, s, pb, staffTop[s], sp, ink, openTies[s], selected, highlight);
         }
-        // bar line (through both staves of a grand staff); a final double bar at the very end
+
+        // dynamics under the (top) staff
+        if (bar.multiRest <= 1 && (bar.dynamic.isNotEmpty() || bar.hairpin != 0))
+        {
+            const float dy = dynamicY (0, staffTop[0]);
+            float dx = pb.x + 0.8f * sp;
+            for (auto& sl : pb.slots) if (sl.tick <= bar.dynamicTick) dx = sl.x - 0.3f * sp;
+            float hairStart = dx;
+            if (bar.dynamic.isNotEmpty())
+            {
+                c.text (bar.dynamic, dx, dy, 2.3f * sp, true, true, true, -1);
+                hairStart = dx + (float) bar.dynamic.length() * 1.3f * sp + 0.8f * sp;
+            }
+            if (bar.hairpin != 0)
+            {
+                const float hx1 = std::max (hairStart, pb.x + 1.0f * sp), hx2 = pb.x + pb.width - 1.0f * sp;
+                const float my = dy - 0.7f * sp, open = 0.7f * sp;
+                if (hx2 > hx1 + 2.0f * sp)
+                {
+                    if (bar.hairpin > 0) { c.line (hx1, my, hx2, my - open, 0.12f * sp); c.line (hx1, my, hx2, my + open, 0.12f * sp); }
+                    else                 { c.line (hx1, my - open, hx2, my, 0.12f * sp); c.line (hx1, my + open, hx2, my, 0.12f * sp); }
+                }
+            }
+        }
+
         const float bx = pb.x + pb.width;
         if (pb.bar == (int) bars.size() - 1)
         {
@@ -1022,17 +1288,17 @@ void Engraver::drawSystem (Canvas& c, const System& sys, float, juce::Colour ink
         }
         else c.line (bx, sys.y, bx, bottomY, 0.16f * sp);
     }
-    // ties still open at the end of the line run to the edge
     for (int s = 0; s < staffCount; ++s)
         for (auto& [pt, dir] : openTies[s])
             c.fillPath (tie (pt.x, x1 + 0.5f * sp, pt.y, dir > 0, sp));
 }
 
-void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBar& pb, float top, float sp, juce::Colour,
-                                std::vector<std::pair<juce::Point<float>, int>>& openTies, float) const
+void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBar& pb, float top, float sp, juce::Colour ink,
+                                std::vector<std::pair<juce::Point<float>, int>>& openTies, const std::set<int>& selected, juce::Colour highlight) const
 {
     const int bottom = bottomStep (s);
     const bool drums = staffClef (s) == 5;
+    const bool two = bar.twoVoices[s];
     const float middleY = top + 2.0f * sp;
     auto yOf = [&] (int step) { return top + 4.0f * sp - (step - bottom) * sp / 2; };
     auto xOf = [&] (int tick)
@@ -1040,30 +1306,40 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
         for (auto& sl : pb.slots) if (sl.tick == tick) return sl.x;
         return pb.x + 1.0f * sp;
     };
+    auto b32 = [] (int base) { return base / 3; };   // the glyph helpers count in 32nds
 
     const auto& events = bar.staff[s];
-    // ---- stems and beams ----
+
+    // ---- stem directions; the lower voice steps aside where the two touch ----
     for (auto& e : events)
     {
         e.x = xOf (e.tick);
         e.beamed = false;
         if (e.rest || e.heads.empty()) continue;
+        if (two && e.voice == 1)
+            for (auto& o : events)
+                if (o.voice == 0 && o.tick == e.tick && ! o.rest && ! o.heads.empty()
+                    && std::abs (o.heads.front().step - e.heads.back().step) <= 1) e.x += headW * sp;
         double mean = 0;
         for (auto& h : e.heads) mean += h.step;
         mean /= (double) e.heads.size();
-        e.stemUp = drums ? true : mean < bottom + 4;
+        e.stemUp = two ? e.voice == 0 : (drums ? true : mean < bottom + 4);
         const float topHead = yOf (e.heads.back().step), botHead = yOf (e.heads.front().step);
-        e.stemEndY = e.stemUp ? std::min (topHead - 3.5f * sp, middleY) : std::max (botHead + 3.5f * sp, middleY);
+        e.stemEndY = e.stemUp ? std::min (topHead - 3.5f * sp, two ? topHead - 3.5f * sp : middleY)
+                              : std::max (botHead + 3.5f * sp, two ? botHead + 3.5f * sp : middleY);
     }
-    // groups of eighths and shorter inside one beat
+
+    // ---- beams: eighths and shorter, one group per beat and voice ----
     std::vector<std::vector<const Event*>> groups;
+    for (int v = 0; v < 2; ++v)
     {
         std::vector<const Event*> cur;
         int curBeat = -1;
         for (auto& e : events)
         {
-            const bool beamable = ! e.rest && e.base <= 4 && ! e.heads.empty();
-            const int beat = e.tick / 8;
+            if (e.voice != v) continue;
+            const bool beamable = ! e.rest && e.base <= 12 && ! e.heads.empty();
+            const int beat = e.tick / Q;
             if (! beamable || beat != curBeat)
             {
                 if (cur.size() >= 2) groups.push_back (cur);
@@ -1078,26 +1354,24 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
     {
         double mean = 0; int n = 0;
         for (auto* e : gp) for (auto& h : e->heads) { mean += h.step; ++n; }
-        const bool up = drums ? true : mean / n < bottom + 4;
+        const bool up = two ? gp.front()->voice == 0 : (drums ? true : mean / n < bottom + 4);
         auto stemX = [&] (const Event* e) { return up ? e->x + headW * sp - 0.06f * sp : e->x + 0.06f * sp; };
         auto naturalEnd = [&] (const Event* e) { return up ? yOf (e->heads.back().step) - 3.5f * sp : yOf (e->heads.front().step) + 3.5f * sp; };
         float y1 = naturalEnd (gp.front()), y2 = naturalEnd (gp.back());
-        const float maxSlope = 1.0f * sp;
-        y2 = juce::jlimit (y1 - maxSlope, y1 + maxSlope, y2);
+        y2 = juce::jlimit (y1 - sp, y1 + sp, y2);
         const float xa = stemX (gp.front()), xb = stemX (gp.back());
-        auto beamY = [&] (float x) { return xb > xa ? y1 + (y2 - y1) * (x - xa) / (xb - xa) : y1; };
-        // every stem at least 2.8 spaces long
+        auto beamYRaw = [&] (float x) { return xb > xa ? y1 + (y2 - y1) * (x - xa) / (xb - xa) : y1; };
         float shift = 0;
         for (auto* e : gp)
         {
             const float head = up ? yOf (e->heads.back().step) : yOf (e->heads.front().step);
-            const float by = beamY (stemX (e));
+            const float by = beamYRaw (stemX (e));
             if (up) shift = std::min (shift, (head - 2.8f * sp) - by);
             else    shift = std::max (shift, (head + 2.8f * sp) - by);
         }
         y1 += shift; y2 += shift;
+        auto beamY = [&] (float x) { return xb > xa ? y1 + (y2 - y1) * (x - xa) / (xb - xa) : y1; };
         for (auto* e : gp) { e->stemUp = up; e->beamed = true; e->stemEndY = beamY (stemX (e)); }
-        // the beams: one for eighths, a second where neighbours are sixteenths, a third for 32nds
         const float thick = 0.48f * sp, dir = up ? 1.0f : -1.0f;
         auto beam = [&] (float xs, float xe, int level)
         {
@@ -1113,7 +1387,7 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
         beam (xa - 0.06f * sp, xb + 0.06f * sp, 0);
         for (int level = 1; level <= 2; ++level)
         {
-            const int need = level == 1 ? 2 : 1;   // value at most: 16th for level 1, 32nd for level 2
+            const int need = level == 1 ? 6 : 3;
             for (size_t k = 0; k < gp.size(); ++k)
             {
                 if (gp[k]->base > need) continue;
@@ -1122,7 +1396,6 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
                 if (next) beam (stemX (gp[k]), stemX (gp[k + 1]), level);
                 else if (! prev)
                 {
-                    // a lone short note: a stub towards its neighbour
                     const float sx = stemX (gp[k]);
                     if (k + 1 < gp.size()) beam (sx, sx + 1.1f * sp, level);
                     else beam (sx - 1.1f * sp, sx, level);
@@ -1132,9 +1405,9 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
     }
 
     // ---- notes and rests ----
-    for (size_t ei = 0; ei < events.size(); ++ei)
+    std::vector<std::pair<float, juce::String>> lyrics;   // (centre x, syllable)
+    for (auto& e : events)
     {
-        const auto& e = events[ei];
         if (e.barRest)
         {
             c.fillPath (restGlyph (32, pb.x + pb.width / 2 - 0.6f * sp, middleY, sp));
@@ -1142,12 +1415,12 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
         }
         if (e.rest)
         {
-            c.fillPath (restGlyph (e.base, e.x, middleY, sp));
-            if (e.dotted) c.fillPath ([&] { juce::Path d; d.addEllipse (e.x + 1.6f * sp, middleY - 0.75f * sp, 0.36f * sp, 0.36f * sp); return d; }());
+            const float ry = middleY + (two ? (e.voice == 0 ? -1.0f : 1.0f) * sp : 0.0f);
+            c.fillPath (restGlyph (b32 (e.base), e.x, ry, sp));
+            if (e.dotted) { juce::Path d; d.addEllipse (e.x + 1.6f * sp, ry - 0.75f * sp, 0.36f * sp, 0.36f * sp); c.fillPath (d); }
             continue;
         }
 
-        // heads, flipping a head to the other side of the stem where two are a step apart
         std::vector<float> headX (e.heads.size(), e.x);
         if (e.stemUp)
         {
@@ -1164,8 +1437,11 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
         {
             const auto& h = e.heads[k];
             const float y = yOf (h.step);
-            c.fillPath (noteHead (headX[k], y, sp, e.base, h.cross));
-            // ledger lines
+            const bool sel = selected.count (h.note) > 0;
+            if (sel) c.setColour (highlight);
+            c.fillPath (noteHead (headX[k], y, sp, b32 (e.base), h.cross));
+            if (sel) c.setColour (ink);
+            hits.push_back ({ juce::Rectangle<float> (headX[k] - 0.2f * sp, y - 0.7f * sp, (headW + 0.4f) * sp, 1.4f * sp), h.note, lyricY (s, top) });
             for (int st = bottom - 2; st >= h.step; st -= 2)
                 c.line (headX[k] - 0.35f * sp, yOf (st), headX[k] + (headW + 0.35f) * sp, yOf (st), 0.14f * sp);
             for (int st = bottom + 10; st <= h.step; st += 2)
@@ -1180,11 +1456,10 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
             if (e.dotted)
             {
                 const bool onLine = ((h.step - bottom) % 2 + 2) % 2 == 0;
-                const float dy = onLine ? -0.5f * sp : 0.0f;
-                juce::Path d; d.addEllipse (e.x + (headW + (e.base >= 32 ? 0.6f : 0.35f)) * sp, y + dy - 0.18f * sp, 0.36f * sp, 0.36f * sp);
+                const float dy = onLine ? (e.stemUp || ! two ? -0.5f : 0.5f) * sp : 0.0f;
+                juce::Path d; d.addEllipse (e.x + (headW + (e.base >= 96 ? 0.6f : 0.35f)) * sp, y + dy - 0.18f * sp, 0.36f * sp, 0.36f * sp);
                 c.fillPath (d);
             }
-            // ties: finish one coming in, start one going out
             if (h.tiedFromPrev)
             {
                 bool found = false;
@@ -1196,25 +1471,74 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
                         found = true;
                         break;
                     }
-                if (! found && headX[k] - 3.0f * sp > pb.x - 30.0f * sp)
+                if (! found)
                     c.fillPath (tie (std::max (pb.x - 2.0f * sp, headX[k] - 3.0f * sp), headX[k] + 0.1f * sp, y + (e.stemUp ? 0.55f : -0.55f) * sp, e.stemUp, sp));
             }
             if (h.tieToNext)
                 openTies.push_back ({ { headX[k] + (headW - 0.05f) * sp, y + (e.stemUp ? 0.55f : -0.55f) * sp }, e.stemUp ? 1 : -1 });
+            if (h.lyric.isNotEmpty() && e.voice == 0) lyrics.push_back ({ e.x + headW * sp / 2, h.lyric });
         }
 
-        // the stem, and flags when it isn't beamed
-        if (e.base < 32)
+        if (e.base < 96)
         {
             const float sx = e.stemUp ? e.x + headW * sp - 0.06f * sp : e.x + 0.06f * sp;
             const float from = e.stemUp ? yOf (e.heads.front().step) : yOf (e.heads.back().step);
             c.line (sx, from, sx, e.stemEndY, 0.12f * sp);
-            if (! e.beamed && e.base <= 4)
+            if (! e.beamed && e.base <= 12)
+                c.fillPath (flagGlyph (sx, e.stemEndY, e.stemUp, e.base >= 12 ? 1 : e.base >= 6 ? 2 : 3, sp));
+        }
+    }
+
+    // ---- triplet marks: a "3" over each triplet beat, with a bracket unless it's one beamed group ----
+    for (int v = 0; v < 2; ++v)
+        for (int beat = 0; beat < bpb; ++beat)
+        {
+            std::vector<const Event*> grp;
+            for (auto& e : events) if (e.voice == v && e.tuplet && e.tick / Q == beat) grp.push_back (&e);
+            if (grp.empty()) continue;
+            // above the notes (below for a lower voice), clear of the lyrics underneath
+            const bool up = ! two || v == 0;
+            bool allBeamed = true;
+            for (auto* e : grp) if (! e->beamed) allBeamed = false;
+            const float xa = grp.front()->x, xb = grp.back()->x + headW * sp;
+            float y = up ? top - 1.4f * sp : top + 5.4f * sp;
+            for (auto* e : grp)
+                if (! e->rest && ! e->heads.empty())
+                {
+                    const float headTop = top + 4.0f * sp - (e->heads.back().step - bottom) * sp / 2 - 1.2f * sp;
+                    const float headBot = top + 4.0f * sp - (e->heads.front().step - bottom) * sp / 2 + 1.2f * sp;
+                    if (up) y = std::min (y, std::min (headTop, e->stemUp ? e->stemEndY - 1.0f * sp : headTop));
+                    else    y = std::max (y, std::max (headBot, ! e->stemUp ? e->stemEndY + 1.0f * sp : headBot));
+                }
+            // a beamed group shows just the number on its beam side; otherwise a bracket
+            if (allBeamed && grp.front()->stemUp != up) allBeamed = false;
+            const float mid = (xa + xb) / 2;
+            if (! allBeamed)
             {
-                const int flags = e.base >= 4 ? 1 : e.base >= 2 ? 2 : 3;
-                auto f = flagGlyph (sx, e.stemEndY, e.stemUp, flags, sp);
-                if (! e.stemUp) f.applyTransform (juce::AffineTransform::scale (1.0f, 1.0f));
-                c.fillPath (f);
+                const float hook = (up ? 0.6f : -0.6f) * sp;
+                c.line (xa, y, mid - 0.9f * sp, y, 0.1f * sp);
+                c.line (mid + 0.9f * sp, y, xb, y, 0.1f * sp);
+                c.line (xa, y, xa, y + hook, 0.1f * sp);
+                c.line (xb, y, xb, y + hook, 0.1f * sp);
+            }
+            c.text ("3", mid, y + 0.55f * sp, 1.6f * sp, true, true, true, 0);
+        }
+
+    // ---- lyrics, with a hyphen between the syllables of a word ----
+    if (s == 0 && ! lyrics.empty())
+    {
+        std::sort (lyrics.begin(), lyrics.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+        const float ly = lyricY (s, top);
+        for (size_t i = 0; i < lyrics.size(); ++i)
+        {
+            auto text = lyrics[i].second;
+            const bool hyphen = text.endsWithChar ('-');
+            if (hyphen) text = text.dropLastCharacters (1);
+            c.text (text, lyrics[i].first, ly, 1.75f * sp, false, false, true, 0);
+            if (hyphen)
+            {
+                const float nx = i + 1 < lyrics.size() ? lyrics[i + 1].first : pb.x + pb.width;
+                c.text ("-", (lyrics[i].first + nx) / 2, ly, 1.75f * sp, false, false, true, 0);
             }
         }
     }
@@ -1223,7 +1547,7 @@ void Engraver::drawStaffEvents (Canvas& c, const Bar& bar, int s, const PlacedBa
 bool Engraver::beatToPoint (double beat, juce::Point<float>& topLeft, float& height) const
 {
     const int bt = barTicks();
-    const double tick = beat * 8.0;
+    const double tick = beat * Q;
     for (auto& sys : systems)
         for (auto& pb : sys.bars)
         {
@@ -1236,7 +1560,6 @@ bool Engraver::beatToPoint (double beat, juce::Point<float>& topLeft, float& hei
                 x = pb.x + (float) ((tick - t0) / (t1 - t0)) * pb.width;
             else
             {
-                // between the notes around it
                 const double inBar = tick - t0;
                 x = pb.x + pb.width;
                 float prevX = pb.x; double prevT = 0;
@@ -1260,7 +1583,7 @@ double Engraver::pointToBeat (juce::Point<float> p) const
     const int bt = barTicks();
     for (auto& sys : systems)
     {
-        if (p.y < sys.y - 4.0f * spec.staffSpace || p.y > sys.y + systemHeight() + 4.0f * spec.staffSpace) continue;
+        if (p.y < sys.y - 4.0f * spec.staffSpace || p.y > sys.y + systemHeight() + belowRoom() + 2.0f * spec.staffSpace) continue;
         for (auto& pb : sys.bars)
         {
             if (p.x < pb.x || p.x >= pb.x + pb.width) continue;
@@ -1269,14 +1592,82 @@ double Engraver::pointToBeat (juce::Point<float> p) const
             double tick = (double) bar.index * bt;
             if (bar.multiRest > 1 || pb.slots.empty()) tick += (p.x - pb.x) / pb.width * span * bt;
             else
-            {
-                // the note at or before the click
                 for (auto& sl : pb.slots) if (sl.x - 0.5f * spec.staffSpace <= p.x) tick = (double) bar.index * bt + sl.tick;
-            }
-            return tick / 8.0;
+            return tick / Q;
         }
     }
     return -1;
+}
+
+int Engraver::noteAt (juce::Point<float> p) const
+{
+    for (auto& h : hits) if (h.box.contains (p)) return h.note;
+    return -1;
+}
+
+bool Engraver::notePosition (int note, juce::Rectangle<float>& head, float& lyricBaseline) const
+{
+    for (auto& h : hits) if (h.note == note) { head = h.box; lyricBaseline = h.lyricY; return true; }
+    return false;
+}
+
+int Engraver::movePitchBySteps (int pitch, int steps) const
+{
+    if (clef_ == 5) return juce::jlimit (0, 127, pitch + steps);
+    const int shift = opt.transpose + (opt.clef == 4 ? 12 : 0);
+    int step = 0, alter = 0;
+    spell (pitch + shift, step, alter);
+    step += steps;
+    const int letter = ((step % 7) + 7) % 7;
+    const int octave = (int) std::floor (step / 7.0);
+    return juce::jlimit (0, 127, (octave + 1) * 12 + naturalPc[letter] + keyAlter[letter] - shift);
+}
+
+bool Engraver::pointToNote (juce::Point<float> p, int& pitch, double& beat) const
+{
+    const float sp = spec.staffSpace;
+    const int bt = barTicks();
+    for (auto& sys : systems)
+    {
+        float staffTop[2] = { sys.y, sys.y + 4.0f * sp + staffGap() };
+        if (p.y < sys.y - 6.0f * sp || p.y > staffTop[staffCount - 1] + 10.0f * sp) continue;
+        int s = 0;
+        if (staffCount == 2 && std::abs (p.y - (staffTop[1] + 2.0f * sp)) < std::abs (p.y - (staffTop[0] + 2.0f * sp))) s = 1;
+        for (auto& pb : sys.bars)
+        {
+            if (p.x < pb.x || p.x >= pb.x + pb.width) continue;
+            const auto& bar = bars[(size_t) pb.bar];
+            if (bar.multiRest > 1) return false;
+            // the beat: a note's slot if the click is on it, else the rhythm grid between the slots
+            double tick;
+            const float startX = pb.x + 1.0f * sp, endX = pb.x + pb.width - 0.5f * sp;
+            std::vector<std::pair<float, double>> anchors { { startX, 0.0 } };
+            for (auto& sl : pb.slots) if (sl.x > startX) anchors.push_back ({ sl.x, (double) sl.tick });
+            anchors.push_back ({ endX, (double) bt });
+            tick = 0;
+            for (size_t i = 0; i + 1 < anchors.size(); ++i)
+                if (p.x >= anchors[i].first - 0.6f * sp && p.x < anchors[i + 1].first - 0.6f * sp)
+                {
+                    const double f = juce::jlimit (0.0, 1.0, (double) ((p.x - anchors[i].first) / std::max (1.0f, anchors[i + 1].first - anchors[i].first)));
+                    tick = anchors[i].second + f * (anchors[i + 1].second - anchors[i].second);
+                    if (std::abs (p.x - anchors[i].first) < 0.8f * sp) tick = anchors[i].second;
+                }
+            const int g = juce::jmax (3, opt.grid * 3);
+            tick = std::floor (tick / g + 0.5) * g;
+            beat = ((double) bar.index * bt + std::min (tick, (double) bt - g)) / Q;
+
+            const int bottom = bottomStep (s);
+            const float bottomY = staffTop[s] + 4.0f * sp;
+            const int step = bottom + (int) std::lround ((bottomY - p.y) / (sp / 2));
+            if (clef_ == 5) { pitch = drumPitchForStep (step); return true; }
+            const int letter = ((step % 7) + 7) % 7;
+            const int octave = (int) std::floor (step / 7.0);
+            const int written = (octave + 1) * 12 + naturalPc[letter] + keyAlter[letter];
+            pitch = juce::jlimit (0, 127, written - opt.transpose - (opt.clef == 4 ? 12 : 0));
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace rs::score

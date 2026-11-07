@@ -45,6 +45,7 @@ struct MidiNote
     double start = 0;       // beats, relative to clip start
     double length = 1;      // beats
     float velocity = 0.8f;
+    juce::String lyric;     // a sung syllable under this note in the score ("love", "hap-" ...)
 };
 
 // A sung / played note found in an audio clip, and how the user changed it.
