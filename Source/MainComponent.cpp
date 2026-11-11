@@ -442,6 +442,12 @@ void MainComponent::timerCallback()
 {
     engine.updateClipPlayback();
 
+    // ticks come every 50 ms; a gap of over a second means the Mac slept or macOS paused the window
+    // (App Nap). Its picture may be gone by then, so draw all of it again rather than only what changed.
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (lastTimerMs != 0 && nowMs - lastTimerMs > 1000) repaintEverything();
+    lastTimerMs = nowMs;
+
     // instrument tracks take the name of the instrument chosen for them (until renamed by hand)
     bool renamed = false;
     for (auto& t : project.tracks)

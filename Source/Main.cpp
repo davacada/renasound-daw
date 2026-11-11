@@ -121,6 +121,21 @@ public:
             juce::JUCEApplication::getInstance()->systemRequestedQuit();
         }
 
+        // macOS: draw the window synchronously. With asynchronous layer drawing, macOS can throw the
+        // window's picture away (after sleep, a display change, being hidden behind other windows) and
+        // then only bring back the parts that happen to repaint - the header, tabs and keyboard stay blank.
+        int getDesktopWindowStyleFlags() const override
+        {
+            return DocumentWindow::getDesktopWindowStyleFlags() | juce::ComponentPeer::windowRequiresSynchronousCoreGraphicsRendering;
+        }
+
+        // coming back to the window: redraw all of it, not just what changed
+        void activeWindowStatusChanged() override
+        {
+            DocumentWindow::activeWindowStatusChanged();
+            if (content != nullptr) content->repaintEverything();
+        }
+
         rs::MainComponent* content = nullptr;   // owned by the window
     };
 

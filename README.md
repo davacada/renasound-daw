@@ -6,6 +6,10 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.18.1: no more half-drawn window on Mac
+
+- Fixed: on Mac the window could sometimes show up half drawn (no header, transport, tabs or keyboard) after the Mac slept, the screen changed, or the window sat behind others. The window is now drawn in step with macOS, and it redraws completely whenever you come back to it.
+
 ## What's new in 0.18: articulations, slurs and chord symbols
 
 - **Staccato and accents**: a note played short with space after it gets a staccato dot (and is written at its full value, not "note + rest"). A note played clearly harder than its neighbours gets an accent. Both sit on the side away from the stem.

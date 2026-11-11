@@ -32,6 +32,9 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
+    // lay out and redraw the whole window (after it was asleep, hidden or moved to another display)
+    void repaintEverything() { resized(); repaint(); }
+
     MainComponent();
     ~MainComponent() override;
 
@@ -128,6 +131,7 @@ private:
     juce::ScopedMessageBox messageBox;
 
     void timerCallback() override;
+    juce::uint32 lastTimerMs = 0;   // a long gap between ticks: the Mac slept or the window was napping
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateTitle();
     void record();
