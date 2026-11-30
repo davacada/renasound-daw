@@ -158,7 +158,8 @@ rm -rf "$APP.previous"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null
 echo "installed, opening $APP"
 open "$APP"
-)SH");
+)SH", false, false, "\n");   // plain Unix line endings: with Windows ones (JUCE's default) bash can't run the script
+    if (script.loadFileAsString().containsChar ('\r')) return false;
     script.setExecutePermission (true);
     const auto cmd = "/usr/bin/nohup /bin/bash " + script.getFullPathName().quoted() + " " + app.getFullPathName().quoted() + " "
                    + downloaded.getFullPathName().quoted() + " " + pid + " </dev/null >/dev/null 2>&1 &";

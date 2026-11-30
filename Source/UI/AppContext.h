@@ -34,6 +34,7 @@ struct AppContext
     // Returns what changed ("Drum Loop: 92 -> 120 BPM"), or empty if nothing needed to.
     std::function<juce::String (int clipId, bool automatic)> fitClipToSong;
     std::function<void (const juce::String&)> notify;   // a short note that fades away
+    std::function<void (int clipId)> makeInstrumentFromClip;   // the clip's sound becomes a playable instrument
 
     // "Soft Pad", or the plugin instrument's name
     static juce::String instrumentName (const Track& t)

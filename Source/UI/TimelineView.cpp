@@ -1390,6 +1390,11 @@ public:
                 if (! tv || ! tv->ctx.fitClipToSong) return;
                 if (const auto what = tv->ctx.fitClipToSong (id, false); what.isNotEmpty() && tv->ctx.notify) tv->ctx.notify (what);
             });
+        if (clip->type == Clip::Type::Audio)
+            m.addItem ("Make an instrument from this sound...", ! many, false, [tv, id]
+            {
+                if (tv && tv->ctx.makeInstrumentFromClip) tv->ctx.makeInstrumentFromClip (id);
+            });
         m.addSeparator();
         juce::PopupMenu::Item del ("Delete"); del.shortcutKeyDescription = "Delete"; del.isEnabled = anyUnlocked;
         del.action = [tv] { if (tv) tv->deleteSelection(); };

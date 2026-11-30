@@ -14,6 +14,7 @@
 #include "../Source/SynthFx.h"
 #include "../Source/Export.h"
 #include "../Source/MultiSampler.h"
+#include "../Source/SoundInstrument.h"
 
 int main (int argc, char** argv)
 {
@@ -1892,6 +1893,79 @@ int main (int argc, char** argv)
     }
 
     // RenderTest --fit [audio files...]: tempo / key detection and stretching
+    if (argc >= 3 && juce::String (argv[1]) == "--mkinst")
+    {
+        // make an instrument from recordings (argv[2..]), then play it and check the pitches
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache;
+        std::vector<std::pair<rs::AudioDataPtr, rs::soundinst::Analysis>> src;
+        for (int i = 2; i < argc; ++i)
+        {
+            juce::File f (argv[i]);
+            auto a = cache.load (f);
+            if (a == nullptr) { std::cout << "couldn't read " << argv[i] << "\n"; return 1; }
+            auto an = rs::soundinst::analyse (*a, f.getFileNameWithoutExtension());
+            std::cout << f.getFileName() << ": " << an.summary() << "  (noise " << an.noiseDb << " dB, name says root " << an.rootFromName << " class " << an.pitchClassFromName << ")\n";
+            for (auto& h : an.hits)
+                std::cout << "   hit " << h.start / a->sampleRate << "-" << h.end / a->sampleRate << " s  midi " << h.midi << (h.pitched ? "" : " (no clear pitch)")
+                          << "  peak " << h.peakDb << " dB" << (h.sustained ? "  held" : "  dies away") << "\n";
+            src.push_back ({ a, an });
+        }
+        rs::soundinst::Options opt;
+        opt.name = "Test Instrument";
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs_mkinst");
+        dir.deleteRecursively();
+        auto res = rs::soundinst::make (src, opt, dir);
+        if (res.error.isNotEmpty()) { std::cout << "make failed: " << res.error << "\n"; return 1; }
+        std::cout << res.sfz.loadFileAsString() << res.description << "\n";
+
+        const double sr = 48000; const int block = 512;
+        auto fx = rs::createMultiSampler();
+        fx->setPlayConfigDetails (2, 2, sr, block);
+        fx->prepareToPlay (sr, block);
+        juce::String err;
+        if (! rs::multiSamplerLoadNow (fx.get(), res.sfz, err)) { std::cout << "load failed: " << err << "\n"; return 1; }
+        bool ok = true;
+        juce::AudioBuffer<float> all (2, (int) (sr * 1.2 * 7));
+        all.clear();
+        int k = 0;
+        for (int note : { 36, 48, 55, 60, 64, 72, 84 })
+        {
+            juce::AudioBuffer<float> out (2, (int) (sr * 1.2));
+            out.clear();
+            for (int pos = 0; pos < out.getNumSamples(); pos += block)
+            {
+                juce::MidiBuffer m;
+                if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                if (pos == block * 40) m.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+                juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), 2, pos, juce::jmin (block, out.getNumSamples() - pos));
+                fx->processBlock (view, m);
+            }
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, k * out.getNumSamples(), out, c, 0, out.getNumSamples());
+            ++k;
+            juce::AudioBuffer<float> seg (2, (int) (sr * 0.3));
+            for (int c = 0; c < 2; ++c) seg.copyFrom (c, 0, out, c, (int) (sr * 0.06), seg.getNumSamples());
+            auto ad = std::make_shared<rs::AudioData>(); ad->sampleRate = sr; ad->buffer = out;
+            const auto an = rs::soundinst::analyse (*ad, "");
+            const double got = an.hits.empty() ? 0 : an.hits.front().midi;
+            const bool good = std::abs (got - note) < 0.1;
+            ok = ok && good;
+            std::cout << "  key " << rs::soundinst::noteName (note) << " plays " << juce::String (got, 2) << " peak " << juce::String (juce::Decibels::gainToDecibels (out.getMagnitude (0, out.getNumSamples())), 1)
+                      << " dB" << (good ? "" : "   <-- WRONG") << "\n";
+        }
+        if (argc >= 3)
+        {
+            auto wavOut = dir.getChildFile ("played.wav");
+            std::unique_ptr<juce::OutputStream> os (wavOut.createOutputStream());
+            juce::WavAudioFormat wav;
+            if (auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (16)))
+                w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+            std::cout << "played: " << wavOut.getFullPathName() << "\n";
+        }
+        std::cout << (ok ? "mkinst OK\n" : "mkinst FAILED\n");
+        return ok ? 0 : 1;
+    }
+
     if (argc >= 2 && juce::String (argv[1]) == "--fit")
     {
         juce::ScopedJuceInitialiser_GUI gui;

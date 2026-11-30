@@ -1,4 +1,5 @@
 #pragma once
+#include "SoundInstrument.h"
 #include "UI/TimelineView.h"
 #include "UI/PianoRoll.h"
 #include "UI/ScoreView.h"
@@ -21,7 +22,8 @@ enum CommandIDs
     cmdPlayPause, cmdRecord, cmdToStart, cmdToggleLoop, cmdToggleMetronome,
     cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
     cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
-    cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect
+    cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect,
+    cmdMakeInstrument
 };
 
 class MainComponent : public juce::Component,
@@ -143,6 +145,10 @@ private:
     void applyImport (DawImport&, const juce::File& source);
     void addMidiFile (const juce::File&, double beat);   // into the current song (or as the song, if it's empty)
     juce::String fitClipToSong (int clipId, bool automatic);
+    // recordings of a note -> an instrument the Multi Sampler plays (see SoundInstrument.h)
+    void makeInstrument (std::vector<std::pair<AudioDataPtr, juce::String>> sounds);
+    void chooseSoundForInstrument();
+    std::unique_ptr<juce::AlertWindow> instrumentWindow;
 
     // File > Open Recent
     juce::RecentlyOpenedFilesList recentFiles;

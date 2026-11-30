@@ -4,6 +4,7 @@
 #include "MidiImport.h"
 #include "UI/MixdownPanel.h"
 #include "Devices.h"
+#include "MultiSampler.h"
 
 namespace rs
 {
@@ -210,6 +211,21 @@ MainComponent::MainComponent()
     ctx.openPluginManager = [this] { openPluginManager(); };
     ctx.addMidiFile = [this] (const juce::File& f, double beat) { addMidiFile (f, beat); };
     ctx.fitClipToSong = [this] (int clipId, bool automatic) { return fitClipToSong (clipId, automatic); };
+    ctx.makeInstrumentFromClip = [this] (int clipId)
+    {
+        auto clip = project.findClip (clipId);
+        if (clip == nullptr || clip->type != Clip::Type::Audio || clip->audio == nullptr) return;
+        // just the part of the file the clip plays
+        auto part = std::make_shared<AudioData>();
+        part->sampleRate = clip->audio->sampleRate;
+        part->file = clip->audio->file;
+        const int from = juce::jlimit (0, clip->audio->buffer.getNumSamples(), (int) (clip->offsetSeconds * part->sampleRate));
+        const int len = juce::jlimit (0, clip->audio->buffer.getNumSamples() - from, (int) (clip->lengthSeconds * part->sampleRate));
+        part->buffer.setSize (2, juce::jmax (1, len));
+        part->buffer.clear();
+        for (int c = 0; c < 2; ++c) if (len > 0) part->buffer.copyFrom (c, 0, clip->audio->buffer, juce::jmin (c, clip->audio->buffer.getNumChannels() - 1), from, len);
+        makeInstrument ({ { part, clip->name.isNotEmpty() ? clip->name : clip->audio->file.getFileNameWithoutExtension() } });
+    };
     ctx.notify = [this] (const juce::String& t) { notice.show (t); resized(); };
     addChildComponent (notice);
     // sound matching for imports: the General MIDI SoundFont the user has (remembered between runs)
@@ -838,6 +854,121 @@ void MainComponent::applyImport (DawImport& imp, const juce::File& source)
     showMessage (imp.fromApp == "MIDI file" ? juce::String ("MIDI file opened") : imp.fromApp + " project imported", text);
 }
 
+// =============================================================================
+//  Make an instrument from a sound
+// =============================================================================
+void MainComponent::chooseSoundForInstrument()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a recording of a note (or several notes) to make an instrument from",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   audioCache.formats.getWildcardForAllFormats());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [this] (const juce::FileChooser& fc)
+    {
+        std::vector<std::pair<AudioDataPtr, juce::String>> sounds;
+        juce::StringArray unreadable;
+        for (auto& f : fc.getResults())
+        {
+            if (auto a = audioCache.load (f)) sounds.push_back ({ a, f.getFileNameWithoutExtension() });
+            else unreadable.add (f.getFileName());
+        }
+        if (! unreadable.isEmpty())
+            showMessage ("Couldn't read the sound", "RENASOUND couldn't read " + unreadable.joinIntoString (", ") + ". WAV, AIFF, FLAC, MP3 and OGG work everywhere"
+                         #if JUCE_MAC
+                          + "; on a Mac M4A and CAF do too."
+                         #else
+                          + "."
+                         #endif
+                         );
+        if (! sounds.empty()) juce::MessageManager::callAsync ([this, sounds] { makeInstrument (sounds); });
+    });
+}
+
+void MainComponent::makeInstrument (std::vector<std::pair<AudioDataPtr, juce::String>> sounds)
+{
+    std::vector<std::pair<AudioDataPtr, soundinst::Analysis>> analysed;
+    juce::StringArray heard;
+    {
+        juce::MouseCursor::showWaitCursor();
+        const juce::ScopeGuard restoreCursor { [] { juce::MouseCursor::hideWaitCursor(); } };
+        for (auto& [audio, name] : sounds)
+        {
+            if (audio == nullptr) continue;
+            if (audio->getLengthSeconds() > 600) { heard.add (name + ": too long (up to 10 minutes)"); continue; }
+            auto an = soundinst::analyse (*audio, name);
+            heard.add ((sounds.size() > 1 ? name + ": " : juce::String()) + an.summary());
+            if (! an.hits.empty()) analysed.push_back ({ audio, an });
+        }
+    }
+    if (analysed.empty())
+    {
+        showMessage ("No notes found", "RENASOUND couldn't find a note in " + juce::String (sounds.size() == 1 ? "the sound" : "these sounds")
+                     + ". It may be too quiet or mostly noise.\n\n" + heard.joinIntoString ("\n"));
+        return;
+    }
+
+    // a tidy name: "marimba_C" -> "Marimba C"
+    auto suggested = sounds.front().second.replaceCharacters ("_.", "  ").trim();
+    while (suggested.contains ("  ")) suggested = suggested.replace ("  ", " ");
+    if (suggested.isNotEmpty()) suggested = suggested.substring (0, 1).toUpperCase() + suggested.substring (1);
+    if (suggested.isEmpty()) suggested = "My Instrument";
+
+    std::set<int> found;
+    for (auto& [a, an] : analysed) for (auto& h : an.hits) if (h.pitched) found.insert ((int) std::lround (h.midi));
+
+    instrumentWindow = std::make_unique<juce::AlertWindow> ("Make an instrument",
+        "Heard: " + heard.joinIntoString ("\n") + "\n\nThe sound will play on every key of the keyboard, on a new track.",
+        juce::MessageBoxIconType::NoIcon, this);
+    instrumentWindow->addTextEditor ("name", suggested, "Name");
+    juce::StringArray notes;
+    notes.add (found.size() == 1 ? "As heard (" + soundinst::noteName (*found.begin()) + ")" : juce::String ("As heard"));
+    for (int n = 24; n <= 96; ++n) notes.add (soundinst::noteName (n));
+    instrumentWindow->addComboBox ("note", notes, "The recorded note is");
+    instrumentWindow->addButton ("Make instrument", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    instrumentWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    instrumentWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, analysed] (int result)
+    {
+        if (result != 1 || instrumentWindow == nullptr) { juce::MessageManager::callAsync ([this] { instrumentWindow.reset(); }); return; }
+        soundinst::Options opt;
+        opt.name = instrumentWindow->getTextEditorContents ("name").trim();
+        if (opt.name.isEmpty()) opt.name = "My Instrument";
+        if (auto* box = instrumentWindow->getComboBoxComponent ("note"); box != nullptr && box->getSelectedItemIndex() > 0)
+            opt.rootOverride = 24 + box->getSelectedItemIndex() - 1;
+        juce::MessageManager::callAsync ([this] { instrumentWindow.reset(); });
+
+        // its own folder in Music/Renasound/My Instruments (never over an instrument made before)
+        auto folder = soundinst::instrumentsFolder().getChildFile (juce::File::createLegalFileName (opt.name));
+        for (int k = 2; folder.exists(); ++k)
+            folder = soundinst::instrumentsFolder().getChildFile (juce::File::createLegalFileName (opt.name) + " " + juce::String (k));
+
+        soundinst::Result made;
+        {
+            juce::MouseCursor::showWaitCursor();
+            const juce::ScopeGuard restoreCursor { [] { juce::MouseCursor::hideWaitCursor(); } };
+            made = soundinst::make (analysed, opt, folder);
+        }
+        if (made.error.isNotEmpty()) { showMessage ("Couldn't make the instrument", made.error); return; }
+
+        juce::String error;
+        auto slot = engine.createFx ("builtin:multisampler", nullptr, error);
+        if (slot == nullptr) { showMessage ("Couldn't make the instrument", error); return; }
+        multiSamplerLoad (slot->processor.get(), made.sfz);
+        project.beginEdit();
+        auto t = project.addTrack (Track::Type::Instrument);
+        {
+            const juce::ScopedLock sl (project.lock);
+            t->name = opt.name;
+            t->autoName = false;
+        }
+        project.setInstrument (t->id, slot);
+        ctx.selectTrack (t->id);
+        notice.show ("\"" + opt.name + "\" is ready on a new track: play it on the keyboard.\n" + made.description.upToFirstOccurrenceOf ("\n", false, false)
+                     + "\n" + made.description.fromLastOccurrenceOf ("\n", false, false));
+        resized();
+    }), false);
+}
+
 juce::String MainComponent::fitClipToSong (int clipId, bool automatic)
 {
     TrackPtr track;
@@ -1024,7 +1155,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& c)
                   cmdPlayPause, cmdRecord, cmdToStart, cmdToggleLoop, cmdToggleMetronome,
                   cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
                   cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
-                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect });
+                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect, cmdMakeInstrument });
 }
 
 void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info)
@@ -1078,6 +1209,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdShowLibrary: info.setInfo ("Library", "", "View", 0); info.addDefaultKeypress ('3', cmd); break;
         case cmdPluginManager: info.setInfo ("Plugins (scan VST3 / AU)...", "", "File", 0); info.addDefaultKeypress ('p', cmd | shift); break;
         case cmdImportMixcraft: info.setInfo ("Import Ableton Live, Mixcraft or MIDI file...", "", "File", 0); break;
+        case cmdMakeInstrument: info.setInfo ("Make Instrument from a Sound...", "", "File", 0); break;
         case cmdTrackEffects:  info.setInfo ("Add effect to selected track...", "", "Edit", 0); info.addDefaultKeypress ('f', cmd); info.setActive (project.findTrack (ctx.selectedTrackId) != nullptr); break;
         case cmdMasterEffects: info.setInfo ("Add effect to master...", "", "Edit", 0); info.addDefaultKeypress ('f', cmd | shift); break;
         default: break;
@@ -1128,6 +1260,7 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdDeselect:      ctx.clearClipSelection(); ctx.rangeStart = ctx.rangeEnd = -1; break;
         case cmdAddAudioTrack:      addTrack (Track::Type::Audio); break;
         case cmdAddInstrumentTrack: addTrack (Track::Type::Instrument); break;
+        case cmdMakeInstrument:     chooseSoundForInstrument(); break;
 
         case cmdPlayPause: engine.togglePlay(); break;
         case cmdRecord:    record(); break;
@@ -1216,6 +1349,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addCommandItem (cm, cmdSave); m.addCommandItem (cm, cmdSaveAs);
             m.addSeparator();
             m.addCommandItem (cm, cmdImport); m.addCommandItem (cm, cmdImportMixcraft); m.addCommandItem (cm, cmdExport);
+            m.addSeparator();
+            m.addCommandItem (cm, cmdMakeInstrument);
             m.addSeparator();
             m.addCommandItem (cm, cmdAudioSettings);
             m.addCommandItem (cm, cmdPluginManager);

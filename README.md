@@ -6,6 +6,16 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.19: make an instrument from a sound
+
+- **Make an instrument from a sound**: record a note (a marimba C, a sung "ooh", a guitar pluck) and play it on every key. Right-click an audio clip, "Make an instrument from this sound...", or File > Make Instrument from a Sound... (pick several recordings, e.g. C3, C4 and C5, for a more natural range).
+  - Finds every hit in the recording and its pitch to the cent (the file name helps: "Marimba C4").
+  - Several hits of the same note take turns (round robins), so repeated notes sound natural; hits played clearly softer and louder become velocity layers.
+  - Trims each hit to the attack, ends it where it dies away into the room noise, fades so nothing clicks, and evens out the level.
+  - Sounds that die away (marimba, piano, plucks) ring on when you let go; sounds that hold (organ, voice) get a seamless loop.
+  - Saved in Music/Renasound/My Instruments as WAV files and an SFZ, and played by the Multi Sampler on a new track.
+- Fixed: on Mac, clicking Update closed RENASOUND but never installed the new version or reopened it (the install script was written with Windows line endings, so macOS couldn't run it). Builds before 0.19 need this one update installed by hand from the releases page; after that, Update works by itself.
+
 ## What's new in 0.18.1: no more half-drawn window on Mac
 
 - Fixed: on Mac the window could sometimes show up half drawn (no header, transport, tabs or keyboard) after the Mac slept, the screen changed, or the window sat behind others. The window is now drawn in step with macOS, and it redraws completely whenever you come back to it.
