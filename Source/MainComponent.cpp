@@ -5,6 +5,7 @@
 #include "UI/MixdownPanel.h"
 #include "Devices.h"
 #include "MultiSampler.h"
+#include "RecordedInstruments.h"
 
 namespace rs
 {
@@ -211,6 +212,10 @@ MainComponent::MainComponent()
     ctx.openPluginManager = [this] { openPluginManager(); };
     ctx.addMidiFile = [this] (const juce::File& f, double beat) { addMidiFile (f, beat); };
     ctx.fitClipToSong = [this] (int clipId, bool automatic) { return fitClipToSong (clipId, automatic); };
+    ctx.makeInstrumentFromFile = [this] { chooseSoundForInstrument(); };
+    ctx.loadRecordedInstrument = [this] (int trackId, const juce::File& sfz, const juce::String& name) { loadRecordedInstrument (trackId, sfz, name); };
+    // the built-in recorded instruments are unpacked before a project that uses them is opened
+    recorded::list();
     ctx.makeInstrumentFromClip = [this] (int clipId)
     {
         auto clip = project.findClip (clipId);
@@ -857,6 +862,26 @@ void MainComponent::applyImport (DawImport& imp, const juce::File& source)
 // =============================================================================
 //  Make an instrument from a sound
 // =============================================================================
+int MainComponent::loadRecordedInstrument (int trackId, const juce::File& sfz, const juce::String& name)
+{
+    juce::String error;
+    auto slot = engine.createFx ("builtin:multisampler", nullptr, error);
+    if (slot == nullptr || ! sfz.existsAsFile()) { showMessage ("Couldn't load " + name, error.isNotEmpty() ? error : "The instrument's files weren't found."); return -1; }
+    multiSamplerLoad (slot->processor.get(), sfz);
+    project.beginEdit();
+    auto t = project.findTrack (trackId);
+    if (t == nullptr || t->type != Track::Type::Instrument) t = project.addTrack (Track::Type::Instrument);
+    {
+        const juce::ScopedLock sl (project.lock);
+        // a new track (or one still named after its old instrument) takes the instrument's name
+        if (t->autoName || trackId < 0) { t->name = name; t->autoName = false; }
+    }
+    project.setInstrument (t->id, slot);
+    ctx.selectTrack (t->id);
+    resized();
+    return t->id;
+}
+
 void MainComponent::chooseSoundForInstrument()
 {
     chooser = std::make_unique<juce::FileChooser> ("Choose a recording of a note (or several notes) to make an instrument from",
@@ -950,19 +975,9 @@ void MainComponent::makeInstrument (std::vector<std::pair<AudioDataPtr, juce::St
         }
         if (made.error.isNotEmpty()) { showMessage ("Couldn't make the instrument", made.error); return; }
 
-        juce::String error;
-        auto slot = engine.createFx ("builtin:multisampler", nullptr, error);
-        if (slot == nullptr) { showMessage ("Couldn't make the instrument", error); return; }
-        multiSamplerLoad (slot->processor.get(), made.sfz);
-        project.beginEdit();
-        auto t = project.addTrack (Track::Type::Instrument);
-        {
-            const juce::ScopedLock sl (project.lock);
-            t->name = opt.name;
-            t->autoName = false;
-        }
-        project.setInstrument (t->id, slot);
-        ctx.selectTrack (t->id);
+        const int trackId = loadRecordedInstrument (-1, made.sfz, opt.name);
+        if (trackId < 0) return;
+        library.refresh();
         notice.show ("\"" + opt.name + "\" is ready on a new track: play it on the keyboard.\n" + made.description.upToFirstOccurrenceOf ("\n", false, false)
                      + "\n" + made.description.fromLastOccurrenceOf ("\n", false, false));
         resized();

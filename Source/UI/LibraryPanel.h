@@ -9,6 +9,8 @@ namespace rs
 //  folders of loops/samples you add, your drum kit folders, and the sounds of
 //  an installed Ableton Live (found automatically, used where they are).
 //  Folders are scanned in the background. Drag a sound onto the timeline to use it.
+//  Recorded instruments (Marimba, Piano and the ones you make) are at the top:
+//  click to hear one, drag it onto the timeline to play it on a track.
 // =============================================================================
 class LibraryPanel : public juce::Component,
                      private juce::ListBoxModel,
@@ -23,7 +25,8 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
-    struct Item { juce::File file; juce::String name; double seconds = -1; juce::String folder; int source = 0; };
+    struct Item { juce::File file; juce::String name; double seconds = -1; juce::String folder; int source = 0;
+                  bool instrument = false; juce::File previewFile; };   // instrument: file is its SFZ
     struct Source { juce::File dir; juce::String label; bool ableton = false; };
     class Scanner;
 
@@ -37,6 +40,8 @@ private:
     std::vector<Source> sources;                // folders, then Ableton's libraries
     juce::Array<juce::File> filterDirs;         // what each folder-menu entry (id 2+) shows
     std::vector<Item> allItems;
+    std::vector<Item> instrumentItems;          // recorded instruments: listed first
+    static constexpr int instrumentsFilterId = 100000;
     std::vector<int> shown;                     // indices into allItems
     std::unique_ptr<Scanner> scanner;
     juce::String status;

@@ -959,6 +959,12 @@ public:
         }
     }
 
+    juce::File sourceFile()
+    {
+        auto i = getInstrument();
+        return i != nullptr ? i->source : (isLoading() ? pending : juce::File());
+    }
+
     void getStateInformation (juce::MemoryBlock& mb) override
     {
         auto i = getInstrument();
@@ -1623,6 +1629,11 @@ juce::AudioProcessorEditor* MultiSamplerFx::createEditor() { return new MultiSam
 
 std::unique_ptr<BuiltinFx> createMultiSampler() { return std::make_unique<MultiSamplerFx>(); }
 bool multiSamplerLoad (juce::AudioProcessor* p, const juce::File& f, int preset) { if (auto* m = dynamic_cast<MultiSamplerFx*> (p)) return m->startLoading (f, preset); return false; }
+juce::File multiSamplerSource (juce::AudioProcessor* p)
+{
+    if (auto* m = dynamic_cast<MultiSamplerFx*> (p)) return m->sourceFile();
+    return {};
+}
 bool multiSamplerIsLoading (juce::AudioProcessor* p) { if (auto* m = dynamic_cast<MultiSamplerFx*> (p)) return m->isLoading(); return false; }
 InstrumentPtr multiSamplerInstrument (juce::AudioProcessor* p) { if (auto* m = dynamic_cast<MultiSamplerFx*> (p)) return m->getInstrument(); return nullptr; }
 bool multiSamplerLoadNow (juce::AudioProcessor* p, const juce::File& f, juce::String& error, int preset)

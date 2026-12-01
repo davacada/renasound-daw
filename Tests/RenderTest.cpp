@@ -15,6 +15,7 @@
 #include "../Source/Export.h"
 #include "../Source/MultiSampler.h"
 #include "../Source/SoundInstrument.h"
+#include "../Source/RecordedInstruments.h"
 
 int main (int argc, char** argv)
 {
@@ -1893,6 +1894,52 @@ int main (int argc, char** argv)
     }
 
     // RenderTest --fit [audio files...]: tempo / key detection and stretching
+    if (argc >= 2 && juce::String (argv[1]) == "--recorded")
+    {
+        // the recorded instruments (built in + made): each loads and plays in tune
+        juce::ScopedJuceInitialiser_GUI gui;
+        bool ok = true; int builtIns = 0;
+        for (auto& inst : rs::recorded::list())
+        {
+            builtIns += inst.builtIn ? 1 : 0;
+            const double sr = 48000; const int block = 512;
+            auto fx = rs::createMultiSampler();
+            fx->setPlayConfigDetails (2, 2, sr, block);
+            fx->prepareToPlay (sr, block);
+            juce::String err;
+            const bool loaded = rs::multiSamplerLoadNow (fx.get(), inst.sfz, err);
+            std::cout << inst.name << (inst.builtIn ? " (built in)" : "") << ": " << inst.sfz.getFullPathName() << "  preview " << inst.firstSample().existsAsFile()
+                      << "  source " << (rs::multiSamplerSource (fx.get()) == inst.sfz) << (loaded ? "" : "  LOAD FAILED " + err) << "\n";
+            ok = ok && loaded && inst.firstSample().existsAsFile();
+            for (int note : { 48, 60, 72 })
+            {
+                // a fresh sampler per note, so the last one's ringing tail isn't in the way
+                fx = rs::createMultiSampler();
+                fx->setPlayConfigDetails (2, 2, sr, block);
+                fx->prepareToPlay (sr, block);
+                rs::multiSamplerLoadNow (fx.get(), inst.sfz, err);
+                juce::AudioBuffer<float> out (2, (int) (sr * 1.2)); out.clear();
+                for (int pos = 0; pos < out.getNumSamples(); pos += block)
+                {
+                    juce::MidiBuffer m;
+                    if (pos == block * 20) m.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                    if (pos == block * 20) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                    juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), 2, pos, juce::jmin (block, out.getNumSamples() - pos));
+                    fx->processBlock (view, m);
+                }
+                auto ad = std::make_shared<rs::AudioData>(); ad->sampleRate = sr; ad->buffer = out;
+                const auto an = rs::soundinst::analyse (*ad, "");
+                const double got = an.hits.empty() ? 0 : an.hits.front().midi;
+                const bool good = std::abs (got - note) < 0.1;
+                ok = ok && good;
+                std::cout << "   " << rs::soundinst::noteName (note) << " peak " << juce::Decibels::gainToDecibels (out.getMagnitude (0, out.getNumSamples())) << " hits " << an.hits.size() << " -> " << juce::String (got, 2) << (good ? "" : "  <-- WRONG") << "\n";
+            }
+        }
+        ok = ok && builtIns == 2;
+        std::cout << (ok ? "recorded OK\n" : "recorded FAILED\n");
+        return ok ? 0 : 1;
+    }
+
     if (argc >= 3 && juce::String (argv[1]) == "--mkinst")
     {
         // make an instrument from recordings (argv[2..]), then play it and check the pitches

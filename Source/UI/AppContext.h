@@ -35,6 +35,9 @@ struct AppContext
     std::function<juce::String (int clipId, bool automatic)> fitClipToSong;
     std::function<void (const juce::String&)> notify;   // a short note that fades away
     std::function<void (int clipId)> makeInstrumentFromClip;   // the clip's sound becomes a playable instrument
+    std::function<void()> makeInstrumentFromFile;              // the same, from recordings on disk
+    // a recorded instrument (an SFZ for the Multi Sampler) on a track; trackId -1 = on a new instrument track
+    std::function<void (int trackId, const juce::File& sfz, const juce::String& name)> loadRecordedInstrument;
 
     // "Soft Pad", or the plugin instrument's name
     static juce::String instrumentName (const Track& t)

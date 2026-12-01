@@ -148,6 +148,7 @@ private:
     // recordings of a note -> an instrument the Multi Sampler plays (see SoundInstrument.h)
     void makeInstrument (std::vector<std::pair<AudioDataPtr, juce::String>> sounds);
     void chooseSoundForInstrument();
+    int loadRecordedInstrument (int trackId, const juce::File& sfz, const juce::String& name);   // the track it's on, -1 if it failed
     std::unique_ptr<juce::AlertWindow> instrumentWindow;
 
     // File > Open Recent

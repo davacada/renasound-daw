@@ -88,6 +88,7 @@ namespace rs
 std::unique_ptr<BuiltinFx> createMultiSampler();
 bool multiSamplerLoad (juce::AudioProcessor*, const juce::File&, int sf2Preset = 0);   // starts loading in the background
 bool multiSamplerIsLoading (juce::AudioProcessor*);
+juce::File multiSamplerSource (juce::AudioProcessor*);   // the SFZ / folder / file it plays (loaded or loading)
 msamp::InstrumentPtr multiSamplerInstrument (juce::AudioProcessor*);
 bool multiSamplerLoadNow (juce::AudioProcessor*, const juce::File&, juce::String& error, int sf2Preset = 0);   // on this thread (tests)
 std::vector<int> multiSamplerSoundingZones (juce::AudioProcessor*);                      // zone numbers playing now

@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.20: recorded instruments built in
+
+- **Marimba** and **Piano**, made from real recordings, now come with RENASOUND. Pick them from an instrument track's menu (Recorded instruments), or find them at the top of the Library.
+- The **Library** lists every recorded instrument, the built-in ones and the ones you make: click one to hear it, drag it onto the timeline for a new track that plays it (or onto an instrument track to swap its sound). "Instruments" in the folder menu shows just these.
+- Instruments you make with "Make an instrument from a sound" show up in the menu and the Library straight away.
+
 ## What's new in 0.19: make an instrument from a sound
 
 - **Make an instrument from a sound**: record a note (a marimba C, a sung "ooh", a guitar pluck) and play it on every key. Right-click an audio clip, "Make an instrument from this sound...", or File > Make Instrument from a Sound... (pick several recordings, e.g. C3, C4 and C5, for a more natural range).

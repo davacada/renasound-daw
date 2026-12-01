@@ -1,5 +1,7 @@
 #include "../Devices.h"
 #include "DeviceWindow.h"
+#include "../RecordedInstruments.h"
+#include "../MultiSampler.h"
 #include "../Drums.h"
 
 namespace rs
@@ -125,6 +127,22 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
             ctx.project.setInstrument (trackId, slot);
             if (ctx.openDevice) ctx.openDevice (trackId, slot, true);
         });
+
+    menu.addSectionHeader ("RECORDED INSTRUMENTS");
+    {
+        const auto current = track->instrument != nullptr && track->instrument->type == "builtin:multisampler"
+                                 ? multiSamplerSource (track->instrument->processor.get()) : juce::File();
+        bool yoursHeading = false;
+        for (auto& inst : recorded::list())
+        {
+            if (! inst.builtIn && ! yoursHeading) { menu.addSeparator(); yoursHeading = true; }
+            menu.addItem (juce::PopupMenu::Item (inst.name).setTicked (current == inst.sfz).setAction ([&ctx, trackId, inst]
+            {
+                if (ctx.loadRecordedInstrument) ctx.loadRecordedInstrument (trackId, inst.sfz, inst.name);
+            }));
+        }
+        menu.addItem ("Make one from a sound...", [&ctx] { if (ctx.makeInstrumentFromFile) ctx.makeInstrumentFromFile(); });
+    }
 
     menu.addSectionHeader ("RENASOUND INSTRUMENTS");
     for (auto& info : getBuiltinInstrumentList())

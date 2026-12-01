@@ -178,8 +178,9 @@ Analysis analyse (const AudioData& a, const juce::String& fileName)
     for (auto e : env) if (e > -130.0f) audible.push_back (e);
     if (audible.empty()) return r;
     std::sort (audible.begin(), audible.end());
-    r.noiseDb = audible[audible.size() / 10];
     const float loudest = audible.back();
+    // a recording with no quiet part at all (cut right at the sound): the noise is somewhere below it
+    r.noiseDb = juce::jmin (audible[audible.size() / 10], loudest - 45.0f);
 
     // hits: the level jumps up quickly, well above the noise and not far below the loudest hit
     std::vector<int> onsets;

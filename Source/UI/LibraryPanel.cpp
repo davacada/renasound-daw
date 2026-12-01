@@ -1,6 +1,7 @@
 #include "LibraryPanel.h"
 #include "AbletonLibrary.h"
 #include "../Drums.h"
+#include "../RecordedInstruments.h"
 
 namespace rs
 {
@@ -119,6 +120,18 @@ void LibraryPanel::refresh()
         for (auto& s : sources) dup = dup || s.dir == a.folder;
         if (! dup) sources.push_back ({ a.folder, a.label, true });
     }
+    instrumentItems.clear();
+    for (auto& inst : recorded::list())
+    {
+        Item it;
+        it.file = inst.sfz;
+        it.name = inst.name;
+        it.folder = inst.builtIn ? "Instrument" : "My instrument";
+        it.instrument = true;
+        it.previewFile = inst.firstSample();
+        it.seconds = 0;
+        instrumentItems.push_back (it);
+    }
     scanner = std::make_unique<Scanner> (sources, ctx.project.audioCache.formats.getWildcardForAllFormats(), juce::Component::SafePointer<LibraryPanel> (this));
     scanner->startThread (juce::Thread::Priority::low);
     startTimerHz (4);
@@ -147,12 +160,16 @@ void LibraryPanel::scanFinished (std::vector<Item> items)
         return a.name.compareNatural (b.name) < 0;
     });
 
+    // recorded instruments first
+    allItems.insert (allItems.begin(), instrumentItems.begin(), instrumentItems.end());
+
     // the folder menu: your folders (with the subfolders that hold sounds), then Ableton's libraries
     // (with their packs / top folders)
     const auto previous = folderBox.getText();
     folderBox.clear (juce::dontSendNotification);
     filterDirs.clear();
     folderBox.addItem ("All sounds", 1);
+    if (! instrumentItems.empty()) folderBox.addItem ("Instruments", instrumentsFilterId);
     struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()); } } cmp;
     bool abletonHeading = false;
     int abletonSounds = 0;
@@ -167,7 +184,7 @@ void LibraryPanel::scanFinished (std::vector<Item> items)
         juce::Array<juce::File> subs;
         for (auto& it : allItems)
         {
-            if (it.source != i) continue;
+            if (it.source != i || it.instrument) continue;
             if (src.ableton) ++abletonSounds;
             auto d = it.file.getParentDirectory();
             if (d == src.dir) continue;
@@ -186,7 +203,8 @@ void LibraryPanel::scanFinished (std::vector<Item> items)
     for (int i = 0; i < folderBox.getNumItems(); ++i)
         if (folderBox.getItemText (i) == previous) folderBox.setSelectedItemIndex (i, juce::dontSendNotification);
 
-    status = juce::String ((int) allItems.size()) + " sounds";
+    status = juce::String ((int) (allItems.size() - instrumentItems.size())) + " sounds";
+    if (! instrumentItems.empty()) status << juce::String::fromUTF8 ("   \xc2\xb7   ") << (int) instrumentItems.size() << " instruments (drag one onto the timeline)";
     if (! abletonFound.isEmpty())
         status << juce::String::fromUTF8 ("   \xc2\xb7   from Ableton Live: ") << abletonFound.joinIntoString (", ")
                << " (" << abletonSounds << " sounds, used where they are)";
@@ -202,6 +220,8 @@ void LibraryPanel::applyFilter()
     {
         const auto& it = allItems[(size_t) i];
         if (q.isNotEmpty() && ! it.name.containsIgnoreCase (q) && ! it.folder.containsIgnoreCase (q)) continue;
+        if (folderBox.getSelectedId() == instrumentsFilterId) { if (it.instrument) shown.push_back (i); continue; }
+        if (it.instrument && folderIndex >= 0) continue;
         if (folderIndex >= 0 && folderIndex < filterDirs.size() && ! it.file.isAChildOf (filterDirs[folderIndex])) continue;
         shown.push_back (i);
     }
@@ -246,6 +266,23 @@ void LibraryPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
 {
     if (row < 0 || row >= (int) shown.size()) return;
     auto& it = allItems[(size_t) shown[(size_t) row]];
+    if (it.instrument)
+    {
+        if (selected) { g.setColour (theme::accent.withAlpha (0.25f)); g.fillRoundedRectangle (2, 1, (float) w - 4, (float) h - 2, 4); }
+        // a little keyboard
+        g.setColour (theme::accent);
+        g.drawRoundedRectangle (11.5f, h / 2.0f - 7.5f, 22.0f, 15.0f, 2.0f, 1.2f);
+        for (int k = 1; k < 4; ++k) g.fillRect (11.5f + k * 5.5f, h / 2.0f - 7.0f, 1.0f, 14.0f);
+        for (int k : { 1, 2 }) g.fillRect (9.5f + k * 5.5f, h / 2.0f - 7.0f, 3.0f, 8.0f);
+        g.setColour (theme::text);
+        g.setFont (theme::font (13.5f, true));
+        g.drawText (it.name, 42, 0, w - 220, h, juce::Justification::centredLeft, true);
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (12.0f));
+        g.drawText (it.folder, w - 170, 0, 100, h, juce::Justification::centredRight, true);
+        g.drawText ("plays", w - 60, 0, 50, h, juce::Justification::centredRight);
+        return;
+    }
     if (it.seconds < 0)   // the length is read when the row first shows (scanning thousands of files up front would be slow)
     {
         it.seconds = 0;
@@ -280,7 +317,8 @@ void LibraryPanel::previewRow (int row)
     if (row < 0 || row >= (int) shown.size()) return;
     lastPreviewRow = row;
     lastPreviewTime = juce::Time::getMillisecondCounter();
-    ctx.engine.preview (ctx.project.audioCache.load (allItems[(size_t) shown[(size_t) row]].file));
+    const auto& it = allItems[(size_t) shown[(size_t) row]];
+    ctx.engine.preview (ctx.project.audioCache.load (it.instrument ? it.previewFile : it.file));
 }
 
 void LibraryPanel::selectedRowsChanged (int lastRowSelected)

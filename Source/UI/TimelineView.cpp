@@ -1877,6 +1877,27 @@ void TimelineView::importFilesAt (const juce::StringArray& files, int x, int y)
     int ti = trackIndexAtY (lp.y);
     juce::StringArray fitted;
 
+    // a recorded instrument (from the Library): onto the instrument track it was dropped on, else a new one
+    juce::StringArray sounds;
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        if (! f.hasFileExtension ("sfz")) { sounds.add (path); continue; }
+        auto target = (ti >= 0 && ti < (int) p.tracks.size()) ? p.tracks[(size_t) ti] : nullptr;
+        if (ctx.loadRecordedInstrument)
+            ctx.loadRecordedInstrument (target != nullptr && target->type == Track::Type::Instrument ? target->id : -1,
+                                        f, f.getParentDirectory().getFileName());
+        ti = -1;   // a second one goes on its own track
+    }
+    if (sounds.size() < files.size())
+    {
+        dropIndicatorBeat = -1;
+        repaint();
+        if (sounds.isEmpty()) return;
+        importFilesAt (sounds, x, y);
+        return;
+    }
+
     p.beginEdit();
     for (auto& path : files)
     {
