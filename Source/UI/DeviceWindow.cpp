@@ -28,6 +28,235 @@ static void addPluginsToMenu (juce::PopupMenu& menu, const juce::Array<juce::Plu
         menu.addSubMenu (maker, sub);
 }
 
+
+// =============================================================================
+//  Search: every choice in an instrument / effect menu as one filterable list
+// =============================================================================
+namespace
+{
+struct PickEntry
+{
+    juce::String name, where, key;
+    std::function<void()> action;
+    bool ticked = false;
+};
+
+juce::String plainText (juce::String s)
+{
+    s = s.toLowerCase();
+    const char* from[] = { "á","à","â","ä","ã","å","é","è","ê","ë","í","ì","î","ï","ó","ò","ô","ö","õ","ú","ù","û","ü","ñ","ç","č","š","ž","ć","đ" };
+    const char* to[]   = { "a","a","a","a","a","a","e","e","e","e","i","i","i","i","o","o","o","o","o","u","u","u","u","n","c","c","s","z","c","d" };
+    for (size_t i = 0; i < std::size (from); ++i) s = s.replace (juce::CharPointer_UTF8 (from[i]), to[i]);
+    return s;
+}
+
+juce::String niceHeading (const juce::String& h)
+{
+    // "RENASOUND DRUMS" reads better as "Renasound Drums" in the list
+    juce::StringArray w; w.addTokens (h, " ", "");
+    for (auto& x : w) if (x.length() > 1 && x == x.toUpperCase()) x = x.substring (0, 1) + x.substring (1).toLowerCase();
+    return w.joinIntoString (" ").replace ("Renasynth", "RENASYNTH").replace ("Renasound", "RENASOUND");
+}
+
+void collectEntries (const juce::PopupMenu& m, const juce::String& where, std::vector<PickEntry>& out)
+{
+    juce::String section = where;
+    for (juce::PopupMenu::MenuItemIterator it (m); it.next();)
+    {
+        auto& item = it.getItem();
+        if (item.isSectionHeader) { section = niceHeading (item.text); continue; }
+        if (item.isSeparator) continue;
+        if (item.subMenu != nullptr)
+        {
+            collectEntries (*item.subMenu, section.isEmpty() ? item.text : section + "  >  " + item.text, out);
+            continue;
+        }
+        if (! item.isEnabled || item.action == nullptr || item.text.endsWith ("...") || item.text.startsWith ("Open ")) continue;
+        PickEntry e { item.text, section, {}, item.action, item.isTicked };
+        // built-in effects and instruments: their descriptions count too ("stutter" finds Glitch)
+        juce::String extra;
+        for (auto* list : { &getBuiltinFxList(), &getBuiltinInstrumentList() })
+            for (auto& info : *list)
+                if (info.name == item.text || where.endsWith ("> " + info.name)) extra << " " << info.description;
+        e.key = plainText (e.name + " " + e.where + extra);
+        out.push_back (std::move (e));
+    }
+}
+
+class SearchPicker : public juce::Component, private juce::ListBoxModel
+{
+public:
+    SearchPicker (std::vector<PickEntry> all, const juce::String& hint) : entries (std::move (all))
+    {
+        field.setTextToShowWhenEmpty (hint, theme::textDim);
+        field.setFont (theme::font (15.0f));
+        field.setColour (juce::TextEditor::backgroundColourId, theme::panelHi);
+        field.setColour (juce::TextEditor::outlineColourId, theme::grid);
+        field.setColour (juce::TextEditor::focusedOutlineColourId, theme::accent);
+        field.setIndents (30, 7);
+        field.onTextChange = [this] { filter(); };
+        field.onReturnKey = [this] { choose (list.getSelectedRow()); };
+        field.onEscapeKey = [this] { close(); };
+        field.keys = [this] (const juce::KeyPress& k)
+        {
+            if (k == juce::KeyPress::returnKey) { choose (list.getSelectedRow()); return true; }
+            if (k == juce::KeyPress::escapeKey) { close(); return true; }
+            const int n = (int) shown.size();
+            if (n == 0) return false;
+            int row = list.getSelectedRow();
+            if (k == juce::KeyPress::downKey)     row = juce::jmin (n - 1, row + 1);
+            else if (k == juce::KeyPress::upKey)  row = juce::jmax (0, row - 1);
+            else if (k == juce::KeyPress::pageDownKey) row = juce::jmin (n - 1, row + 10);
+            else if (k == juce::KeyPress::pageUpKey)   row = juce::jmax (0, row - 10);
+            else return false;
+            list.selectRow (row);
+            return true;
+        };
+        addAndMakeVisible (field);
+
+        list.setModel (this);
+        list.setRowHeight (38);
+        list.setColour (juce::ListBox::backgroundColourId, theme::panel);
+        addAndMakeVisible (list);
+        filter();
+        setSize (440, 480);
+    }
+
+    void visibilityChanged() override { if (isShowing()) field.grabKeyboardFocus(); }
+    void parentHierarchyChanged() override { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SearchPicker> (this)] { if (sp) sp->field.grabKeyboardFocus(); }); }
+
+    void paint (juce::Graphics& g) override { g.fillAll (theme::panel); }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        // magnifier in the field
+        auto r = field.getBounds().toFloat().removeFromLeft (30).withSizeKeepingCentre (14, 14).translated (2, 0);
+        g.setColour (theme::textDim);
+        g.drawEllipse (r.withSize (10, 10).translated (0, 0), 1.6f);
+        g.drawLine (r.getX() + 8.5f, r.getY() + 8.5f, r.getRight(), r.getBottom(), 1.8f);
+        if (shown.empty())
+        {
+            g.setFont (theme::font (13.5f));
+            g.drawText ("Nothing matches \"" + field.getText() + "\"", list.getBounds().withHeight (60), juce::Justification::centred);
+            g.setFont (theme::font (12.0f));
+            g.drawText ("Try fewer letters, or a type like \"pad\", \"bass\", \"reverb\"", list.getBounds().withHeight (60).translated (0, 22), juce::Justification::centred);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10);
+        field.setBounds (r.removeFromTop (34));
+        r.removeFromTop (8);
+        list.setBounds (r);
+    }
+
+private:
+    struct Field : juce::TextEditor
+    {
+        std::function<bool (const juce::KeyPress&)> keys;
+        bool keyPressed (const juce::KeyPress& k) override { return (keys && keys (k)) || juce::TextEditor::keyPressed (k); }
+    };
+
+    void filter()
+    {
+        juce::StringArray words;
+        words.addTokens (plainText (field.getText().trim()), " ", "");
+        words.removeEmptyStrings();
+        shown.clear();
+        std::vector<std::pair<int, int>> scored;   // (rank, index)
+        for (int i = 0; i < (int) entries.size(); ++i)
+        {
+            const auto& e = entries[(size_t) i];
+            bool all = true;
+            for (auto& w : words) all = all && e.key.contains (w);
+            if (! all) continue;
+            int rank = 3;
+            if (! words.isEmpty())
+            {
+                const auto nm = plainText (e.name);
+                const auto q = words.joinIntoString (" ");
+                if (nm.startsWith (q)) rank = 0;
+                else if (nm.contains (" " + words[0]) || nm.contains ("(" + words[0])) rank = 1;
+                else if (nm.contains (words[0])) rank = 2;
+            }
+            scored.push_back ({ rank, i });
+        }
+        std::stable_sort (scored.begin(), scored.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+        for (auto& s : scored) shown.push_back (s.second);
+        list.updateContent();
+        list.selectRow (shown.empty() ? -1 : 0);
+        list.scrollToEnsureRowIsOnscreen (0);
+        repaint();
+    }
+
+    int getNumRows() override { return (int) shown.size(); }
+
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (row < 0 || row >= (int) shown.size()) return;
+        const auto& e = entries[(size_t) shown[(size_t) row]];
+        if (selected) { g.setColour (theme::accent.withAlpha (0.22f)); g.fillRoundedRectangle (2.0f, 1.0f, (float) w - 4, (float) h - 2, 4.0f); }
+        int x = 12;
+        if (e.ticked)
+        {
+            g.setColour (theme::accent);
+            juce::Path tick; tick.startNewSubPath (12, h * 0.5f); tick.lineTo (16, h * 0.5f + 4); tick.lineTo (23, h * 0.5f - 5);
+            g.strokePath (tick, juce::PathStrokeType (2.0f));
+            x = 30;
+        }
+        g.setColour (theme::text);
+        g.setFont (theme::font (14.5f));
+        g.drawText (e.name, x, 3, w - x - 8, h / 2, juce::Justification::bottomLeft, true);
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (11.5f));
+        g.drawText (e.where, x, h / 2 + 1, w - x - 8, h / 2 - 4, juce::Justification::topLeft, true);
+    }
+
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { choose (row); }
+    void listBoxItemClicked (int row, const juce::MouseEvent& m) override { if (! m.mods.isPopupMenu()) choose (row); }
+
+    void choose (int row)
+    {
+        if (row < 0 || row >= (int) shown.size()) return;
+        auto action = entries[(size_t) shown[(size_t) row]].action;
+        close();
+        if (action) juce::MessageManager::callAsync (action);
+    }
+
+    void close()
+    {
+        if (auto* box = findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+    }
+
+    std::vector<PickEntry> entries;
+    std::vector<int> shown;
+    Field field;
+    juce::ListBox list;
+};
+
+// Puts "Search..." at the top of the menu; it opens the whole menu as a searchable list.
+juce::PopupMenu withSearch (const juce::PopupMenu& body, const juce::String& label, const juce::String& hint, juce::Component* target)
+{
+    std::vector<PickEntry> entries;
+    collectEntries (body, {}, entries);
+    juce::Component::SafePointer<juce::Component> safeTarget (target);
+    juce::PopupMenu menu;
+    menu.addItem (label, [entries, hint, safeTarget]
+    {
+        auto picker = std::make_unique<SearchPicker> (entries, hint);
+        juce::Rectangle<int> area;
+        if (safeTarget != nullptr && safeTarget->isShowing()) area = safeTarget->getScreenBounds();
+        else if (auto* w = juce::TopLevelWindow::getActiveTopLevelWindow()) area = w->getScreenBounds().withSizeKeepingCentre (2, 2);
+        juce::CallOutBox::launchAsynchronously (std::move (picker), area, nullptr);
+    });
+    menu.addSeparator();
+    for (juce::PopupMenu::MenuItemIterator it (body); it.next();)
+        menu.addItem (juce::PopupMenu::Item (it.getItem()));
+    return menu;
+}
+} // namespace
+
 void devicemenus::showAddEffectMenu (AppContext& ctx, int trackId, juce::Component* target, std::function<void (FxPtr)> added)
 {
     auto add = [&ctx, trackId, added] (const juce::String& type, const juce::PluginDescription* d, const juce::String& name)
@@ -62,7 +291,8 @@ void devicemenus::showAddEffectMenu (AppContext& ctx, int trackId, juce::Compone
     menu.addSeparator();
     menu.addItem ("Scan for plugins...", [&ctx] { if (ctx.openPluginManager) ctx.openPluginManager(); });
 
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
+    withSearch (menu, "Search effects...", "Search effects and plugins", target)
+        .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
 }
 
 void devicemenus::chooseSynthSound (AppContext& ctx, int trackId, int patchIndex)
@@ -209,7 +439,8 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
     menu.addSeparator();
     menu.addItem ("Scan for plugins...", [&ctx] { if (ctx.openPluginManager) ctx.openPluginManager(); });
 
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
+    withSearch (menu, "Search instruments...", "Search sounds, kits, presets and plugins", target)
+        .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
 }
 
 // =============================================================================

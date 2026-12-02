@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.22: search instruments and effects
+
+- **Search instruments...** at the top of the instrument menu: type to find any RENASYNTH sound, drum kit (yours too), recorded instrument, organ or electric piano preset, or plugin instrument.
+- **Search effects...** at the top of the effect menu: finds built-in effects and plugins, also by what they do ("echo" finds Delay, "stutter" finds Glitch).
+- Arrow keys move, Enter picks, Escape closes. Accents and capitals don't matter; several words narrow the list.
+
 ## What's new in 0.21: new effects, a bigger synth, more presets, kits and patterns
 
 - **Flanger**: the jet whoosh, classic or through-zero, free or in time with the song. 12 presets.

@@ -2401,9 +2401,10 @@ int main (int argc, char** argv)
             src.push_back ({ a, an });
         }
         rs::soundinst::Options opt;
-        opt.name = "Test Instrument";
+        opt.name = juce::SystemStats::getEnvironmentVariable ("RS_INST_NAME", "Test Instrument");
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs_mkinst");
-        dir.deleteRecursively();
+        if (auto d = juce::SystemStats::getEnvironmentVariable ("RS_INST_DIR", {}); d.isNotEmpty()) dir = juce::File (d);
+        else dir.deleteRecursively();
         auto res = rs::soundinst::make (src, opt, dir);
         if (res.error.isNotEmpty()) { std::cout << "make failed: " << res.error << "\n"; return 1; }
         std::cout << res.sfz.loadFileAsString() << res.description << "\n";
