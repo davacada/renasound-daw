@@ -12,6 +12,7 @@
 #include "Effects.h"
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
+#include "UI/GearKit.h"
 
 namespace rs
 {
@@ -32,6 +33,7 @@ namespace
     {
         g.setColour (c);
         g.fillRoundedRectangle (r, corner);
+        gear::bezel (g, r, corner);
     }
     void glow (juce::Graphics& g, const juce::Path& p, juce::Colour c, float w = 2.0f)
     {
@@ -299,10 +301,9 @@ class DeEsserFace : public EffectFace
 {
 public:
     explicit DeEsserFace (DeEsserFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xffeef1f6), juce::Colour (0xff2f6bff), juce::Colour (0xff2f6bff), juce::Colour (0xffd5dbe6),
-                           juce::Colour (0xff1b2130), juce::Colour (0xff6b7488), juce::Colour (0xffffffff), juce::Colour (0xff1b2130) }), de (f)
+        : EffectFace (f, gear::skin ("deesser")), de (f)
     {
-        const auto lc = juce::Colour (0xff4c5568);
+        const auto lc = gear::ink ("deesser");
         knob ("freq", "FREQUENCY", lc); knob ("threshold", "THRESHOLD", lc); knob ("range", "RANGE", lc);
         mode = choice ("mode"); listen = toggle ("listen", "LISTEN");
         setSize (760, 460);
@@ -310,8 +311,7 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xfff4f6fa));
-        title (g, { 22, 12, 600, 30 }, "DE-ESSER", "SOFTER  S  AND  T", juce::Colour (0xff1b2130), juce::Colour (0xff2f6bff));
+        gear::panel (g, getLocalBounds(), "deesser");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xffffffff));
         g.setColour (juce::Colour (0xffd5dbe6)); g.drawRoundedRectangle (a, 8.0f, 1.0f);
@@ -677,19 +677,16 @@ class LimiterFace : public EffectFace
 {
 public:
     explicit LimiterFace (LimiterFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff2a0f0f), juce::Colour (0xffffffff), juce::Colour (0xffff3b3b), juce::Colour (0xff3a1a1a),
-                           juce::Colour (0xfffff0f0), juce::Colour (0xffc99a9a), juce::Colour (0xff160606), juce::Colour (0xfffff0f0) }), lm (f)
+        : EffectFace (f, gear::skin ("limiter")), lm (f)
     {
-        const auto lc = juce::Colour (0xffe8b9b9);
+        const auto lc = gear::ink ("limiter");
         knob ("gain", "GAIN", lc, 70); knob ("ceiling", "CEILING", lc, 70); knob ("release", "RELEASE", lc, 70);
         setSize (760, 460);
         startTimerHz (40);
     }
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff2b0d0d), 0, 0, juce::Colour (0xff0e0404), 0, (float) getHeight(), false);
-        g.setGradientFill (bg); g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "LIMITER", "NOTHING GETS PAST THE CEILING", juce::Colour (0xfffff0f0), juce::Colour (0xffff3b3b));
+        gear::panel (g, getLocalBounds(), "limiter");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff120505));
         auto plot = a.reduced (12, 12).withTrimmedRight (90);
@@ -786,10 +783,9 @@ class RingModFace : public EffectFace
 {
 public:
     explicit RingModFace (RingModFx& f)
-        : EffectFace (f, { KnobStyle::Neon, juce::Colour (0xff0a1410), juce::Colour (0xff9dff6b), juce::Colour (0xff4cff9a), juce::Colour (0xff17302a),
-                           juce::Colour (0xffe9ffe9), juce::Colour (0xff86b39a), juce::Colour (0xff06100c), juce::Colour (0xffe9ffe9) }), rm (f)
+        : EffectFace (f, gear::skin ("ringmod")), rm (f)
     {
-        const auto lc = juce::Colour (0xffa8d9bc);
+        const auto lc = gear::ink ("ringmod");
         knob ("freq", "FREQUENCY", lc); knob ("lforate", "SWEEP RATE", lc); knob ("lfodepth", "SWEEP DEPTH", lc); knob ("mix", "MIX", lc);
         wave = choice ("wave");
         setSize (780, 480);
@@ -797,7 +793,7 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff07110d));
+        gear::panel (g, getLocalBounds(), "ringmod");
         // concentric rings pulsing with the carrier
         const float f = rm.nowFreq.load();
         for (int k = 0; k < 9; ++k)
@@ -806,7 +802,6 @@ public:
             g.setColour (juce::Colour (0xff4cff9a).withAlpha (0.05f));
             g.drawEllipse ((float) getWidth() - 140 - rad, 60 - rad, rad * 2, rad * 2, 2.0f);
         }
-        title (g, { 22, 12, 600, 30 }, "RING MOD", juce::String (juce::roundToInt (f)) + " HZ", juce::Colour (0xffe9ffe9), juce::Colour (0xff4cff9a));
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff040b08));
         auto top = a.reduced (12, 10).removeFromTop (a.getHeight() * 0.35f);
@@ -894,18 +889,16 @@ class SubBassFace : public EffectFace
 {
 public:
     explicit SubBassFace (SubBassFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff1a1240), juce::Colour (0xffb9a6ff), juce::Colour (0xff7b5cff), juce::Colour (0xff221a4a),
-                           juce::Colour (0xffece6ff), juce::Colour (0xff9b90c9), juce::Colour (0xff0d0820), juce::Colour (0xffece6ff) }), sb (f)
+        : EffectFace (f, gear::skin ("subbass")), sb (f)
     {
-        const auto lc = juce::Colour (0xffb8addf);
+        const auto lc = gear::ink ("subbass");
         knob ("level", "SUB LEVEL", lc, 70); knob ("tune", "LISTEN BELOW", lc, 70); knob ("smooth", "SMOOTH", lc, 70); knob ("dry", "DRY", lc, 70);
         setSize (760, 470);
         startTimerHz (40);
     }
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff1c1446), getWidth() * 0.5f, (float) getHeight(), juce::Colour (0xff07041a), getWidth() * 0.5f, 0, true);
-        g.setGradientFill (bg); g.fillAll();
+        gear::panel (g, getLocalBounds(), "subbass");
         // a speaker cone breathing with the sub
         const float pump = juce::jlimit (0.0f, 1.0f, (fx.outputDb.load() + 40.0f) / 40.0f);
         const auto c = juce::Point<float> ((float) getWidth() - 60, 30);
@@ -915,7 +908,6 @@ public:
             g.setColour (juce::Colour (0xff7b5cff).withAlpha (0.08f + 0.05f * (float) (5 - k)));
             g.fillEllipse (c.x - rad, c.y - rad, rad * 2, rad * 2);
         }
-        title (g, { 22, 12, 600, 30 }, "SUB BASS", "AN OCTAVE BELOW", juce::Colour (0xffece6ff), juce::Colour (0xff7b5cff));
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff0a0618));
         auto plot = a.reduced (12, 12);

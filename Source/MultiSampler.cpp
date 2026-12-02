@@ -1,4 +1,5 @@
 #include "ReleasePool.h"
+#include "UI/GearKit.h"
 #include "MultiSampler.h"
 #include "SoundMatch.h"
 #include "DspHelpers.h"
@@ -1625,7 +1626,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* MultiSamplerFx::createEditor() { return new MultiSamplerEditor (*this); }
+juce::AudioProcessorEditor* MultiSamplerFx::createEditor() { return gear::wrap (new MultiSamplerEditor (*this), "multisampler"); }
 
 std::unique_ptr<BuiltinFx> createMultiSampler() { return std::make_unique<MultiSamplerFx>(); }
 bool multiSamplerLoad (juce::AudioProcessor* p, const juce::File& f, int preset) { if (auto* m = dynamic_cast<MultiSamplerFx*> (p)) return m->startLoading (f, preset); return false; }

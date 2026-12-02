@@ -1,4 +1,5 @@
 #include "Effects.h"
+#include "UI/GearKit.h"
 #include "MultiSampler.h"
 #include "SynthFx.h"
 #include "UI/Theme.h"
@@ -639,7 +640,11 @@ const std::vector<BuiltinFxInfo>& getBuiltinFxList()
         { "rotary",     "Rotary",      "A spinning speaker cabinet, slow or fast", "Modulation" },
         { "ringmod",    "Ring Mod",    "Metallic, robotic tones", "Modulation" },
         { "gater",      "Gater",       "Rhythmic tempo-synced volume chopping", "Modulation" },
+        { "flanger",    "Flanger",     "The jet whoosh: a short sweeping delay, through-zero too", "Modulation" },
+        { "autofilter", "Auto Filter", "A filter moved by an LFO, by how loud you play, or a wah pedal", "Modulation" },
+        { "glitch",     "Glitch",      "Stutters, reverses, tape stops and chops in time with the song", "Modulation" },
         { "amp",        "Amp",         "Guitar / bass amp with three channels and cabinets", "Character" },
+        { "distortion", "Distortion",  "Overdrive, tube, fuzz, fold and crush, on one band or three", "Character" },
         { "bitcrusher", "Bit Crusher", "Fewer bits, lower sample rate: lo-fi grit", "Character" },
         { "subbass",    "Sub Bass",    "Adds a sub an octave below the bass", "Character" },
         { "tuner",      "Tuner",       "The note you're playing and how far off it is", "Utility" },
@@ -686,6 +691,10 @@ std::unique_ptr<BuiltinFx> createBuiltinFx (const juce::String& id)
     if (id == "limiter")    return createLimiter();
     if (id == "ringmod")    return createRingMod();
     if (id == "subbass")    return createSubBass();
+    if (id == "flanger")    return createFlanger();
+    if (id == "autofilter") return createAutoFilter();
+    if (id == "distortion") return createDistortion();
+    if (id == "glitch")     return createGlitch();
     return nullptr;
 }
 
@@ -849,8 +858,8 @@ private:
 
 juce::AudioProcessorEditor* BuiltinFx::createEditor()
 {
-    if (auto* face = createFaceplate (*this)) return face;
-    return new BuiltinFxEditor (*this);
+    if (auto* face = createFaceplate (*this)) return gear::wrap (face, getFxId());
+    return gear::wrap (new BuiltinFxEditor (*this), getFxId());
 }
 
 } // namespace rs

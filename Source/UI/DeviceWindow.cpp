@@ -1,6 +1,7 @@
 #include "../Devices.h"
 #include "DeviceWindow.h"
 #include "../RecordedInstruments.h"
+#include "../FactoryPresets.h"
 #include "../MultiSampler.h"
 #include "../Drums.h"
 
@@ -97,9 +98,19 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
     const bool hasSynth = track->instrument != nullptr && track->instrument->type == "builtin:synth";
     const auto current = hasSynth ? getSynthPatchName (track->instrument->processor.get()) : juce::String();
     const auto& patches = getSynthPatches();
-    for (int i = 0; i < (int) patches.size(); ++i)
-        menu.addItem (patches[(size_t) i].name, true, hasSynth && current == patches[(size_t) i].name,
-                      [&ctx, trackId, i] { chooseSynthSound (ctx, trackId, i); });
+    for (auto& cat : getSynthCategories())
+    {
+        juce::PopupMenu sub;
+        bool any = false;
+        for (int i = 0; i < (int) patches.size(); ++i)
+            if (patches[(size_t) i].category == cat)
+            {
+                const bool on = hasSynth && current == patches[(size_t) i].name;
+                any = any || on;
+                sub.addItem (patches[(size_t) i].name, true, on, [&ctx, trackId, i] { chooseSynthSound (ctx, trackId, i); });
+            }
+        menu.addSubMenu (cat, sub, true, nullptr, any);
+    }
 
     menu.addSectionHeader ("RENASOUND DRUMS");
     const auto kits = DrumMachine::getKitNames();
@@ -149,15 +160,36 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
     {
         const auto type = "builtin:" + info.id;
         const bool current = track->instrument != nullptr && track->instrument->type == type;
-        menu.addItem (juce::PopupMenu::Item (info.name).setTicked (current).setAction ([&ctx, trackId, type, name = info.name]
+        // presetIndex -1 = the default sound
+        auto choose = [&ctx, trackId, type, name = info.name, id = info.id] (int presetIndex)
         {
+            auto tr = ctx.project.findTrack (trackId);
+            if (tr == nullptr) return;
+            ctx.project.beginEdit();
+            if (tr->instrument != nullptr && tr->instrument->type == type && tr->instrument->processor != nullptr && presetIndex >= 0)
+            {
+                applyFactoryPreset (*tr->instrument->processor, factoryPresets (id)[(size_t) presetIndex]);
+                ctx.project.changed();
+                return;
+            }
             juce::String error;
             auto slot = ctx.engine.createFx (type, nullptr, error);
             if (slot == nullptr) { showLoadError (name, error); return; }
-            ctx.project.beginEdit();
+            if (presetIndex >= 0) applyFactoryPreset (*slot->processor, factoryPresets (id)[(size_t) presetIndex]);
             ctx.project.setInstrument (trackId, slot);
             if (ctx.openDevice) ctx.openDevice (trackId, slot, true);
-        }));
+        };
+        const auto& presets = factoryPresets (info.id);
+        if (presets.empty())
+            menu.addItem (juce::PopupMenu::Item (info.name).setTicked (current).setAction ([choose] { choose (-1); }));
+        else
+        {
+            juce::PopupMenu sub;
+            sub.addItem ("Default", [choose] { choose (-1); });
+            sub.addSeparator();
+            for (int i = 0; i < (int) presets.size(); ++i) sub.addItem (presets[(size_t) i].name, [choose, i] { choose (i); });
+            menu.addSubMenu (info.name, sub, true, nullptr, current);
+        }
     }
 
     menu.addSectionHeader ("PLUGIN INSTRUMENTS");
@@ -291,6 +323,14 @@ private:
                      save { "Save..." }, remove { "Delete" };
     juce::Array<juce::File> files;
     juce::String current;
+    int currentFactory = -1;        // a factory preset is loaded (its index)
+
+    const std::vector<FactoryPreset>& factory() const
+    {
+        static const std::vector<FactoryPreset> none;
+        if (auto* fx = dynamic_cast<BuiltinFx*> (&proc)) return factoryPresets (fx->getFxId());
+        return none;
+    }
     std::unique_ptr<juce::AlertWindow> prompt;
 
     void refresh()
@@ -301,14 +341,18 @@ private:
         files.sort (cmp);
         box.clear (juce::dontSendNotification);
         box.addItem ("Default", 1);
-        if (! files.isEmpty()) box.addSeparator();
+        const auto& fac = factory();
+        if (! fac.empty()) box.addSectionHeading ("RENASOUND PRESETS");
+        for (int i = 0; i < (int) fac.size(); ++i) box.addItem (fac[(size_t) i].name, 1000 + i);
+        if (! files.isEmpty()) { if (fac.empty()) box.addSeparator(); else box.addSectionHeading ("YOUR PRESETS"); }
         for (int i = 0; i < files.size(); ++i) box.addItem (files[i].getFileNameWithoutExtension(), 100 + i);
         box.addSeparator();
         box.addItem ("Show presets folder", 2);
         int sel = 0;
-        for (int i = 0; i < files.size(); ++i) if (files[i].getFileNameWithoutExtension() == current) sel = 100 + i;
+        if (currentFactory >= 0) sel = 1000 + currentFactory;
+        else for (int i = 0; i < files.size(); ++i) if (files[i].getFileNameWithoutExtension() == current) sel = 100 + i;
         if (sel > 0) box.setSelectedId (sel, juce::dontSendNotification); else box.setText (current.isEmpty() ? juce::String ("Default") : current, juce::dontSendNotification);
-        remove.setEnabled (sel > 0);
+        remove.setEnabled (sel >= 100 && sel < 1000);
     }
 
     void boxChanged()
@@ -316,17 +360,31 @@ private:
         const int id = box.getSelectedId();
         if (id == 1) { loadDefault(); return; }
         if (id == 2) { folder().createDirectory(); folder().revealToUser(); refresh(); return; }
+        if (id >= 1000 && id - 1000 < (int) factory().size()) { loadFactory (id - 1000); return; }
         if (id >= 100 && id - 100 < files.size()) load (files[id - 100]);
     }
 
+    void loadFactory (int index)
+    {
+        ctx.project.beginEdit();
+        applyFactoryPreset (proc, factory()[(size_t) index]);
+        ctx.project.dirty = true;
+        current = factory()[(size_t) index].name;
+        currentFactory = index;
+        refresh();
+    }
+
+    // through the factory presets, then yours
     void step (int dir)
     {
-        if (files.isEmpty()) return;
+        const int nf = (int) factory().size(), total = nf + files.size();
+        if (total == 0) return;
         int idx = -1;
-        for (int i = 0; i < files.size(); ++i) if (files[i].getFileNameWithoutExtension() == current) idx = i;
-        idx = (idx + dir + files.size()) % files.size();
-        if (idx < 0) idx = 0;
-        load (files[idx]);
+        if (currentFactory >= 0) idx = currentFactory;
+        else for (int i = 0; i < files.size(); ++i) if (files[i].getFileNameWithoutExtension() == current) idx = nf + i;
+        idx = idx < 0 ? (dir > 0 ? 0 : total - 1) : (idx + dir + total) % total;
+        if (idx < nf) loadFactory (idx);
+        else load (files[idx - nf]);
     }
 
     void load (const juce::File& f)
@@ -339,6 +397,7 @@ private:
         proc.setStateInformation (mb.getData(), (int) mb.getSize());
         ctx.project.dirty = true;
         current = f.getFileNameWithoutExtension();
+        currentFactory = -1;
         refresh();
     }
 
@@ -348,6 +407,7 @@ private:
         for (auto* prm : proc.getParameters()) prm->setValueNotifyingHost (prm->getDefaultValue());
         ctx.project.dirty = true;
         current.clear();
+        currentFactory = -1;
         refresh();
     }
 
@@ -375,6 +435,7 @@ private:
             folder().createDirectory();
             xml.writeTo (folder().getChildFile (presetName + ".rspreset"));
             current = presetName;
+            currentFactory = -1;
             refresh();
         }), false);
     }

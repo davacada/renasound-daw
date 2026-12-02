@@ -9,6 +9,7 @@
 //     with bandwidth, a high shelf cut, and a tube stage for warmth.
 // =============================================================================
 #include "Effects.h"
+#include "UI/GearKit.h"
 #include "DspHelpers.h"
 #include "UI/Theme.h"
 
@@ -702,7 +703,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* DynamicEqFx::createEditor() { return new DynamicEqEditor (*this); }
+juce::AudioProcessorEditor* DynamicEqFx::createEditor() { return gear::wrap (new DynamicEqEditor (*this), "dyneq"); }
 
 // =============================================================================
 //  Tube EQ

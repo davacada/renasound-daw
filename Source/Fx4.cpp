@@ -9,6 +9,7 @@
 #include "Effects.h"
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
+#include "UI/GearKit.h"
 
 namespace rs
 {
@@ -25,7 +26,7 @@ namespace
     {
         return std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, def);
     }
-    void screenBox (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { g.setColour (c); g.fillRoundedRectangle (r, 8.0f); }
+    void screenBox (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { g.setColour (c); g.fillRoundedRectangle (r, 8.0f); gear::bezel (g, r, 8.0f); }
     void splitPanel (juce::Rectangle<int> all, juce::Rectangle<int>& screen, juce::Rectangle<int>& controls, int screenH)
     {
         auto r = all.reduced (20, 12);
@@ -154,8 +155,7 @@ class MultibandFace : public EffectFace
 {
 public:
     explicit MultibandFace (MultibandFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff121822), juce::Colour (0xff59d0ff), juce::Colour (0xff59d0ff), juce::Colour (0xff222b38),
-                           juce::Colour (0xffe6eef8), juce::Colour (0xff7d8ba0), juce::Colour (0xff0a0e14), juce::Colour (0xffe6eef8) }), mb (f)
+        : EffectFace (f, gear::skin ("multiband")), mb (f)
     {
         for (int k = 0; k < 3; ++k)
         {
@@ -164,7 +164,7 @@ public:
             knob (MultibandFx::ratioIds[k], "RATIO", c, 56);
             knob (MultibandFx::gainIds[k], "GAIN", c, 56);
         }
-        const auto lc = juce::Colour (0xffb8c6d8);
+        const auto lc = gear::ink ("multiband");
         knob ("xlow", "LOW / MID", lc, 56); knob ("xhigh", "MID / HIGH", lc, 56);
         knob ("attack", "ATTACK", lc, 56); knob ("release", "RELEASE", lc, 56); knob ("mix", "MIX", lc, 56); knob ("output", "OUTPUT", lc, 56);
         setSize (980, 650);
@@ -173,8 +173,7 @@ public:
     static juce::Colour bandCol (int k) { return k == 0 ? juce::Colour (0xffff7a59) : k == 1 ? juce::Colour (0xffffd25a) : juce::Colour (0xff59d0ff); }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff0e131b));
-        title (g, { 22, 10, 600, 30 }, "MULTIBAND COMPRESSOR", "LOW  /  MID  /  HIGH", juce::Colour (0xffe6eef8), juce::Colour (0xff59d0ff));
+        gear::panel (g, getLocalBounds(), "multiband");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff070a0f));
         auto plot = a.reduced (12, 14);
@@ -384,10 +383,9 @@ class ShimmerFace : public EffectFace
 {
 public:
     explicit ShimmerFace (ShimmerFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff141433), juce::Colour (0xffd9d4ff), juce::Colour (0xffa18cff), juce::Colour (0xff23234a),
-                           juce::Colour (0xffeeeaff), juce::Colour (0xff9a96c8), juce::Colour (0xff0b0b1f), juce::Colour (0xffeeeaff) }), sh (f)
+        : EffectFace (f, gear::skin ("shimmer")), sh (f)
     {
-        const auto lc = juce::Colour (0xffc4bff0);
+        const auto lc = gear::ink ("shimmer");
         for (auto [id, name] : { std::pair { "size", "SIZE" }, { "decay", "DECAY" }, { "shimmer", "SHIMMER" }, { "damp", "DAMPING" },
                                  { "predelay", "PRE-DELAY" }, { "width", "WIDTH" }, { "mix", "MIX" } })
             knob (id, name, lc, 60);
@@ -398,9 +396,7 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff1c1846), 0, 0, juce::Colour (0xff07061a), 0, (float) getHeight(), false);
-        g.setGradientFill (bg); g.fillAll();
-        title (g, { 22, 10, 600, 30 }, "SHIMMER REVERB", "A SPACE THAT RISES", juce::Colour (0xffeeeaff), juce::Colour (0xffa18cff));
+        gear::panel (g, getLocalBounds(), "shimmer");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff06051a));
         auto plot = a.reduced (12, 12);
@@ -540,8 +536,7 @@ class TunerFace : public EffectFace
 {
 public:
     explicit TunerFace (TunerFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff0f1110), juce::Colour (0xff46f28a), juce::Colour (0xff46f28a), juce::Colour (0xff1e2420),
-                           juce::Colour (0xffe8f5ec), juce::Colour (0xff7f9a88), juce::Colour (0xff080a09), juce::Colour (0xffe8f5ec) }), tu (f)
+        : EffectFace (f, gear::skin ("tuner")), tu (f)
     {
         knob ("ref", "A4 =", juce::Colour (0xffa9c4b2), 70);
         mute = toggle ("mute", "MUTE WHILE TUNING");
@@ -550,8 +545,7 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff0b0d0c));
-        title (g, { 22, 10, 600, 30 }, "TUNER", "PLAY ONE NOTE", juce::Colour (0xffe8f5ec), juce::Colour (0xff46f28a));
+        gear::panel (g, getLocalBounds(), "tuner");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff050706));
         const float f = tu.hz.load(), cl = tu.clarity.load();
@@ -696,8 +690,7 @@ class AnalyzerFace : public EffectFace
 {
 public:
     explicit AnalyzerFace (AnalyzerFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff101317), juce::Colour (0xff6fe3ff), juce::Colour (0xff6fe3ff), juce::Colour (0xff1e242c),
-                           juce::Colour (0xffe8eef4), juce::Colour (0xff7d8894), juce::Colour (0xff090b0e), juce::Colour (0xffe8eef4) }), an (f)
+        : EffectFace (f, gear::skin ("analyzer")), an (f)
     {
         channel = choice ("channel"); slope = choice ("slope"); range = choice ("range");
         knob ("speed", "SPEED", juce::Colour (0xffaab6c2), 56);
@@ -706,8 +699,7 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff0c0f12));
-        title (g, { 22, 10, 600, 30 }, "SPECTRUM ANALYSER", "EVERY FREQUENCY, LIVE", juce::Colour (0xffe8eef4), juce::Colour (0xff6fe3ff));
+        gear::panel (g, getLocalBounds(), "analyzer");
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff06080a));
         auto plot = a.reduced (40, 14).withTrimmedBottom (10);
@@ -905,10 +897,9 @@ class VocalRemoverFace : public EffectFace
 {
 public:
     explicit VocalRemoverFace (VocalRemoverFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff1c1220), juce::Colour (0xffff7ad9), juce::Colour (0xffff7ad9), juce::Colour (0xff2c1c33),
-                           juce::Colour (0xfffbe9f6), juce::Colour (0xffa98aa6), juce::Colour (0xff110a14), juce::Colour (0xfffbe9f6) }), vr (f)
+        : EffectFace (f, gear::skin ("vocalremove")), vr (f)
     {
-        const auto lc = juce::Colour (0xffd8b8d4);
+        const auto lc = gear::ink ("vocalremove");
         knob ("amount", "AMOUNT", lc, 60); knob ("width", "CENTRE WIDTH", lc, 60); knob ("low", "FROM", lc, 60); knob ("high", "TO", lc, 60);
         mode = choice ("mode");
         setSize (860, 540);
@@ -916,9 +907,8 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff120b15));
+        gear::panel (g, getLocalBounds(), "vocalremove");
         const bool keep = vr.param ("mode") > 0.5f;
-        title (g, { 22, 10, 600, 30 }, "VOCAL REMOVER", keep ? "KEEPS ONLY WHAT'S IN THE MIDDLE" : "TAKES OUT WHAT'S IN THE MIDDLE", juce::Colour (0xfffbe9f6), juce::Colour (0xffff7ad9));
         auto a = screen.toFloat();
         screenBox (g, a, juce::Colour (0xff09050b));
         auto plot = a.reduced (40, 14).withTrimmedBottom (8);

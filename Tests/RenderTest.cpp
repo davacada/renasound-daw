@@ -16,6 +16,9 @@
 #include "../Source/MultiSampler.h"
 #include "../Source/SoundInstrument.h"
 #include "../Source/RecordedInstruments.h"
+#include "../Source/FactoryPresets.h"
+#include "../Source/DrumPatterns.h"
+#include "../Source/Drums.h"
 
 int main (int argc, char** argv)
 {
@@ -1046,6 +1049,445 @@ int main (int argc, char** argv)
             ok = ok && got == want;
         }
         std::cout << (ok ? "KEYS OK\n" : "KEYS FAILED\n");
+        return ok ? 0 : 1;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--faces")
+    {
+        // a picture of every RENASOUND device's window
+        juce::ScopedJuceInitialiser_GUI gui;
+        juce::File out (argv[2]); out.createDirectory();
+        juce::StringArray ids;
+        for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        auto shoot = [&] (juce::AudioProcessor& p, const juce::String& name)
+        {
+            p.setPlayConfigDetails (2, 2, 48000, 512);
+            p.prepareToPlay (48000, 512);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditorAndMakeActive());
+            if (ed == nullptr) { std::cout << name << ": no editor\n"; return; }
+            ed->setVisible (true);
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            auto f = out.getChildFile (name + ".png"); f.deleteFile();
+            juce::FileOutputStream os (f);
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            std::cout << name << " " << ed->getWidth() << "x" << ed->getHeight() << "\n";
+        };
+        for (auto& id : ids)
+            if (auto fx = rs::createBuiltinFx (id)) shoot (*fx, id);
+        { rs::DrumMachine dm; dm.loadKit (0); shoot (dm, "drums"); }
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--demo21")
+    {
+        // audio previews of 0.21: the new drum kits, synth sounds, and effects
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int block = 480;
+        juce::File out (argv[2]); out.createDirectory();
+        auto write = [&] (const juce::AudioBuffer<float>& b, const juce::String& name)
+        {
+            auto f = out.getChildFile (name); f.deleteFile();
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+            juce::WavAudioFormat wav;
+            if (auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (16)))
+                w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            std::cout << "wrote " << f.getFullPathName() << "\n";
+        };
+        // plays notes (beats) on an instrument
+        auto play = [&] (juce::AudioProcessor& inst, const std::vector<rs::MidiNote>& notes, double bpm, double beats, int channel)
+        {
+            const double spb = sr * 60.0 / bpm;
+            juce::AudioBuffer<float> b (2, (int) (beats * spb + sr)); b.clear();
+            inst.setPlayConfigDetails (2, 2, sr, block);
+            inst.prepareToPlay (sr, block);
+            for (int pos = 0; pos < b.getNumSamples(); pos += block)
+            {
+                juce::MidiBuffer m;
+                for (auto& n : notes)
+                {
+                    const int on = (int) (n.start * spb), off = (int) ((n.start + n.length) * spb);
+                    if (on >= pos && on < pos + block) m.addEvent (juce::MidiMessage::noteOn (channel, n.pitch, n.velocity), on - pos);
+                    if (off >= pos && off < pos + block) m.addEvent (juce::MidiMessage::noteOff (channel, n.pitch), off - pos);
+                }
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, juce::jmin (block, b.getNumSamples() - pos));
+                inst.processBlock (view, m);
+            }
+            return b;
+        };
+        auto join = [&] (std::vector<juce::AudioBuffer<float>> parts, double gapSecs)
+        {
+            int total = 0; for (auto& p : parts) total += p.getNumSamples() + (int) (gapSecs * sr);
+            juce::AudioBuffer<float> b (2, total); b.clear();
+            int at = 0;
+            for (auto& p : parts) { for (int c = 0; c < 2; ++c) b.copyFrom (c, at, p, c, 0, p.getNumSamples()); at += p.getNumSamples() + (int) (gapSecs * sr); }
+            const float pk = b.getMagnitude (0, b.getNumSamples());
+            if (pk > 0.9f) b.applyGain (0.9f / pk);
+            return b;
+        };
+        auto pattern = [] (const juce::String& name) { for (auto& p : rs::drumpatterns::all()) if (p.name == name) return p; return rs::drumpatterns::all().front(); };
+        auto repeatNotes = [] (const rs::drumpatterns::Pattern& p, int times)
+        {
+            std::vector<rs::MidiNote> v;
+            for (int t = 0; t < times; ++t) for (auto n : p.notes) { n.start += t * p.bars * 4.0; v.push_back (n); }
+            return v;
+        };
+
+        // 1. the new kits, each with a pattern that suits it
+        {
+            std::vector<juce::AudioBuffer<float>> parts;
+            const std::pair<const char*, const char*> kitPat[] { { "Electro", "Breakbeat" }, { "Techno", "Techno" }, { "Boom Bap", "Boom Bap" },
+                                                                 { "Reggaeton", "Dembow" }, { "Acoustic", "Rock" }, { "Industrial", "Half-Time" }, { "Chiptune", "Drum & Bass" } };
+            for (auto [kit, pat] : kitPat)
+            {
+                rs::DrumMachine dm;
+                dm.loadKit (rs::DrumMachine::getKitNames().indexOf (kit));
+                auto p = pattern (pat);
+                const int reps = p.bars == 1 ? 2 : 1;
+                parts.push_back (play (dm, repeatNotes (p, reps), juce::jmin (p.bpm, 130.0), p.bars * 4.0 * reps, 10));
+                std::cout << "  kit " << kit << " + pattern " << pat << "\n";
+            }
+            write (join (parts, 0.2), "new-drum-kits-and-patterns.wav");
+        }
+        // 2. new RENASYNTH sounds
+        {
+            std::vector<juce::AudioBuffer<float>> parts;
+            const std::vector<rs::MidiNote> chordProg {
+                { 45, 0, 1.9f, 0.8f, {} }, { 57, 0, 1.9f, 0.7f, {} }, { 60, 0, 1.9f, 0.7f, {} }, { 64, 0, 1.9f, 0.7f, {} },
+                { 41, 2, 1.9f, 0.8f, {} }, { 57, 2, 1.9f, 0.7f, {} }, { 60, 2, 1.9f, 0.7f, {} }, { 65, 2, 1.9f, 0.7f, {} } };
+            const std::vector<rs::MidiNote> melody { { 64, 0, 0.5f, 0.8f, {} }, { 67, 0.5, 0.5f, 0.8f, {} }, { 69, 1, 0.75f, 0.8f, {} }, { 72, 2, 1.5f, 0.9f, {} } };
+            const std::vector<rs::MidiNote> bassline { { 45, 0, 0.4f, 0.9f, {} }, { 45, 0.5, 0.4f, 0.7f, {} }, { 57, 1, 0.4f, 0.8f, {} }, { 45, 1.5, 0.4f, 0.7f, {} },
+                                                       { 41, 2, 0.4f, 0.9f, {} }, { 41, 2.5, 0.4f, 0.7f, {} }, { 53, 3, 0.4f, 0.8f, {} }, { 43, 3.5, 0.4f, 0.7f, {} } };
+            const std::vector<rs::MidiNote> held { { 57, 0, 3.8f, 0.8f, {} }, { 60, 0, 3.8f, 0.8f, {} }, { 64, 0, 3.8f, 0.8f, {} } };
+            const std::pair<const char*, int> tour[] { { "Glass Pad", 0 }, { "String Ensemble", 0 }, { "FM E-Piano", 0 }, { "Sync Lead", 1 }, { "FM Lead", 1 },
+                                                       { "Reese Bass", 2 }, { "FM Bass", 2 }, { "Trance Pluck", 1 }, { "Arp Up 1/16", 3 }, { "Trance Gate", 3 },
+                                                       { "Up-Down Bells", 3 }, { "Kalimba", 1 } };
+            for (auto [name, kind] : tour)
+            {
+                int idx = -1;
+                for (int i = 0; i < (int) rs::getSynthPatches().size(); ++i) if (rs::getSynthPatches()[(size_t) i].name == name) idx = i;
+                auto fx = rs::createBuiltinFx ("synth");
+                rs::loadSynthPatch (fx.get(), idx);
+                const auto& notes = kind == 0 ? chordProg : kind == 1 ? melody : kind == 2 ? bassline : held;
+                parts.push_back (play (*fx, notes, 110, 4.0, 1));
+                std::cout << "  synth " << name << "\n";
+            }
+            write (join (parts, 0.15), "new-synth-sounds.wav");
+        }
+        // 3. the effects on a little loop: dry, then each one
+        {
+            rs::DrumMachine dm; dm.loadKit (0);
+            auto loop = play (dm, repeatNotes (pattern ("House"), 2), 120, 8.0, 10);
+            auto synth = rs::createBuiltinFx ("synth");
+            rs::loadSynthPatch (synth.get(), 3);
+            const std::vector<rs::MidiNote> bass { { 36, 0, 0.4f, 0.9f, {} }, { 36, 1.5, 0.4f, 0.8f, {} }, { 39, 2.5, 0.4f, 0.8f, {} }, { 36, 4, 0.4f, 0.9f, {} },
+                                                   { 36, 5.5, 0.4f, 0.8f, {} }, { 43, 6.5, 0.4f, 0.8f, {} }, { 41, 7.0, 0.8f, 0.8f, {} } };
+            auto b2 = play (*synth, bass, 120, 8.0, 1);
+            for (int c = 0; c < 2; ++c) loop.addFrom (c, 0, b2, c, 0, juce::jmin (loop.getNumSamples(), b2.getNumSamples()), 0.7f);
+            std::vector<juce::AudioBuffer<float>> parts { loop };
+            const std::pair<const char*, const char*> chain[] { { "flanger", "Jet Plane" }, { "autofilter", "Wobble Bass" }, { "autofilter", "Sixteenth Steps" },
+                                                                { "distortion", "Drum Smash (Multiband)" }, { "glitch", "IDM Mess" }, { "glitch", "Tape Stops" } };
+            for (auto [id, preset] : chain)
+            {
+                auto fx = rs::createBuiltinFx (id);
+                for (auto& pr : rs::factoryPresets (id)) if (pr.name == preset) rs::applyFactoryPreset (*fx, pr);
+                auto b = loop;
+                fx->setPlayConfigDetails (2, 2, sr, block);
+                fx->prepareToPlay (sr, block);
+                juce::MidiBuffer m;
+                for (int pos = 0; pos < b.getNumSamples(); pos += block)
+                {
+                    juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, juce::jmin (block, b.getNumSamples() - pos));
+                    fx->processBlock (view, m);
+                }
+                parts.push_back (b);
+                std::cout << "  " << id << ": " << preset << "\n";
+            }
+            write (join (parts, 0.3), "new-effects.wav");
+        }
+        return 0;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--drums2")
+    {
+        // every kit's every pad sounds; every pattern plays inside its bars
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int block = 480;
+        bool ok = true;
+        const auto kits = rs::DrumMachine::getKitNames();
+        for (int k = 0; k < kits.size(); ++k)
+        {
+            rs::DrumMachine dm;
+            dm.setPlayConfigDetails (0, 2, sr, block);
+            dm.prepareToPlay (sr, block);
+            dm.loadKit (k);
+            int silent = 0; float worst = 0;
+            for (int pad = 0; pad < rs::DrumMachine::numPads; ++pad)
+            {
+                juce::AudioBuffer<float> b (2, (int) sr); b.clear();
+                for (int pos = 0; pos < b.getNumSamples(); pos += block)
+                {
+                    juce::MidiBuffer m;
+                    if (pos == 0) m.addEvent (juce::MidiMessage::noteOn (10, dm.getPadNote (pad), 0.9f), 0);
+                    juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, block);
+                    dm.processBlock (view, m);
+                }
+                const float pk = b.getMagnitude (0, b.getNumSamples());
+                bool finite = true;
+                for (int i = 0; i < b.getNumSamples(); ++i) finite = finite && std::isfinite (b.getSample (0, i));
+                if (pk < 0.02f || ! finite) ++silent;
+                worst = juce::jmax (worst, pk);
+            }
+            std::cout << "kit " << kits[k] << ": " << (rs::DrumMachine::numPads - silent) << "/16 pads sound, loudest " << worst << "\n";
+            ok = ok && silent == 0 && worst < 2.0f;
+        }
+        for (auto& p : rs::drumpatterns::all())
+        {
+            bool inside = ! p.notes.empty();
+            for (auto& n : p.notes) inside = inside && n.start >= 0 && n.start + n.length <= p.bars * 4.0 + 1.0e-6 && n.velocity > 0;
+            std::cout << "pattern " << p.name << " (" << p.genre << "): " << p.notes.size() << " hits" << (inside ? "" : "  BAD") << "\n";
+            ok = ok && inside;
+        }
+        std::cout << (ok ? "drums2 OK\n" : "drums2 FAILED\n");
+        return ok ? 0 : 1;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--synth2")
+    {
+        // every RENASYNTH sound plays cleanly; the arpeggiator steps in time; sync / ring / FM change the sound
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int block = 480;
+        bool ok = true;
+        auto render = [&] (juce::AudioProcessor& fx, double secs, std::vector<int> notes, double holdSecs)
+        {
+            juce::AudioBuffer<float> b (2, (int) (sr * secs)); b.clear();
+            fx.setPlayConfigDetails (2, 2, sr, block);
+            fx.prepareToPlay (sr, block);
+            for (int pos = 0; pos < b.getNumSamples(); pos += block)
+            {
+                juce::MidiBuffer m;
+                if (pos == 0) for (int nn : notes) m.addEvent (juce::MidiMessage::noteOn (1, nn, 0.8f), 7);
+                if (pos <= (int) (holdSecs * sr) && pos + block > (int) (holdSecs * sr)) for (int nn : notes) m.addEvent (juce::MidiMessage::noteOff (1, nn), 0);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, juce::jmin (block, b.getNumSamples() - pos));
+                fx.processBlock (view, m);
+            }
+            return b;
+        };
+        const auto& patches = rs::getSynthPatches();
+        std::map<juce::String, int> perCat;
+        for (int i = 0; i < (int) patches.size(); ++i)
+        {
+            auto fx = rs::createBuiltinFx ("synth");
+            rs::loadSynthPatch (fx.get(), i);
+            auto b = render (*fx, 3.5, { 48, 55, 60, 64 }, 2.5);
+            bool finite = true;
+            for (int c = 0; c < 2; ++c) for (int k = 0; k < b.getNumSamples(); ++k) finite = finite && std::isfinite (b.getSample (c, k));
+            const float pk = b.getMagnitude (0, b.getNumSamples()), rms = b.getRMSLevel (0, 0, b.getNumSamples());
+            const bool good = finite && pk <= 1.01f && rms > 0.003f;
+            ++perCat[patches[(size_t) i].category];
+            if (! good) std::cout << "  " << patches[(size_t) i].name << ": BAD peak " << pk << " rms " << rms << (finite ? "" : " NaN") << "\n";
+            ok = ok && good;
+        }
+        std::cout << patches.size() << " sounds:";
+        for (auto& [c, nnn] : perCat) std::cout << " " << c << " " << nnn << ",";
+        std::cout << "\n";
+        ok = ok && rs::getSynthCategories().size() == (int) perCat.size();
+
+        // the arpeggiator: 1/16 notes at 120 bpm = 8 a second
+        {
+            int idx = -1;
+            for (int i = 0; i < (int) patches.size(); ++i) if (patches[(size_t) i].name == "Arp Up 1/16") idx = i;
+            auto fx = rs::createBuiltinFx ("synth");
+            rs::loadSynthPatch (fx.get(), idx);
+            if (auto* p = fx->state.getParameter ("dlymix")) p->setValueNotifyingHost (0);
+            auto b = render (*fx, 2.0, { 60, 64, 67 }, 2.0);
+            // count the attacks: the level jumps up by 10 dB within 10 ms
+            int attacks = 0;
+            const int w = 240;
+            float prev = 0;
+            for (int k = 0; k + w <= b.getNumSamples(); k += w)
+            {
+                const float r = b.getRMSLevel (0, k, w);
+                if (r > 0.01f && r > prev * 3.0f) ++attacks;
+                prev = r;
+            }
+            std::cout << "arp: " << attacks << " notes in 2 s (want about 16)\n";
+            ok = ok && attacks >= 13 && attacks <= 18;
+        }
+        // osc 2 modes change the sound
+        {
+            auto spectrumDiff = [&] (int mode)
+            {
+                auto fx = rs::createBuiltinFx ("synth");
+                rs::loadSynthPatch (fx.get(), 0);
+                if (auto* p = fx->state.getParameter ("o2mod")) p->setValueNotifyingHost (p->convertTo0to1 ((float) mode));
+                if (auto* p = fx->state.getParameter ("o2semi")) p->setValueNotifyingHost (p->convertTo0to1 (7));
+                return render (*fx, 1.0, { 48 }, 1.0);
+            };
+            auto off = spectrumDiff (0);
+            for (int mode : { 1, 2, 3 })
+            {
+                auto b = spectrumDiff (mode);
+                float d = 0;
+                for (int k = 24000; k < 48000; ++k) d += std::abs (b.getSample (0, k) - off.getSample (0, k));
+                d /= 24000.0f;
+                std::cout << "osc 2 mode " << mode << ": differs by " << d << "\n";
+                ok = ok && d > 0.005f;
+            }
+        }
+        std::cout << (ok ? "synth2 OK\n" : "synth2 FAILED\n");
+        return ok ? 0 : 1;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--fx5")
+    {
+        // Flanger, Auto Filter, Distortion, Glitch: each preset runs cleanly, and each effect does what it says
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int block = 480;
+        bool ok = true;
+        auto setP = [] (rs::BuiltinFx& fx, const char* id, float v) { auto* p = fx.state.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        auto run = [&] (rs::BuiltinFx& fx, juce::AudioBuffer<float>& buf)
+        {
+            fx.setPlayConfigDetails (2, 2, sr, block);
+            fx.prepareToPlay (sr, block);
+            juce::MidiBuffer m;
+            for (int pos = 0; pos < buf.getNumSamples(); pos += block)
+            {
+                const int n = juce::jmin (block, buf.getNumSamples() - pos);
+                juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, pos, n);
+                fx.processBlock (view, m);
+            }
+        };
+        auto sine = [&] (double hz, float amp, double secs)
+        {
+            juce::AudioBuffer<float> b (2, (int) (sr * secs));
+            for (int i = 0; i < b.getNumSamples(); ++i) { const float v = amp * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / sr); b.setSample (0, i, v); b.setSample (1, i, v); }
+            return b;
+        };
+        // music-ish: a saw chord plus noise hits on the beat (120 bpm)
+        auto music = [&] (double secs)
+        {
+            juce::AudioBuffer<float> b (2, (int) (sr * secs));
+            juce::Random r (5);
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                float v = 0;
+                for (double f : { 110.0, 138.6, 164.8 }) v += 0.12f * (float) (2.0 * std::fmod (f * i / sr, 1.0) - 1.0);
+                const double tb = std::fmod (i / sr, 0.5);
+                v += 0.5f * (r.nextFloat() * 2 - 1) * (float) std::exp (-tb / 0.03);
+                b.setSample (0, i, v); b.setSample (1, i, v * 0.9f);
+            }
+            return b;
+        };
+        auto rmsOf = [&] (const juce::AudioBuffer<float>& b, int from, int to) { return b.getRMSLevel (0, from, to - from); };
+        auto goertzel = [&] (const juce::AudioBuffer<float>& b, int from, int to, double f)
+        {
+            const double w = juce::MathConstants<double>::twoPi * f / sr, c = 2 * std::cos (w);
+            double s1 = 0, s2 = 0;
+            for (int i = from; i < to; ++i) { const double s0 = b.getSample (0, i) + c * s1 - s2; s2 = s1; s1 = s0; }
+            return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2) / ((to - from) * 0.5);
+        };
+        auto healthy = [&] (const juce::AudioBuffer<float>& b, juce::String& why)
+        {
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < b.getNumSamples(); ++i)
+                if (! std::isfinite (b.getSample (c, i))) { why = "not finite"; return false; }
+            const float pk = b.getMagnitude (0, b.getNumSamples());
+            if (pk > 4.0f) { why = "peak " + juce::String (pk); return false; }
+            if (b.getRMSLevel (0, 0, b.getNumSamples()) < 1.0e-4f) { why = "silent"; return false; }
+            return true;
+        };
+
+        // every effect, default and every preset, on the music
+        for (auto id : { "flanger", "autofilter", "distortion", "glitch", "organ", "epiano" })
+        {
+            const bool instrument = juce::String (id) == "organ" || juce::String (id) == "epiano";
+            auto presets = rs::factoryPresets (id);
+            std::cout << id << ": " << presets.size() << " presets\n";
+            presets.insert (presets.begin(), rs::FactoryPreset { "(default)", {} });
+            for (auto& pr : presets)
+            {
+                auto fx = rs::createBuiltinFx (id);
+                rs::applyFactoryPreset (*fx, pr);
+                juce::AudioBuffer<float> b;
+                if (instrument)
+                {
+                    b.setSize (2, (int) (sr * 2)); b.clear();
+                    fx->setPlayConfigDetails (2, 2, sr, block);
+                    fx->prepareToPlay (sr, block);
+                    for (int pos = 0; pos < b.getNumSamples(); pos += block)
+                    {
+                        juce::MidiBuffer m;
+                        if (pos == 0) for (int nn : { 48, 55, 60, 64 }) m.addEvent (juce::MidiMessage::noteOn (1, nn, 0.8f), 0);
+                        if (pos == block * 120) for (int nn : { 48, 55, 60, 64 }) m.addEvent (juce::MidiMessage::noteOff (1, nn), 0);
+                        juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, juce::jmin (block, b.getNumSamples() - pos));
+                        fx->processBlock (view, m);
+                    }
+                }
+                else { b = music (4.0); run (*fx, b); }
+                juce::String why;
+                const bool good = healthy (b, why);
+                ok = ok && good;
+                if (! good) std::cout << "   " << pr.name << ": BAD (" << why << ")\n";
+            }
+        }
+
+        // Flanger, still at 1 ms, half wet: 500 Hz cancels, 1 kHz doesn't
+        {
+            auto f = rs::createBuiltinFx ("flanger");
+            setP (*f, "depth", 0); setP (*f, "delay", 1.0f); setP (*f, "feedback", 0); setP (*f, "mix", 50);
+            auto a = sine (500, 0.5f, 1.0); run (*f, a);
+            auto f2 = rs::createBuiltinFx ("flanger");
+            setP (*f2, "depth", 0); setP (*f2, "delay", 1.0f); setP (*f2, "feedback", 0); setP (*f2, "mix", 50);
+            auto c = sine (1000, 0.5f, 1.0); run (*f2, c);
+            const float r500 = rmsOf (a, 24000, 48000) / 0.3536f, r1k = rmsOf (c, 24000, 48000) / 0.3536f;
+            std::cout << "flanger notch: 500 Hz x" << r500 << ", 1 kHz x" << r1k << "\n";
+            ok = ok && r500 < 0.1f && r1k > 0.9f;
+        }
+        // Auto Filter as a still low-pass at 300 Hz: 100 Hz passes, 3 kHz is 20 dB down or more
+        {
+            auto mk = [&] { auto f = rs::createBuiltinFx ("autofilter"); setP (*f, "source", 2); setP (*f, "type", 0); setP (*f, "freq", 300); setP (*f, "range", 0); setP (*f, "reso", 0); return f; };
+            auto f1 = mk(); auto lo = sine (100, 0.5f, 1.0); run (*f1, lo);
+            auto f2 = mk(); auto hi = sine (3000, 0.5f, 1.0); run (*f2, hi);
+            const float dLo = juce::Decibels::gainToDecibels (rmsOf (lo, 24000, 48000) / 0.3536f), dHi = juce::Decibels::gainToDecibels (rmsOf (hi, 24000, 48000) / 0.3536f);
+            std::cout << "autofilter LP: 100 Hz " << dLo << " dB, 3 kHz " << dHi << " dB\n";
+            ok = ok && dLo > -3 && dHi < -20;
+            // the envelope source opens the filter when it's loud
+            auto f3 = rs::createBuiltinFx ("autofilter");
+            setP (*f3, "source", 1); setP (*f3, "type", 0); setP (*f3, "freq", 200); setP (*f3, "range", 5); setP (*f3, "sens", 80);
+            auto loud = sine (2000, 0.5f, 1.0); run (*f3, loud);
+            const float dLoud = juce::Decibels::gainToDecibels (rmsOf (loud, 24000, 48000) / 0.3536f);
+            std::cout << "autofilter envelope: loud 2 kHz " << dLoud << " dB (opened)\n";
+            ok = ok && dLoud > -12;
+        }
+        // Distortion: a clean sine gets harmonics; multiband still passes the whole sound
+        {
+            auto f = rs::createBuiltinFx ("distortion"); setP (*f, "type", 0); setP (*f, "drive", 24);
+            auto a = sine (200, 0.5f, 1.0); run (*f, a);
+            const double h1 = goertzel (a, 24000, 48000, 200), h3 = goertzel (a, 24000, 48000, 600);
+            std::cout << "distortion: 3rd harmonic " << juce::Decibels::gainToDecibels (h3 / h1) << " dB below the note\n";
+            ok = ok && h3 / h1 > 0.05;
+            auto m = rs::createBuiltinFx ("distortion"); setP (*m, "bands", 1); setP (*m, "drive", 0);
+            auto s1 = sine (100, 0.3f, 1.0); run (*m, s1);
+            auto m2 = rs::createBuiltinFx ("distortion"); setP (*m2, "bands", 1); setP (*m2, "drive", 0);
+            auto s2 = sine (5000, 0.3f, 1.0); run (*m2, s2);
+            const float g1 = juce::Decibels::gainToDecibels (rmsOf (s1, 24000, 48000) / 0.2121f), g2 = juce::Decibels::gainToDecibels (rmsOf (s2, 24000, 48000) / 0.2121f);
+            std::cout << "distortion multiband at 0 dB drive: 100 Hz " << g1 << " dB, 5 kHz " << g2 << " dB\n";
+            ok = ok && std::abs (g1 - g2) < 2.5f;
+        }
+        // Glitch: nothing happens at chance 0; plenty happens at 100
+        {
+            auto f = rs::createBuiltinFx ("glitch"); setP (*f, "chance", 0);
+            auto a = music (3.0); auto orig = a; run (*f, a);
+            float diff = 0;
+            for (int i = 0; i < a.getNumSamples(); ++i) diff = juce::jmax (diff, std::abs (a.getSample (0, i) - orig.getSample (0, i)));
+            auto g = rs::createBuiltinFx ("glitch"); setP (*g, "chance", 100);
+            auto b = music (3.0); run (*g, b);
+            float diff2 = 0;
+            for (int i = 0; i < b.getNumSamples(); ++i) diff2 = juce::jmax (diff2, std::abs (b.getSample (0, i) - orig.getSample (0, i)));
+            std::cout << "glitch: chance 0 changes " << diff << ", chance 100 changes " << diff2 << "\n";
+            ok = ok && diff < 1.0e-5f && diff2 > 0.1f;
+        }
+        std::cout << (ok ? "fx5 OK\n" : "fx5 FAILED\n");
         return ok ? 0 : 1;
     }
 

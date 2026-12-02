@@ -9,6 +9,7 @@
 #include "Effects.h"
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
+#include "UI/GearKit.h"
 
 namespace rs
 {
@@ -33,6 +34,7 @@ namespace
         g.fillRoundedRectangle (r, corner);
         g.setColour (juce::Colours::white.withAlpha (0.03f));
         for (float y = r.getY() + 3; y < r.getBottom(); y += 3) g.drawHorizontalLine ((int) y, r.getX() + 3, r.getRight() - 3);
+        gear::bezel (g, r, corner);
     }
     void glow (juce::Graphics& g, const juce::Path& p, juce::Colour c, float w = 2.0f)
     {
@@ -282,10 +284,9 @@ class AutoTuneFace : public EffectFace
 {
 public:
     explicit AutoTuneFace (AutoTuneFx& f)
-        : EffectFace (f, { KnobStyle::Neon, juce::Colour (0xff12141c), juce::Colour (0xff7ef9ff), juce::Colour (0xff36d1ff), juce::Colour (0xff1e2433),
-                           juce::Colour (0xffe8f7ff), juce::Colour (0xff7d8aa5), juce::Colour (0xff0a0c12), juce::Colour (0xffe8f7ff) }), at (f)
+        : EffectFace (f, gear::skin ("autotune")), at (f)
     {
-        const auto lc = juce::Colour (0xff98a6c4);
+        const auto lc = gear::ink ("autotune");
         knob ("speed", "RETUNE SPEED", lc); knob ("humanize", "HUMANIZE", lc); knob ("amount", "AMOUNT", lc);
         knob ("transpose", "TRANSPOSE", lc); knob ("mix", "MIX", lc);
         for (auto* cb : { &keyBox, &scaleBox }) addAndMakeVisible (*cb);
@@ -299,9 +300,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff141a2a), 0, 0, juce::Colour (0xff06070c), 0, (float) getHeight(), false);
-        g.setGradientFill (bg); g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "AUTO-TUNE", "LIVE PITCH CORRECTION", juce::Colour (0xffe8f7ff), juce::Colour (0xff36d1ff));
+        gear::panel (g, getLocalBounds(), "autotune");
 
         // the pitch graph: what you sang (white) and where it's going (cyan)
         auto a = graph.toFloat();
@@ -540,10 +539,9 @@ class BusCompFace : public EffectFace
 {
 public:
     explicit BusCompFace (BusCompFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff2a2e33), juce::Colour (0xffffffff), juce::Colour (0xffb8ff5a), juce::Colour (0xff30353b),
-                           juce::Colour (0xffe9ecef), juce::Colour (0xff8a9199), juce::Colour (0xff15181b), juce::Colour (0xffe9ecef) }), bc (f)
+        : EffectFace (f, gear::skin ("buscomp")), bc (f)
     {
-        const auto lc = juce::Colour (0xff9aa3ad);
+        const auto lc = gear::ink ("buscomp");
         for (auto [id, name] : { std::pair { "threshold", "THRESHOLD" }, { "ratio", "RATIO" }, { "knee", "KNEE" }, { "crest", "PEAK CREST" },
                                  { "attack", "ATTACK" }, { "relpeak", "PEAK REL" }, { "relrms", "BODY REL" }, { "schp", "SC HIGH-PASS" },
                                  { "link", "STEREO LINK" }, { "makeup", "MAKEUP" }, { "mix", "MIX" } })
@@ -556,10 +554,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff1c1f23));
-        g.setColour (juce::Colours::white.withAlpha (0.02f));
-        for (int y = 0; y < getHeight(); y += 2) g.drawHorizontalLine (y, 0, (float) getWidth());
-        title (g, { 22, 12, 600, 30 }, "BUS COMPRESSOR", "GLUE  /  PEAK + BODY", juce::Colour (0xffe9ecef), juce::Colour (0xffb8ff5a));
+        gear::panel (g, getLocalBounds(), "buscomp");
 
         // gain reduction: a long bar meter
         auto m = meter.toFloat();
@@ -1118,10 +1113,9 @@ class VoiceCleanerFace : public EffectFace
 {
 public:
     explicit VoiceCleanerFace (VoiceCleanerFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff1d2a2a), juce::Colour (0xffbff8e6), juce::Colour (0xff3ee0b4), juce::Colour (0xff1b3330),
-                           juce::Colour (0xffe6fff8), juce::Colour (0xff7fa89f), juce::Colour (0xff0b1615), juce::Colour (0xffe6fff8) }), vc (f)
+        : EffectFace (f, gear::skin ("voiceclean")), vc (f)
     {
-        const auto lc = juce::Colour (0xff9cc7bd);
+        const auto lc = gear::ink ("voiceclean");
         knob ("noise", "NOISE", lc, 66); knob ("reverb", "REVERB", lc, 66); knob ("voice", "VOICE", lc, 66); knob ("smooth", "SMOOTHNESS", lc, 66);
         listenSw = choice ("listen");
         addAndMakeVisible (learn);
@@ -1133,9 +1127,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff10201f), 0, 0, juce::Colour (0xff050a0a), 0, (float) getHeight(), false);
-        g.setGradientFill (bg); g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "VOICE CLEANER", "NOISE  /  ROOM  /  VOICE", juce::Colour (0xffe6fff8), juce::Colour (0xff3ee0b4));
+        gear::panel (g, getLocalBounds(), "voiceclean");
 
         auto a = spectrum.toFloat();
         screenBox (g, a, juce::Colour (0xff061010));

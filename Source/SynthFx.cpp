@@ -1,4 +1,5 @@
 #include "SynthFx.h"
+#include "UI/GearKit.h"
 #include <complex>
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
@@ -17,10 +18,10 @@ namespace
     // ---- the mod matrix: any source to any destination ----
     enum ModSrc { SrcNone, SrcLfo1, SrcLfo2, SrcFiltEnv, SrcAmpEnv, SrcVelocity, SrcNote, SrcModWheel, SrcAftertouch, SrcRandom, NumSrc };
     enum ModDst { DstNone, DstPitch, DstFilter, DstReso, DstVolume, DstPan, DstShape1, DstShape2, DstOsc2Pitch, DstOscMix,
-                  DstDetune, DstDrive, DstLfo1Rate, DstLfo2Rate, DstLfo1Amount, DstLfo2Amount, NumDst };
+                  DstDetune, DstDrive, DstLfo1Rate, DstLfo2Rate, DstLfo1Amount, DstLfo2Amount, DstFm, NumDst };
     const juce::StringArray modSources { "None", "LFO 1", "LFO 2", "Filter Env", "Amp Env", "Velocity", "Note", "Mod Wheel", "Aftertouch", "Random" };
     const juce::StringArray modDests { "None", "Pitch", "Filter", "Resonance", "Volume", "Pan", "Osc 1 Shape", "Osc 2 Shape", "Osc 2 Pitch",
-                                       "Osc Mix", "Detune", "Drive", "LFO 1 Rate", "LFO 2 Rate", "LFO 1 Amount", "LFO 2 Amount" };
+                                       "Osc Mix", "Detune", "Drive", "LFO 1 Rate", "LFO 2 Rate", "LFO 1 Amount", "LFO 2 Amount", "FM / Ring" };
     constexpr int modSlots = 4;
     const char* const modSrcIds[] { "m1src", "m2src", "m3src", "m4src" };
     const char* const modDstIds[] { "m1dst", "m2dst", "m3dst", "m4dst" };
@@ -135,56 +136,191 @@ namespace
         }
     };
 
-    struct Patch { const char* name; std::vector<std::pair<const char*, float>> values; };
+    struct Patch { const char* name; const char* category; std::vector<std::pair<const char*, float>> values; };
 
     const std::vector<Patch>& patches()
     {
-        // wave indices: 0 sine, 1 triangle, 2 saw, 3 square, 4 noise
+        // wave indices: 0 sine, 1 triangle, 2 saw, 3 square, 4 noise. New sounds go at the end (saved songs store the number).
         static const std::vector<Patch> list {
-            { "Saw Lead",    { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 8 }, { "unison", 3 }, { "detune", 12 }, { "cutoff", 3500 }, { "reso", 30 },
+            { "Saw Lead", "Leads",     { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 8 }, { "unison", 3 }, { "detune", 12 }, { "cutoff", 3500 }, { "reso", 30 },
                                { "fenv", 35 }, { "fd", 300 }, { "fs", 20 }, { "aa", 5 }, { "ad", 150 }, { "as", 80 }, { "ar", 200 }, { "volume", -8 } } },
-            { "Soft Pad",    { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 15 }, { "unison", 5 }, { "detune", 25 }, { "width", 80 }, { "cutoff", 1400 },
+            { "Soft Pad", "Pads",      { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 15 }, { "unison", 5 }, { "detune", 25 }, { "width", 80 }, { "cutoff", 1400 },
                                { "reso", 10 }, { "aa", 600 }, { "ad", 500 }, { "as", 85 }, { "ar", 1200 }, { "lfowave", 0 }, { "lforate", 0.3f },
                                { "lfodepth", 25 }, { "lfotarget", 1 }, { "volume", -10 } } },
-            { "Pluck",       { { "o1wave", 3 }, { "o2wave", 2 }, { "cutoff", 600 }, { "fenv", 60 }, { "fd", 300 }, { "fs", 0 },
+            { "Pluck", "Plucks",       { { "o1wave", 3 }, { "o2wave", 2 }, { "cutoff", 600 }, { "fenv", 60 }, { "fd", 300 }, { "fs", 0 },
                                { "aa", 1 }, { "ad", 300 }, { "as", 0 }, { "ar", 200 }, { "volume", -6 } } },
-            { "Bass",        { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2level", 45 }, { "cutoff", 500 }, { "reso", 35 }, { "fenv", 25 },
+            { "Bass", "Bass",          { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2level", 45 }, { "cutoff", 500 }, { "reso", 35 }, { "fenv", 25 },
                                { "fd", 250 }, { "fs", 10 }, { "aa", 2 }, { "ad", 250 }, { "as", 70 }, { "ar", 100 }, { "volume", -5 } } },
-            { "E-Piano",     { { "o1wave", 0 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 25 }, { "cutoff", 6000 },
+            { "E-Piano", "Keys",       { { "o1wave", 0 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 25 }, { "cutoff", 6000 },
                                { "aa", 2 }, { "ad", 1200 }, { "as", 25 }, { "ar", 400 }, { "volume", -5 } } },
-            { "Square Keys", { { "o1wave", 3 }, { "o2wave", 3 }, { "o2fine", 5 }, { "cutoff", 2500 }, { "aa", 3 }, { "ad", 300 }, { "as", 60 },
+            { "Square Keys", "Keys",   { { "o1wave", 3 }, { "o2wave", 3 }, { "o2fine", 5 }, { "cutoff", 2500 }, { "aa", 3 }, { "ad", 300 }, { "as", 60 },
                                { "ar", 300 }, { "volume", -9 } } },
-            { "Sub Bass",    { { "o1wave", 0 }, { "o2wave", 1 }, { "o2level", 15 }, { "cutoff", 300 }, { "aa", 3 }, { "ad", 100 }, { "as", 100 },
+            { "Sub Bass", "Bass",      { { "o1wave", 0 }, { "o2wave", 1 }, { "o2level", 15 }, { "cutoff", 300 }, { "aa", 3 }, { "ad", 100 }, { "as", 100 },
                                { "ar", 120 }, { "volume", -3 } } },
-            { "Super Saw",   { { "o1wave", 2 }, { "o2wave", 2 }, { "o2oct", 1 }, { "o2level", 30 }, { "unison", 7 }, { "detune", 35 }, { "width", 100 },
+            { "Super Saw", "Leads",    { { "o1wave", 2 }, { "o2wave", 2 }, { "o2oct", 1 }, { "o2level", 30 }, { "unison", 7 }, { "detune", 35 }, { "width", 100 },
                                { "cutoff", 8000 }, { "aa", 10 }, { "ad", 300 }, { "as", 90 }, { "ar", 400 }, { "volume", -11 } } },
-            { "Wobble Bass", { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2level", 60 }, { "cutoff", 300 }, { "reso", 55 }, { "drive", 40 },
+            { "Wobble Bass", "Bass",   { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2level", 60 }, { "cutoff", 300 }, { "reso", 55 }, { "drive", 40 },
                                { "lfowave", 0 }, { "lforate", 4 }, { "lfodepth", 80 }, { "lfotarget", 1 }, { "aa", 2 }, { "as", 100 }, { "ar", 80 },
                                { "volume", -6 } } },
-            { "Bell",        { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2semi", 7 }, { "o2level", 60 }, { "o2shape", 30 }, { "cutoff", 9000 },
+            { "Bell", "Keys",          { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2semi", 7 }, { "o2level", 60 }, { "o2shape", 30 }, { "cutoff", 9000 },
                                { "aa", 1 }, { "ad", 1800 }, { "as", 0 }, { "ar", 1500 }, { "volume", -7 } } },
-            { "Brass",       { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 6 }, { "cutoff", 900 }, { "fenv", 45 }, { "fa", 80 }, { "fd", 400 },
+            { "Brass", "Brass & Strings", { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 6 }, { "cutoff", 900 }, { "fenv", 45 }, { "fa", 80 }, { "fd", 400 },
                                { "fs", 40 }, { "aa", 40 }, { "ad", 200 }, { "as", 80 }, { "ar", 250 }, { "lfowave", 0 }, { "lforate", 5 },
                                { "lfodepth", 8 }, { "lfotarget", 0 }, { "volume", -8 } } },
-            { "Warm Strings",{ { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 9 }, { "unison", 5 }, { "detune", 18 }, { "width", 70 }, { "cutoff", 2500 },
+            { "Warm Strings", "Brass & Strings", { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 9 }, { "unison", 5 }, { "detune", 18 }, { "width", 70 }, { "cutoff", 2500 },
                                { "aa", 300 }, { "ad", 400 }, { "as", 90 }, { "ar", 900 }, { "lfowave", 0 }, { "lforate", 5.5f }, { "lfodepth", 6 },
                                { "lfotarget", 0 }, { "volume", -10 } } },
-            { "Acid Ladder", { { "o1wave", 2 }, { "o2level", 0 }, { "ftype", 4 }, { "cutoff", 380 }, { "reso", 78 }, { "fenv", 55 }, { "fd", 220 },
+            { "Acid Ladder", "Bass",   { { "o1wave", 2 }, { "o2level", 0 }, { "ftype", 4 }, { "cutoff", 380 }, { "reso", 78 }, { "fenv", 55 }, { "fd", 220 },
                                { "fs", 0 }, { "drive", 35 }, { "glide", 60 }, { "aa", 1 }, { "ad", 300 }, { "as", 70 }, { "ar", 90 },
                                { "m1src", SrcVelocity }, { "m1dst", DstFilter }, { "m1amt", 25 }, { "volume", -7 } } },
-            { "Evolving Pad",{ { "o1wave", 2 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 40 }, { "unison", 5 }, { "detune", 22 }, { "width", 90 },
+            { "Evolving Pad", "Pads",  { { "o1wave", 2 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 40 }, { "unison", 5 }, { "detune", 22 }, { "width", 90 },
                                { "ftype", 5 }, { "cutoff", 1100 }, { "reso", 25 }, { "aa", 900 }, { "ad", 800 }, { "as", 85 }, { "ar", 1800 },
                                { "lfowave", 1 }, { "lforate", 0.15f }, { "lfodepth", 35 }, { "lfotarget", 1 },
                                { "lfo2wave", 0 }, { "lfo2rate", 0.08f }, { "lfo2depth", 0 },
                                { "m1src", SrcLfo2 }, { "m1dst", DstShape1 }, { "m1amt", 60 },
                                { "m2src", SrcRandom }, { "m2dst", DstPan }, { "m2amt", 45 },
                                { "m3src", SrcLfo2 }, { "m3dst", DstOscMix }, { "m3amt", 50 }, { "volume", -6 } } },
-            { "Vibrato Lead",{ { "o1wave", 3 }, { "o1shape", 30 }, { "o2wave", 2 }, { "o2fine", 7 }, { "o2level", 40 }, { "ftype", 4 }, { "cutoff", 2400 },
+            { "Vibrato Lead", "Leads", { { "o1wave", 3 }, { "o1shape", 30 }, { "o2wave", 2 }, { "o2fine", 7 }, { "o2level", 40 }, { "ftype", 4 }, { "cutoff", 2400 },
                                { "reso", 30 }, { "fenv", 20 }, { "glide", 80 }, { "aa", 8 }, { "ad", 200 }, { "as", 85 }, { "ar", 220 },
                                { "lfo2wave", 0 }, { "lfo2rate", 5.5f }, { "lfo2depth", 0 },
                                { "m1src", SrcLfo2 }, { "m1dst", DstPitch }, { "m1amt", 3 },
                                { "m2src", SrcModWheel }, { "m2dst", DstLfo2Amount }, { "m2amt", 100 },
-                               { "m3src", SrcAftertouch }, { "m3dst", DstFilter }, { "m3amt", 30 }, { "volume", -9 } } } };
+                               { "m3src", SrcAftertouch }, { "m3dst", DstFilter }, { "m3amt", 30 }, { "volume", -9 } } },
+
+            // ---- 0.21: a much bigger library ----
+            // Leads
+            { "Sync Lead", "Leads",       { { "o1wave", 2 }, { "o1level", 30 }, { "o2wave", 2 }, { "o2mod", 1 }, { "o2oct", 1 }, { "o2level", 80 }, { "cutoff", 5000 }, { "reso", 20 },
+                                            { "fenv", 20 }, { "fa", 0 }, { "fd", 500 }, { "fs", 0 }, { "glide", 30 }, { "aa", 3 }, { "as", 85 }, { "ar", 200 },
+                                            { "m1src", SrcFiltEnv }, { "m1dst", DstOsc2Pitch }, { "m1amt", 45 }, { "dlymix", 18 }, { "dlytime", 2 }, { "volume", -10 } } },
+            { "Square Lead", "Leads",     { { "o1wave", 3 }, { "o1shape", 20 }, { "o2wave", 3 }, { "o2fine", 6 }, { "o2level", 40 }, { "ftype", 4 }, { "cutoff", 2800 }, { "reso", 25 },
+                                            { "fenv", 15 }, { "aa", 4 }, { "as", 85 }, { "ar", 180 }, { "lfo2wave", 0 }, { "lfo2rate", 5.5f },
+                                            { "m1src", SrcModWheel }, { "m1dst", DstLfo2Amount }, { "m1amt", 100 }, { "m2src", SrcLfo2 }, { "m2dst", DstPitch }, { "m2amt", 3 }, { "volume", -10 } } },
+            { "Screaming Lead", "Leads",  { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 10 }, { "unison", 3 }, { "detune", 18 }, { "ftype", 4 }, { "cutoff", 1800 }, { "reso", 55 },
+                                            { "drive", 60 }, { "fenv", 30 }, { "fd", 300 }, { "fs", 40 }, { "glide", 40 }, { "aa", 5 }, { "as", 90 }, { "ar", 200 },
+                                            { "dlymix", 20 }, { "volume", -12 } } },
+            { "Chip Lead", "Leads",       { { "o1wave", 3 }, { "o1shape", 50 }, { "o2level", 0 }, { "ftype", 1 }, { "cutoff", 20000 }, { "fkey", 0 }, { "aa", 1 }, { "ad", 100 },
+                                            { "as", 90 }, { "ar", 60 }, { "lfo2rate", 6 }, { "m1src", SrcLfo2 }, { "m1dst", DstPitch }, { "m1amt", 2 }, { "volume", -12 } } },
+            { "FM Lead", "Leads",         { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2mod", 3 }, { "fmamt", 45 }, { "o2level", 0 }, { "ftype", 1 }, { "cutoff", 9000 },
+                                            { "fa", 0 }, { "fd", 600 }, { "fs", 10 }, { "aa", 5 }, { "ad", 400 }, { "as", 70 }, { "ar", 250 },
+                                            { "m1src", SrcFiltEnv }, { "m1dst", DstFm }, { "m1amt", 40 }, { "volume", -8 } } },
+            { "Soft Sine Lead", "Leads",  { { "o1wave", 0 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 20 }, { "ftype", 1 }, { "cutoff", 6000 }, { "aa", 30 }, { "as", 90 },
+                                            { "ar", 300 }, { "glide", 50 }, { "lfo2rate", 5 }, { "m1src", SrcLfo2 }, { "m1dst", DstPitch }, { "m1amt", 2 },
+                                            { "chorus", 30 }, { "dlymix", 15 }, { "volume", -6 } } },
+            { "Unison Lead", "Leads",     { { "o1wave", 2 }, { "o2wave", 2 }, { "o2oct", 1 }, { "o2level", 35 }, { "unison", 5 }, { "detune", 20 }, { "width", 70 },
+                                            { "cutoff", 6000 }, { "reso", 15 }, { "fenv", 15 }, { "aa", 4 }, { "as", 85 }, { "ar", 300 },
+                                            { "chorus", 20 }, { "dlymix", 22 }, { "dlytime", 2 }, { "dlymode", 1 }, { "volume", -12 } } },
+            // Pads
+            { "Glass Pad", "Pads",        { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2mod", 3 }, { "fmamt", 25 }, { "o2level", 0 }, { "ftype", 1 }, { "cutoff", 8000 },
+                                            { "aa", 700 }, { "ad", 900 }, { "as", 75 }, { "ar", 1800 }, { "lfo2rate", 0.2f },
+                                            { "m1src", SrcLfo2 }, { "m1dst", DstFm }, { "m1amt", 30 }, { "chorus", 50 }, { "dlymix", 20 }, { "dlytime", 3 }, { "volume", -8 } } },
+            { "Choir Pad", "Pads",        { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 12 }, { "unison", 5 }, { "detune", 20 }, { "ftype", 3 }, { "cutoff", 900 }, { "reso", 45 },
+                                            { "fkey", 60 }, { "aa", 500 }, { "as", 90 }, { "ar", 1400 }, { "lfowave", 0 }, { "lforate", 0.25f }, { "lfodepth", 15 },
+                                            { "lfotarget", 1 }, { "chorus", 60 }, { "volume", -6 } } },
+            { "Dark Pad", "Pads",         { { "o1wave", 2 }, { "o2wave", 1 }, { "o2oct", -1 }, { "o2level", 50 }, { "unison", 4 }, { "detune", 15 }, { "ftype", 5 }, { "cutoff", 600 },
+                                            { "reso", 20 }, { "aa", 800 }, { "as", 90 }, { "ar", 2000 }, { "chorus", 40 }, { "volume", -6 } } },
+            { "Sweep Pad", "Pads",        { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 14 }, { "unison", 5 }, { "detune", 22 }, { "width", 90 }, { "ftype", 0 }, { "cutoff", 500 },
+                                            { "reso", 50 }, { "lfowave", 1 }, { "lforate", 0.1f }, { "lfodepth", 60 }, { "lfotarget", 1 }, { "aa", 600 }, { "as", 90 },
+                                            { "ar", 1600 }, { "chorus", 35 }, { "volume", -9 } } },
+            { "PWM Pad", "Pads",          { { "o1wave", 3 }, { "o1shape", 30 }, { "o2wave", 3 }, { "o2shape", 30 }, { "o2fine", 8 }, { "lfowave", 0 }, { "lforate", 0.6f },
+                                            { "lfodepth", 60 }, { "lfotarget", 3 }, { "ftype", 5 }, { "cutoff", 2500 }, { "aa", 300 }, { "as", 90 }, { "ar", 1200 },
+                                            { "chorus", 45 }, { "volume", -9 } } },
+            { "Shimmer Pad", "Pads",      { { "o1wave", 2 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2level", 45 }, { "unison", 5 }, { "detune", 18 }, { "cutoff", 5000 }, { "reso", 10 },
+                                            { "aa", 900 }, { "as", 90 }, { "ar", 2500 }, { "dlymix", 35 }, { "dlytime", 4 }, { "dlyfb", 60 }, { "dlymode", 1 },
+                                            { "chorus", 40 }, { "volume", -10 } } },
+            { "Ambient Wash", "Pads",     { { "o1wave", 1 }, { "o2wave", 4 }, { "o2level", 15 }, { "unison", 3 }, { "detune", 25 }, { "ftype", 3 }, { "cutoff", 1200 }, { "reso", 30 },
+                                            { "lfowave", 0 }, { "lforate", 0.07f }, { "lfodepth", 50 }, { "lfotarget", 1 }, { "aa", 1500 }, { "as", 100 }, { "ar", 3000 },
+                                            { "dlymix", 40 }, { "dlytime", 5 }, { "dlyfb", 70 }, { "dlymode", 1 }, { "chorus", 60 }, { "volume", -8 } } },
+            { "Sync Pad", "Pads",         { { "o1wave", 2 }, { "o1level", 40 }, { "o2wave", 2 }, { "o2mod", 1 }, { "o2oct", 1 }, { "o2semi", 5 }, { "o2level", 60 },
+                                            { "lfo2wave", 1 }, { "lfo2rate", 0.15f }, { "m1src", SrcLfo2 }, { "m1dst", DstOsc2Pitch }, { "m1amt", 25 },
+                                            { "unison", 3 }, { "detune", 15 }, { "ftype", 5 }, { "cutoff", 3500 }, { "aa", 500 }, { "as", 85 }, { "ar", 1500 },
+                                            { "chorus", 40 }, { "volume", -10 } } },
+            // Bass
+            { "Reese Bass", "Bass",       { { "o1wave", 2 }, { "o1oct", -1 }, { "o2wave", 2 }, { "o2oct", -1 }, { "o2fine", 18 }, { "unison", 3 }, { "detune", 20 }, { "width", 30 },
+                                            { "ftype", 5 }, { "cutoff", 700 }, { "reso", 15 }, { "drive", 35 }, { "lfowave", 0 }, { "lforate", 0.3f }, { "lfodepth", 10 },
+                                            { "lfotarget", 1 }, { "aa", 3 }, { "as", 100 }, { "ar", 120 }, { "volume", -6 } } },
+            { "FM Bass", "Bass",          { { "o1wave", 0 }, { "o1oct", -1 }, { "o2wave", 0 }, { "o2mod", 3 }, { "fmamt", 55 }, { "o2level", 0 }, { "fa", 0 }, { "fd", 200 },
+                                            { "fs", 0 }, { "m1src", SrcFiltEnv }, { "m1dst", DstFm }, { "m1amt", 60 }, { "ftype", 1 }, { "cutoff", 4000 },
+                                            { "aa", 1 }, { "ad", 300 }, { "as", 80 }, { "ar", 100 }, { "volume", -4 } } },
+            { "Pluck Bass", "Bass",       { { "o1wave", 2 }, { "o1oct", -1 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2level", 30 }, { "sub", 30 }, { "ftype", 4 }, { "cutoff", 250 },
+                                            { "reso", 35 }, { "fenv", 55 }, { "fd", 180 }, { "fs", 0 }, { "aa", 1 }, { "ad", 400 }, { "as", 0 }, { "ar", 80 }, { "volume", -4 } } },
+            { "Square Bass", "Bass",      { { "o1wave", 3 }, { "o1shape", 15 }, { "o1oct", -1 }, { "o2level", 0 }, { "sub", 40 }, { "ftype", 1 }, { "cutoff", 1200 }, { "fenv", 20 },
+                                            { "fd", 200 }, { "fs", 30 }, { "aa", 1 }, { "as", 90 }, { "ar", 70 }, { "volume", -5 } } },
+            { "Rubber Bass", "Bass",      { { "o1wave", 2 }, { "o1oct", -1 }, { "o2wave", 0 }, { "o2oct", -1 }, { "o2level", 60 }, { "ftype", 4 }, { "cutoff", 180 }, { "reso", 60 },
+                                            { "fenv", 50 }, { "fd", 120 }, { "fs", 10 }, { "glide", 40 }, { "aa", 1 }, { "as", 90 }, { "ar", 90 }, { "volume", -6 } } },
+            { "Growl Bass", "Bass",       { { "o1wave", 2 }, { "o1oct", -1 }, { "o2wave", 3 }, { "o2mod", 2 }, { "o2semi", 7 }, { "o2level", 50 }, { "ftype", 4 }, { "cutoff", 400 },
+                                            { "reso", 50 }, { "drive", 60 }, { "lfowave", 0 }, { "lforate", 3 }, { "lfodepth", 60 }, { "lfotarget", 1 },
+                                            { "m1src", SrcLfo1 }, { "m1dst", DstShape1 }, { "m1amt", 40 }, { "aa", 2 }, { "as", 100 }, { "ar", 80 }, { "volume", -8 } } },
+            { "80s Synth Bass", "Bass",   { { "o1wave", 2 }, { "o1oct", -1 }, { "o2wave", 3 }, { "o2oct", -1 }, { "o2fine", 6 }, { "o2level", 45 }, { "ftype", 0 }, { "cutoff", 900 },
+                                            { "reso", 25 }, { "fenv", 35 }, { "fd", 250 }, { "fs", 20 }, { "aa", 1 }, { "ad", 250 }, { "as", 70 }, { "ar", 100 },
+                                            { "chorus", 35 }, { "volume", -6 } } },
+            { "Deep House Bass", "Bass",  { { "o1wave", 0 }, { "o1oct", -1 }, { "o2wave", 1 }, { "o2level", 25 }, { "ftype", 1 }, { "cutoff", 1500 }, { "drive", 15 },
+                                            { "aa", 2 }, { "ad", 350 }, { "as", 20 }, { "ar", 120 }, { "volume", -4 } } },
+            // Keys
+            { "FM E-Piano", "Keys",       { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2mod", 3 }, { "fmamt", 30 }, { "o2level", 0 }, { "fa", 0 }, { "fd", 800 }, { "fs", 0 },
+                                            { "m1src", SrcFiltEnv }, { "m1dst", DstFm }, { "m1amt", 50 }, { "m2src", SrcVelocity }, { "m2dst", DstFm }, { "m2amt", 40 },
+                                            { "ftype", 1 }, { "cutoff", 8000 }, { "aa", 2 }, { "ad", 1800 }, { "as", 20 }, { "ar", 500 }, { "chorus", 30 }, { "volume", -6 } } },
+            { "Clav Synth", "Keys",       { { "o1wave", 3 }, { "o1shape", 60 }, { "o2wave", 2 }, { "o2oct", 1 }, { "o2level", 30 }, { "ftype", 3 }, { "cutoff", 1800 }, { "reso", 35 },
+                                            { "fenv", 30 }, { "fd", 150 }, { "fs", 20 }, { "aa", 1 }, { "ad", 250 }, { "as", 40 }, { "ar", 80 }, { "volume", -6 } } },
+            { "Organ Synth", "Keys",      { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2level", 60 }, { "sub", 50 }, { "ftype", 1 }, { "cutoff", 9000 }, { "aa", 5 },
+                                            { "as", 100 }, { "ar", 60 }, { "lfowave", 0 }, { "lforate", 6 }, { "lfodepth", 5 }, { "lfotarget", 0 }, { "chorus", 40 }, { "volume", -8 } } },
+            { "Digital Bells", "Keys",    { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2semi", 7 }, { "o2mod", 3 }, { "fmamt", 60 }, { "o2level", 0 }, { "cutoff", 12000 },
+                                            { "aa", 1 }, { "ad", 2200 }, { "as", 0 }, { "ar", 2000 }, { "dlymix", 20 }, { "dlytime", 3 }, { "volume", -8 } } },
+            { "Toy Piano", "Keys",        { { "o1wave", 1 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2semi", 7 }, { "o2level", 35 }, { "ftype", 1 }, { "cutoff", 7000 }, { "aa", 1 },
+                                            { "ad", 500 }, { "as", 0 }, { "ar", 300 }, { "volume", -6 } } },
+            { "Mallets", "Keys",          { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2mod", 3 }, { "fmamt", 20 }, { "o2level", 0 }, { "m1src", SrcAmpEnv }, { "m1dst", DstFm },
+                                            { "m1amt", 60 }, { "aa", 1 }, { "ad", 700 }, { "as", 0 }, { "ar", 500 }, { "cutoff", 6000 }, { "volume", -5 } } },
+            // Plucks
+            { "Pizzicato", "Plucks",      { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 7 }, { "ftype", 0 }, { "cutoff", 700 }, { "fenv", 45 }, { "fd", 120 }, { "fs", 0 },
+                                            { "aa", 1 }, { "ad", 220 }, { "as", 0 }, { "ar", 150 }, { "volume", -6 } } },
+            { "Harp Pluck", "Plucks",     { { "o1wave", 1 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2level", 30 }, { "ftype", 1 }, { "cutoff", 1500 }, { "fenv", 40 }, { "fd", 400 },
+                                            { "fs", 0 }, { "aa", 1 }, { "ad", 1200 }, { "as", 0 }, { "ar", 900 }, { "dlymix", 12 }, { "volume", -5 } } },
+            { "Trance Pluck", "Plucks",   { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 12 }, { "unison", 5 }, { "detune", 20 }, { "width", 80 }, { "ftype", 0 }, { "cutoff", 600 },
+                                            { "reso", 25 }, { "fenv", 60 }, { "fd", 180 }, { "fs", 0 }, { "aa", 1 }, { "ad", 300 }, { "as", 0 }, { "ar", 250 },
+                                            { "dlymix", 30 }, { "dlytime", 2 }, { "dlyfb", 45 }, { "dlymode", 1 }, { "volume", -6 } } },
+            { "Kalimba", "Plucks",        { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2mod", 3 }, { "fmamt", 15 }, { "o2level", 0 }, { "m1src", SrcAmpEnv },
+                                            { "m1dst", DstFm }, { "m1amt", 50 }, { "aa", 1 }, { "ad", 600 }, { "as", 0 }, { "ar", 400 }, { "ftype", 1 }, { "cutoff", 5000 }, { "volume", -5 } } },
+            { "Glass Pluck", "Plucks",    { { "o1wave", 1 }, { "o2wave", 0 }, { "o2oct", 2 }, { "o2level", 40 }, { "ftype", 0 }, { "cutoff", 3000 }, { "fenv", 30 }, { "fd", 300 },
+                                            { "fs", 0 }, { "aa", 1 }, { "ad", 800 }, { "as", 0 }, { "ar", 700 }, { "chorus", 30 }, { "dlymix", 25 }, { "dlytime", 3 },
+                                            { "dlyfb", 50 }, { "dlymode", 1 }, { "volume", -7 } } },
+            // Brass & strings
+            { "Brass Stab", "Brass & Strings",  { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 8 }, { "unison", 3 }, { "detune", 12 }, { "cutoff", 700 }, { "reso", 15 },
+                                                  { "fenv", 50 }, { "fa", 30 }, { "fd", 250 }, { "fs", 30 }, { "aa", 15 }, { "ad", 200 }, { "as", 70 }, { "ar", 150 }, { "volume", -8 } } },
+            { "Fat Brass", "Brass & Strings",   { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 7 }, { "unison", 5 }, { "detune", 18 }, { "width", 60 }, { "ftype", 5 }, { "cutoff", 1000 },
+                                                  { "fenv", 45 }, { "fa", 120 }, { "fd", 500 }, { "fs", 50 }, { "aa", 60 }, { "as", 85 }, { "ar", 300 }, { "lfo2rate", 5 },
+                                                  { "m1src", SrcModWheel }, { "m1dst", DstLfo2Amount }, { "m1amt", 100 }, { "m2src", SrcLfo2 }, { "m2dst", DstPitch }, { "m2amt", 2 },
+                                                  { "chorus", 20 }, { "volume", -10 } } },
+            { "String Ensemble", "Brass & Strings", { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 10 }, { "unison", 7 }, { "detune", 20 }, { "width", 100 }, { "ftype", 5 },
+                                                  { "cutoff", 3000 }, { "reso", 5 }, { "aa", 400 }, { "as", 90 }, { "ar", 900 }, { "chorus", 70 }, { "volume", -11 } } },
+            { "Solo Strings", "Brass & Strings", { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 5 }, { "unison", 2 }, { "detune", 8 }, { "ftype", 0 }, { "cutoff", 2200 }, { "fkey", 60 },
+                                                  { "aa", 120 }, { "as", 90 }, { "ar", 400 }, { "lfo2rate", 5.5f }, { "m1src", SrcLfo2 }, { "m1dst", DstPitch }, { "m1amt", 2 },
+                                                  { "m2src", SrcVelocity }, { "m2dst", DstFilter }, { "m2amt", 20 }, { "volume", -8 } } },
+            // Arpeggios: hold a chord
+            { "Arp Up 1/16", "Arps",      { { "o1wave", 3 }, { "o2wave", 2 }, { "cutoff", 900 }, { "fenv", 50 }, { "fd", 200 }, { "fs", 0 }, { "aa", 1 }, { "ad", 250 }, { "as", 0 },
+                                            { "ar", 150 }, { "arp", 1 }, { "arprate", 3 }, { "arpoct", 2 }, { "arpgate", 50 }, { "dlymix", 15 }, { "dlytime", 2 }, { "volume", -7 } } },
+            { "Arp Random", "Arps",       { { "o1wave", 3 }, { "o2wave", 3 }, { "o2fine", 5 }, { "cutoff", 2500 }, { "aa", 2 }, { "ad", 200 }, { "as", 40 }, { "ar", 150 },
+                                            { "arp", 4 }, { "arprate", 3 }, { "arpoct", 3 }, { "arpgate", 40 }, { "dlymix", 25 }, { "dlytime", 2 }, { "dlymode", 1 }, { "volume", -9 } } },
+            { "Trance Gate", "Arps",      { { "o1wave", 2 }, { "o2wave", 2 }, { "o2oct", 1 }, { "o2level", 30 }, { "unison", 7 }, { "detune", 30 }, { "width", 100 }, { "cutoff", 6000 },
+                                            { "aa", 2 }, { "ad", 300 }, { "as", 90 }, { "ar", 60 }, { "arp", 6 }, { "arprate", 3 }, { "arpgate", 55 },
+                                            { "dlymix", 18 }, { "dlytime", 2 }, { "dlymode", 1 }, { "volume", -12 } } },
+            { "Up-Down Bells", "Arps",    { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2semi", 7 }, { "o2level", 50 }, { "cutoff", 9000 }, { "aa", 1 }, { "ad", 900 },
+                                            { "as", 0 }, { "ar", 700 }, { "arp", 3 }, { "arprate", 3 }, { "arpoct", 2 }, { "arpgate", 70 }, { "dlymix", 20 }, { "volume", -8 } } },
+            { "Chip Arp", "Arps",         { { "o1wave", 3 }, { "o1shape", 50 }, { "o2level", 0 }, { "ftype", 1 }, { "cutoff", 20000 }, { "fkey", 0 }, { "aa", 1 }, { "as", 90 },
+                                            { "ar", 30 }, { "arp", 1 }, { "arprate", 5 }, { "arpoct", 3 }, { "arpgate", 80 }, { "volume", -12 } } },
+            { "Triplet Fall", "Arps",     { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 9 }, { "cutoff", 1200 }, { "fenv", 40 }, { "fd", 220 }, { "fs", 0 }, { "aa", 1 },
+                                            { "ad", 300 }, { "as", 0 }, { "ar", 200 }, { "arp", 2 }, { "arprate", 2 }, { "arpoct", 2 }, { "arpgate", 60 },
+                                            { "dlymix", 20 }, { "dlytime", 2 }, { "volume", -8 } } },
+            // Effects
+            { "Noise Riser", "FX",        { { "o1wave", 4 }, { "o2level", 0 }, { "ftype", 3 }, { "cutoff", 200 }, { "reso", 40 }, { "fenv", 100 }, { "fa", 4000 }, { "fd", 100 },
+                                            { "fs", 100 }, { "aa", 3000 }, { "as", 100 }, { "ar", 1500 }, { "dlymix", 30 }, { "dlytime", 3 }, { "dlyfb", 60 }, { "volume", -10 } } },
+            { "Laser Zap", "FX",          { { "o1wave", 2 }, { "o2level", 0 }, { "m1src", SrcFiltEnv }, { "m1dst", DstPitch }, { "m1amt", 100 }, { "fa", 0 }, { "fd", 150 },
+                                            { "fs", 0 }, { "cutoff", 5000 }, { "aa", 1 }, { "ad", 200 }, { "as", 0 }, { "ar", 100 }, { "volume", -10 } } },
+            { "Sci-Fi Bubbles", "FX",     { { "o1wave", 0 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 30 }, { "lfo2wave", 4 }, { "lfo2rate", 8 }, { "m1src", SrcLfo2 },
+                                            { "m1dst", DstPitch }, { "m1amt", 40 }, { "cutoff", 5000 }, { "aa", 5 }, { "as", 90 }, { "ar", 300 }, { "dlymix", 30 },
+                                            { "dlymode", 1 }, { "volume", -10 } } },
+            { "Wind", "FX",               { { "o1wave", 4 }, { "o1level", 70 }, { "o2level", 0 }, { "ftype", 3 }, { "cutoff", 800 }, { "reso", 60 }, { "lfowave", 0 },
+                                            { "lforate", 0.15f }, { "lfodepth", 70 }, { "lfotarget", 1 }, { "aa", 1000 }, { "as", 100 }, { "ar", 2000 }, { "volume", -8 } } },
+            { "Drop Boom", "FX",          { { "o1wave", 0 }, { "o1oct", -1 }, { "o2level", 0 }, { "m1src", SrcAmpEnv }, { "m1dst", DstPitch }, { "m1amt", 100 }, { "drive", 30 },
+                                            { "aa", 1 }, { "ad", 1500 }, { "as", 0 }, { "ar", 800 }, { "volume", -4 } } } };
         return list;
     }
 }
@@ -194,10 +330,16 @@ const std::vector<SynthPatchInfo>& getSynthPatches()
     static const std::vector<SynthPatchInfo> names = []
     {
         std::vector<SynthPatchInfo> v;
-        for (auto& p : patches()) v.push_back ({ p.name });
+        for (auto& p : patches()) v.push_back ({ p.name, p.category });
         return v;
     }();
     return names;
+}
+
+const juce::StringArray& getSynthCategories()
+{
+    static const juce::StringArray c { "Leads", "Pads", "Bass", "Keys", "Plucks", "Brass & Strings", "Arps", "FX" };
+    return c;
 }
 
 // =============================================================================
@@ -265,6 +407,18 @@ public:
                        juce::AudioParameterFloatAttributes().withLabel ("%")));
         }
         l.add (floatParam ("volume", "Volume", Range (-36, 6), -8, "dB"));
+        // 0.21: osc 2 modulating osc 1, the arpeggiator, chorus and delay
+        l.add (choiceParam ("o2mod", "Osc 2 Mode", { "Off", "Sync", "Ring", "FM" }, 0));
+        l.add (floatParam ("fmamt", "FM Amount", Range (0, 100), 35, "%"));
+        l.add (choiceParam ("arp", "Arpeggiator", { "Off", "Up", "Down", "Up-Down", "Random", "As played", "Chord" }, 0));
+        l.add (choiceParam ("arprate", "Arp Rate", { "1/4", "1/8", "1/8 triplet", "1/16", "1/16 triplet", "1/32" }, 3));
+        l.add (intParam ("arpoct", "Arp Octaves", 1, 4, 1, "", false));
+        l.add (floatParam ("arpgate", "Arp Gate", Range (5, 100), 60, "%"));
+        l.add (floatParam ("chorus", "Chorus", Range (0, 100), 0, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 0, "%"));
+        l.add (choiceParam ("dlytime", "Delay Time", { "1/16", "1/8", "1/8 dotted", "1/4", "1/4 dotted", "1/2" }, 2));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 90), 35, "%"));
+        l.add (choiceParam ("dlymode", "Delay Mode", { "Stereo", "Ping-pong" }, 1));
         return l;
     }
 
@@ -297,6 +451,10 @@ public:
         currentSampleRate = sr;
         for (auto& v : voices) v = Voice();
         lastFreq = 0;
+        for (auto& c : chorusBuf) c.assign ((size_t) (sr * 0.05) + 8, 0.0f);
+        for (auto& d : delayBuf) d.assign ((size_t) (sr * 3.0) + 8, 0.0f);
+        chorusPos = delayPos = 0; chorusPh = 0; delayLp[0] = delayLp[1] = 0;
+        arpHeld.clear(); arpPlaying.clear(); arpLastStep = -1; arpFreeBeat = 0; arpIndex = 0; arpDir = 1;
     }
     void releaseResources() override {}
 
@@ -311,6 +469,12 @@ public:
         if (audition.exchange (false)) { noteOn (auditionNote, 0.8f); auditionUntil = (int) (currentSampleRate * 0.6); }
         if (auditionUntil > 0 && (auditionUntil -= n) <= 0) noteOff (auditionNote);
 
+        // the arpeggiator's clock: the song's beats while it plays, its own otherwise
+        arpBeatsPerSample = juce::jlimit (20.0, 400.0, getBpm()) / 60.0 / currentSampleRate;
+        if (auto ppq = getPpq()) arpBeat0 = *ppq;
+        else { arpBeat0 = arpFreeBeat; arpFreeBeat += n * arpBeatsPerSample; }
+        if (pArp == 0 && ! arpPlaying.empty()) { for (int nn : arpPlaying) noteOff (nn); arpPlaying.clear(); arpHeld.clear(); }
+
         auto it = midi.cbegin();
         auto* L = buffer.getWritePointer (0);
         auto* R = buffer.getWritePointer (1);
@@ -319,14 +483,15 @@ public:
             while (it != midi.cend() && (*it).samplePosition <= i)
             {
                 const auto m = (*it).getMessage();
-                if (m.isNoteOn()) noteOn (m.getNoteNumber(), m.getFloatVelocity());
-                else if (m.isNoteOff()) noteOff (m.getNoteNumber());
-                else if (m.isAllNotesOff() || m.isAllSoundOff()) for (auto& v : voices) { v.amp.off(); v.filt.off(); }
+                if (m.isNoteOn()) { if (pArp > 0) arpPress (m.getNoteNumber(), m.getFloatVelocity(), i, n); else noteOn (m.getNoteNumber(), m.getFloatVelocity()); }
+                else if (m.isNoteOff()) { if (pArp > 0) arpRelease (m.getNoteNumber()); else noteOff (m.getNoteNumber()); }
+                else if (m.isAllNotesOff() || m.isAllSoundOff()) { for (auto& v : voices) { v.amp.off(); v.filt.off(); } arpHeld.clear(); arpPlaying.clear(); }
                 else if (m.isControllerOfType (1)) modWheel = m.getControllerValue() / 127.0f;
                 else if (m.isChannelPressure()) chanPressure = m.getChannelPressureValue() / 127.0f;
                 else if (m.isAftertouch()) { for (auto& v : voices) if (v.note == m.getNoteNumber()) v.pressure = m.getAfterTouchValue() / 127.0f; }
                 ++it;
             }
+            if (pArp > 0) arpTick (arpBeat0 + i * arpBeatsPerSample);
             if ((i & 15) == 0) tickControl();
 
             float l = 0, r = 0;
@@ -343,6 +508,8 @@ public:
                 scopePos = (p + 1) % scopeSize;
             }
         }
+
+        applyFx (buffer, n);
 
         // what the editor shows
         int playing = 0;
@@ -385,6 +552,7 @@ private:
         double mul1 = 1, mul2 = 1;
         float sh1 = 0, sh2 = 0, lvl1 = 0.8f, lvl2 = 0.5f, det = 15, volMod = 1, panL = 1, panR = 1, drive = 0;
         float slotVal[4] {};
+        float fm = 0;              // osc 2 -> osc 1 amount (FM / ring)
     };
     std::array<Voice, 16> voices;
     juce::int64 counter = 0;
@@ -405,6 +573,150 @@ private:
     float pLfo2Rate = 0.5f, pLfo2Depth = 0;
     int mSrc[4] {}, mDst[4] {};
     float mAmt[4] {};
+    int pO2Mod = 0, pArp = 0, pArpRate = 3, pArpOct = 1, pDlyTime = 2, pDlyMode = 1;
+    float pFm = 0.35f, pArpGate = 0.6f, pChorus = 0, pDlyMix = 0, pDlyFb = 0.35f;
+
+    // ---- the arpeggiator ----
+    std::vector<std::pair<int, float>> arpHeld;   // keys held down, in the order they were pressed
+    std::vector<int> arpPlaying;                  // notes it's sounding now
+    long long arpLastStep = -1;
+    double arpFreeBeat = 0, arpBeat0 = 0, arpBeatsPerSample = 0, arpGateEnd = 0;
+    int arpIndex = 0, arpDir = 1;
+    float arpVel = 0.8f;
+
+    void arpPress (int note, float vel, int sampleInBlock, int blockLen)
+    {
+        if (arpHeld.empty() && ! getPpq())
+        {
+            // not playing: start right away, on a fresh step (beat 0 is this very sample)
+            arpBeat0 = -sampleInBlock * arpBeatsPerSample;
+            arpFreeBeat = arpBeat0 + blockLen * arpBeatsPerSample;
+            arpLastStep = -1; arpIndex = 0; arpDir = 1;
+        }
+        arpHeld.erase (std::remove_if (arpHeld.begin(), arpHeld.end(), [note] (auto& h) { return h.first == note; }), arpHeld.end());
+        arpHeld.push_back ({ note, vel });
+        arpVel = vel;
+    }
+    void arpRelease (int note)
+    {
+        arpHeld.erase (std::remove_if (arpHeld.begin(), arpHeld.end(), [note] (auto& h) { return h.first == note; }), arpHeld.end());
+        if (arpHeld.empty()) { for (int nn : arpPlaying) noteOff (nn); arpPlaying.clear(); arpIndex = 0; arpDir = 1; }
+    }
+    std::vector<int> arpSequence() const
+    {
+        std::vector<int> base;
+        for (auto& h : arpHeld) base.push_back (h.first);
+        if (pArp != 5) std::sort (base.begin(), base.end());   // "As played" keeps the order
+        std::vector<int> seq;
+        for (int o = 0; o < pArpOct; ++o) for (int nn : base) if (nn + 12 * o <= 127) seq.push_back (nn + 12 * o);
+        return seq;
+    }
+    void arpTick (double beat)
+    {
+        static const double stepBeats[] { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
+        const double sb = stepBeats[juce::jlimit (0, 5, pArpRate)];
+        const auto step = (long long) std::floor (beat / sb + 1.0e-9);
+        // the gate closes part way through the step (100% = legato)
+        if (! arpPlaying.empty() && pArpGate < 0.995f && beat >= arpGateEnd) { for (int nn : arpPlaying) noteOff (nn); arpPlaying.clear(); }
+        if (step == arpLastStep) return;
+        arpLastStep = step;
+        if (arpHeld.empty()) return;
+        for (int nn : arpPlaying) noteOff (nn);
+        arpPlaying.clear();
+        const auto seq = arpSequence();
+        if (seq.empty()) return;
+        const int count = (int) seq.size();
+        if (pArp == 6)                                    // chord: everything held, on every step
+            for (int nn : seq) arpPlaying.push_back (nn);
+        else
+        {
+            int idx = 0;
+            switch (pArp)
+            {
+                case 1: case 5: idx = arpIndex % count; arpIndex = (arpIndex + 1) % count; break;
+                case 2: idx = count - 1 - (arpIndex % count); arpIndex = (arpIndex + 1) % count; break;
+                case 3:                                   // up and back down, without playing the ends twice
+                    if (count == 1) { idx = 0; break; }
+                    idx = juce::jlimit (0, count - 1, arpIndex);
+                    if (arpIndex + arpDir >= count || arpIndex + arpDir < 0) arpDir = -arpDir;
+                    arpIndex += arpDir;
+                    break;
+                default: idx = rnd.nextInt (count); break;
+            }
+            arpPlaying.push_back (seq[(size_t) idx]);
+        }
+        for (int nn : arpPlaying) noteOn (nn, arpVel);
+        arpGateEnd = (step + pArpGate) * sb;
+    }
+
+    // ---- chorus and delay, after the voices ----
+    std::array<std::vector<float>, 2> chorusBuf, delayBuf;
+    int chorusPos = 0, delayPos = 0;
+    double chorusPh = 0;
+    float delayLp[2] {};
+
+    void applyFx (juce::AudioBuffer<float>& buffer, int n)
+    {
+        if (pChorus < 0.001f && pDlyMix < 0.001f) return;
+        auto* L = buffer.getWritePointer (0);
+        auto* R = buffer.getWritePointer (1);
+        const double sr = currentSampleRate;
+        if (pChorus > 0.001f)
+        {
+            const int size = (int) chorusBuf[0].size();
+            const float wet = pChorus * 0.7f, dry = 1.0f - pChorus * 0.35f;
+            for (int i = 0; i < n; ++i)
+            {
+                chorusBuf[0][(size_t) chorusPos] = L[i]; chorusBuf[1][(size_t) chorusPos] = R[i];
+                chorusPh += 0.7 / sr; if (chorusPh >= 1.0) chorusPh -= 1.0;
+                float out[2];
+                for (int c = 0; c < 2; ++c)
+                {
+                    // two voices per side, a quarter turn apart
+                    float acc = 0;
+                    for (int v = 0; v < 2; ++v)
+                    {
+                        const double ph = chorusPh + c * 0.25 + v * 0.5;
+                        const double d = (11.0 + 5.5 * std::sin (ph * juce::MathConstants<double>::twoPi)) * 0.001 * sr;
+                        double rp = chorusPos - d; while (rp < 0) rp += size;
+                        const int i0 = (int) rp; const float f = (float) (rp - i0);
+                        acc += chorusBuf[(size_t) c][(size_t) (i0 % size)] * (1 - f) + chorusBuf[(size_t) c][(size_t) ((i0 + 1) % size)] * f;
+                    }
+                    out[c] = acc * 0.5f;
+                }
+                L[i] = L[i] * dry + out[0] * wet;
+                R[i] = R[i] * dry + out[1] * wet;
+                chorusPos = (chorusPos + 1) % size;
+            }
+        }
+        if (pDlyMix > 0.001f)
+        {
+            static const double beats[] { 0.25, 0.5, 0.75, 1.0, 1.5, 2.0 };
+            const int size = (int) delayBuf[0].size();
+            const int len = juce::jlimit (16, size - 2, (int) (beats[juce::jlimit (0, 5, pDlyTime)] * 60.0 / juce::jlimit (20.0, 400.0, getBpm()) * sr));
+            const float lpK = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 5500.0f / (float) sr);
+            for (int i = 0; i < n; ++i)
+            {
+                const int rp = (delayPos - len + size) % size;
+                float o[2] { delayBuf[0][(size_t) rp], delayBuf[1][(size_t) rp] };
+                for (int c = 0; c < 2; ++c) { delayLp[c] += lpK * (o[c] - delayLp[c]); o[c] = delayLp[c]; }
+                if (pDlyMode == 1)
+                {
+                    // ping-pong: in on the left, and each echo crosses to the other side
+                    delayBuf[0][(size_t) delayPos] = 0.5f * (L[i] + R[i]) + o[1] * pDlyFb;
+                    delayBuf[1][(size_t) delayPos] = o[0] * pDlyFb;
+                }
+                else
+                {
+                    delayBuf[0][(size_t) delayPos] = L[i] + o[0] * pDlyFb;
+                    delayBuf[1][(size_t) delayPos] = R[i] + o[1] * pDlyFb;
+                }
+                L[i] += o[0] * pDlyMix;
+                R[i] += o[1] * pDlyMix;
+                delayPos = (delayPos + 1) % size;
+            }
+        }
+    }
 
     void readParams()
     {
@@ -423,6 +735,11 @@ private:
             if (mSrc[i] == SrcNone || mDst[i] == DstNone) mAmt[i] = 0;
         }
         gain = juce::Decibels::decibelsToGain (param ("volume")) / std::sqrt ((float) pUnison) * 0.7f;
+        pO2Mod = (int) param ("o2mod"); pFm = param ("fmamt") * 0.01f;
+        pArp = (int) param ("arp"); pArpRate = (int) param ("arprate"); pArpOct = juce::jlimit (1, 4, (int) std::lround (param ("arpoct")));
+        pArpGate = param ("arpgate") * 0.01f;
+        pChorus = param ("chorus") * 0.01f; pDlyMix = param ("dlymix") * 0.01f; pDlyTime = (int) param ("dlytime");
+        pDlyFb = param ("dlyfb") * 0.01f; pDlyMode = (int) param ("dlymode");
         for (auto& v : voices)
         {
             v.amp.set (param ("aa") * 0.001f, param ("ad") * 0.001f, param ("as") * 0.01f, param ("ar") * 0.001f);
@@ -583,6 +900,7 @@ private:
         v.lvl2 = pLvl2 * (1.0f + juce::jmin (0.0f, mix));
         v.det = juce::jlimit (0.0f, 100.0f, pDetune + m[DstDetune] * 100.0f);
         v.drive = juce::jlimit (0.0f, 1.0f, pDrive + m[DstDrive]);
+        v.fm = juce::jlimit (0.0f, 1.0f, pFm + m[DstFm]);
         v.volMod = trem * juce::jlimit (0.0f, 2.0f, 1.0f + m[DstVolume]);
         const float pan = juce::jlimit (-1.0f, 1.0f, m[DstPan]);
         v.panL = 1.0f - juce::jmax (0.0f, pan); v.panR = 1.0f + juce::jmin (0.0f, pan);
@@ -643,10 +961,37 @@ private:
             auto& b = v.ph2[(size_t) u];
             const double d1 = f1 * det / sr, d2 = f2 * det / sr;
             float s = 0;
-            if (v.lvl1 > 0) s += v.lvl1 * oscSample (pW1, a, d1, v.sh1, v.noiseLp);
-            if (v.lvl2 > 0) s += v.lvl2 * oscSample (pW2, b, d2, v.sh2, white);
-            a += d1; if (a >= 1.0) a -= 1.0;
-            b += d2; if (b >= 1.0) b -= 1.0;
+            if (pO2Mod == 0)
+            {
+                if (v.lvl1 > 0) s += v.lvl1 * oscSample (pW1, a, d1, v.sh1, v.noiseLp);
+                if (v.lvl2 > 0) s += v.lvl2 * oscSample (pW2, b, d2, v.sh2, white);
+                a += d1; if (a >= 1.0) a -= 1.0;
+                b += d2; if (b >= 1.0) b -= 1.0;
+            }
+            else
+            {
+                const float o2 = oscSample (pW2, b, d2, v.sh2, white);
+                float o1;
+                if (pO2Mod == 3)
+                {
+                    // FM: osc 2 pushes osc 1's phase around (100% = a little over half a cycle: bright, still musical)
+                    double pm = a + (double) (v.fm * 0.6f * o2);
+                    pm -= std::floor (pm);
+                    o1 = oscSample (pW1, pm, 0.0, v.sh1, v.noiseLp);
+                }
+                else o1 = oscSample (pW1, a, d1, v.sh1, v.noiseLp);
+                s += v.lvl1 * o1;
+                // ring: osc 2 times osc 1 (the FM / Ring amount blends it in); sync: osc 2 restarts with osc 1
+                s += v.lvl2 * (pO2Mod == 2 ? o2 * (1.0f - v.fm) + o2 * o1 * v.fm * 1.6f : o2);
+                a += d1;
+                if (a >= 1.0)
+                {
+                    a -= 1.0;
+                    if (pO2Mod == 1) b = a * (d2 / d1);   // restart osc 2 where osc 1 restarted
+                    else { b += d2; if (b >= 1.0) b -= 1.0; }
+                }
+                else { b += d2; if (b >= 1.0) b -= 1.0; }
+            }
             const float pan = pos * pWidth;
             l += s * (1.0f - juce::jmax (0.0f, pan));
             r += s * (1.0f + juce::jmin (0.0f, pan));
@@ -772,7 +1117,12 @@ public:
         setLookAndFeel (&lookS);
         // patch picker
         addAndMakeVisible (patchBox);
-        for (int i = 0; i < (int) getSynthPatches().size(); ++i) patchBox.addItem (getSynthPatches()[(size_t) i].name, i + 1);
+        for (auto& cat : getSynthCategories())
+        {
+            patchBox.addSectionHeading (cat.toUpperCase());
+            for (int i = 0; i < (int) getSynthPatches().size(); ++i)
+                if (getSynthPatches()[(size_t) i].category == cat) patchBox.addItem (getSynthPatches()[(size_t) i].name, i + 1);
+        }
         patchBox.setTextWhenNothingSelected ("Choose a sound");
         patchBox.onChange = [this] { if (patchBox.getSelectedId() > 0) fx.loadPatch (patchBox.getSelectedId() - 1); };
         addAndMakeVisible (playButton);
@@ -799,6 +1149,8 @@ public:
         o1 = { sw ("o1wave", lookA), { k ("o1oct", "OCTAVE", lookA), k ("o1shape", "SHAPE", lookA), k ("o1level", "LEVEL", lookA) } };
         o2 = { sw ("o2wave", lookB), { k ("o2oct", "OCTAVE", lookB), k ("o2semi", "SEMI", lookB), k ("o2fine", "FINE", lookB),
                                        k ("o2shape", "SHAPE", lookB), k ("o2level", "LEVEL", lookB) } };
+        o2.knobs.push_back (k ("fmamt", "FM / RING", lookB));
+        o2Mode = sw ("o2mod", lookB);
         voiceKnobs = { k ("unison", "VOICES", lookS), k ("detune", "DETUNE", lookS), k ("width", "WIDTH", lookS),
                        k ("sub", "SUB", lookS), k ("noise", "NOISE", lookS), k ("glide", "GLIDE", lookS) };
         filterType = sw ("ftype", lookF);
@@ -820,6 +1172,34 @@ public:
         volume.setColour (juce::Slider::thumbColourId, textCol);
         addAndMakeVisible (volume);
         volumeAttach = std::make_unique<APVTS::SliderAttachment> (fx.state, "volume", volume);
+
+        // output section: the scope, the arpeggiator, the effects
+        static const char* outNames[] { "OUTPUT", "ARP", "FX" };
+        for (int i = 0; i < 3; ++i)
+        {
+            auto& t = outTab[i];
+            t.setButtonText (outNames[i]);
+            t.setClickingTogglesState (true);
+            t.setRadioGroupId (4712);
+            t.setLookAndFeel (&lookS);
+            t.onClick = [this] { showOut (outTab[1].getToggleState() ? 1 : outTab[2].getToggleState() ? 2 : 0); };
+            addAndMakeVisible (t);
+        }
+        auto combo = [this] (juce::ComboBox& cb, const char* id, std::unique_ptr<APVTS::ComboBoxAttachment>& att)
+        {
+            if (auto* pc = dynamic_cast<juce::AudioParameterChoice*> (fx.state.getParameter (id))) cb.addItemList (pc->choices, 1);
+            cb.setLookAndFeel (&lookS);
+            addAndMakeVisible (cb);
+            att = std::make_unique<APVTS::ComboBoxAttachment> (fx.state, id, cb);
+        };
+        combo (arpMode, "arp", arpModeAttach);
+        combo (arpRate, "arprate", arpRateAttach);
+        combo (dlyTime, "dlytime", dlyTimeAttach);
+        combo (dlyMode, "dlymode", dlyModeAttach);
+        arpKnobs = { k ("arpoct", "OCTAVES", lookS), k ("arpgate", "GATE", lookS) };
+        fxKnobs = { k ("chorus", "CHORUS", lookS), k ("dlymix", "DELAY", lookS), k ("dlyfb", "FEEDBACK", lookS) };
+        outTab[0].setToggleState (true, juce::dontSendNotification);
+        showOut (0);
 
         // LFO 1 / LFO 2 tabs
         for (int i = 0; i < 2; ++i)
@@ -860,6 +1240,8 @@ public:
         for (auto* kn : knobs) kn->setLookAndFeel (nullptr);
         for (auto* s : switches) s->setLookAndFeel (nullptr);
         for (auto& t : lfoTab) t.setLookAndFeel (nullptr);
+        for (auto& t : outTab) t.setLookAndFeel (nullptr);
+        for (auto* cb : { &arpMode, &arpRate, &dlyTime, &dlyMode }) cb->setLookAndFeel (nullptr);
         volume.setLookAndFeel (nullptr);
         for (auto& sl : slots) { sl.src.setLookAndFeel (nullptr); sl.dst.setLookAndFeel (nullptr); }
         setLookAndFeel (nullptr);
@@ -878,7 +1260,7 @@ public:
         g.drawText ("RENASYNTH", 22, 10, 260, 36, juce::Justification::centredLeft);
         g.setColour (dimCol);
         g.setFont (theme::font (10.5f, true));
-        g.drawText ("2 OSC  /  SUB  /  NOISE  /  UNISON  /  7 FILTERS  /  2 ENV  /  2 LFO  /  MOD MATRIX", 210, 10, 560, 36, juce::Justification::centredLeft);
+        g.drawText ("2 OSC + SYNC / RING / FM  /  UNISON  /  7 FILTERS  /  MOD MATRIX  /  ARP  /  FX", 210, 10, 470, 36, juce::Justification::centredLeft);
         g.drawText ("SOUND", patchBox.getBounds().translated (-50, 0).withWidth (46), juce::Justification::centredRight);
         g.drawText ("VOLUME", volume.getBounds().translated (-56, 0).withWidth (52), juce::Justification::centredRight);
 
@@ -900,7 +1282,23 @@ public:
         drawEnv (g, fEnvScreen, "fa", "fd", "fs", "fr", envCol, fx.filterLevel.load(), -1);
         drawEnv (g, aEnvScreen, "aa", "ad", "as", "ar", ampCol, fx.ampLevel.load(), fx.ampStage.load());
         drawLfo (g, lfoScreen, shownLfo);
-        drawScope (g, scopeScreen);
+        if (shownOut == 0) drawScope (g, scopeScreen);
+        else
+        {
+            g.setColour (dimCol); g.setFont (theme::font (10.0f, true));
+            if (shownOut == 1)
+            {
+                g.drawText ("PATTERN", arpMode.getBounds().translated (0, -14).withHeight (14), juce::Justification::centredLeft);
+                g.drawText ("RATE", arpRate.getBounds().translated (0, -14).withHeight (14), juce::Justification::centredLeft);
+                if (fx.param ("arp") < 0.5f)
+                    g.drawText ("Pick a pattern, then hold a chord", scopeScreen.withTrimmedTop (scopeScreen.getHeight() - 14).toNearestInt(), juce::Justification::centred);
+            }
+            else
+            {
+                g.drawText ("DELAY TIME", dlyTime.getBounds().translated (0, -14).withHeight (14), juce::Justification::centredLeft);
+                g.drawText ("ECHOES", dlyMode.getBounds().translated (0, -14).withHeight (14), juce::Justification::centredLeft);
+            }
+        }
         drawMatrix (g);
     }
 
@@ -942,9 +1340,11 @@ public:
             knobRow (a, o1.knobs);
 
             auto b = section (row1.removeFromLeft (430), "OSCILLATOR 2", oscB); row1.removeFromLeft (8);
-            oscScreen2 = b.removeFromTop (b.getHeight() - 112).toFloat();
+            oscScreen2 = b.removeFromTop (b.getHeight() - 140).toFloat();
             b.removeFromTop (4);
             o2.wave->setBounds (b.removeFromTop (24));
+            b.removeFromTop (4);
+            o2Mode->setBounds (b.removeFromTop (24));
             b.removeFromTop (4);
             knobRow (b, o2.knobs);
 
@@ -1007,8 +1407,24 @@ public:
                 sl.amount.setBounds (rr);
             }
 
-            auto b = section (row3, "OUTPUT", juce::Colour (0xffd8a96e));
+            auto b = section (row3, "", juce::Colour (0xffd8a96e));
+            auto outTabs = sections.back().area.withHeight (26).reduced (8, 3);
+            const int tw = outTabs.getWidth() / 3;
+            for (auto& t : outTab) t.setBounds (outTabs.removeFromLeft (tw).reduced (2, 0));
             scopeScreen = b.reduced (0, 2).toFloat();
+            // the arpeggiator
+            auto a2 = b.withTrimmedTop (16);
+            arpMode.setBounds (a2.removeFromTop (24)); a2.removeFromTop (18);
+            arpRate.setBounds (a2.removeFromTop (24)); a2.removeFromTop (4);
+            knobRow (a2, arpKnobs);
+            // the effects
+            auto f2 = b.withTrimmedTop (16);
+            auto cbRow = f2.removeFromTop (24);
+            dlyTime.setBounds (cbRow.removeFromLeft (cbRow.getWidth() / 2 - 3));
+            cbRow.removeFromLeft (6);
+            dlyMode.setBounds (cbRow);
+            f2.removeFromTop (6);
+            knobRow (f2, fxKnobs);
         }
     }
 
@@ -1052,6 +1468,19 @@ private:
     std::vector<Knob*> lfo2Knobs;
     juce::TextButton lfoTab[2];
     int shownLfo = 0;
+    Switch* o2Mode = nullptr;
+    juce::TextButton outTab[3];
+    int shownOut = 0;
+    juce::ComboBox arpMode, arpRate, dlyTime, dlyMode;
+    std::unique_ptr<APVTS::ComboBoxAttachment> arpModeAttach, arpRateAttach, dlyTimeAttach, dlyModeAttach;
+    std::vector<Knob*> arpKnobs, fxKnobs;
+    void showOut (int which)
+    {
+        shownOut = which;
+        for (auto* c : std::initializer_list<juce::Component*> { &arpMode, &arpRate, arpKnobs[0], arpKnobs[1] }) c->setVisible (which == 1);
+        for (auto* c : std::initializer_list<juce::Component*> { &dlyTime, &dlyMode, fxKnobs[0], fxKnobs[1], fxKnobs[2] }) c->setVisible (which == 2);
+        repaint();
+    }
     struct Slot
     {
         juce::ComboBox src, dst;
@@ -1399,6 +1828,6 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* SynthFx::createEditor() { return new SynthEditor (*this); }
+juce::AudioProcessorEditor* SynthFx::createEditor() { return gear::wrap (new SynthEditor (*this), "synth"); }
 
 } // namespace rs

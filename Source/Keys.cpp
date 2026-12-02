@@ -9,6 +9,7 @@
 //                   and a 16-step sequencer that follows the song
 // =============================================================================
 #include "Effects.h"
+#include "UI/GearKit.h"
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
 #include <complex>
@@ -496,7 +497,7 @@ private:
     juce::Rectangle<int> barsArea, wheelsArea, lampArea, modelLabel, vibLabel, rotLabel, presetLabel;
 };
 
-juce::AudioProcessorEditor* OrganFx::createEditor() { return new OrganFace (*this); }
+juce::AudioProcessorEditor* OrganFx::createEditor() { return gear::wrap (new OrganFace (*this), "organ"); }
 
 // =============================================================================
 //  ELECTRIC PIANO
@@ -802,7 +803,7 @@ private:
     juce::Rectangle<int> harp, lamps;
 };
 
-juce::AudioProcessorEditor* EPianoFx::createEditor() { return new EPianoFace (*this); }
+juce::AudioProcessorEditor* EPianoFx::createEditor() { return gear::wrap (new EPianoFace (*this), "epiano"); }
 
 // =============================================================================
 //  ACID BASS
@@ -1272,7 +1273,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* AcidBassFx::createEditor() { return new AcidBassFace (*this); }
+juce::AudioProcessorEditor* AcidBassFx::createEditor() { return gear::wrap (new AcidBassFace (*this), "acid"); }
 
 // =============================================================================
 std::unique_ptr<BuiltinFx> createOrgan()    { return std::make_unique<OrganFx>(); }

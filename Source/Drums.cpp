@@ -1,4 +1,5 @@
 #include "ReleasePool.h"
+#include "UI/GearKit.h"
 #include "Drums.h"
 #include "UI/Theme.h"
 
@@ -253,6 +254,80 @@ namespace
         normalise (x);
     }
 
+    // ---- the kits added in 0.21: each one a set of numbers for the same instruments, plus a finish ----
+    struct KitSpec
+    {
+        double kf0, kf1, kpd, kad; float kclick, kdrive;          // kick: start / end pitch, pitch and amp decay, click, drive
+        double st1, st2, std_, snd; float snl; double snhp;        // snare: two tones, tone / noise decay, noise level, noise high-pass
+        double clapF, clapTail;
+        double hatScale, chDecay, ohDecay; float hatNoise;
+        double tom[3]; double tomDecay;
+        double crashDecay, rideDecay, cowScale;
+        enum Finish { Clean, Drive, Lofi, Room, Industrial, Chip } finish;
+    };
+    const KitSpec& specFor (int kit)
+    {
+        static const KitSpec specs[] {
+            // Electro: tight and bright
+            { 180, 52, 0.030, 0.25, 0.30f, 1.6f,  230, 460, 0.06, 0.12, 0.90f, 2200,  1200, 0.10,  1.6, 0.030, 0.22, 0.25f,  { 110, 150, 200 }, 0.18,  1.1, 0.8, 1.2, KitSpec::Clean },
+            // Techno: long, driven kick; bigger hats
+            { 160, 45, 0.050, 0.50, 0.25f, 3.5f,  200, 400, 0.05, 0.15, 1.00f, 1500,  1000, 0.20,  1.4, 0.040, 0.40, 0.50f,  {  90, 120, 160 }, 0.25,  1.6, 1.2, 1.0, KitSpec::Drive },
+            // Boom Bap: punchy, dusty
+            { 120, 48, 0.040, 0.35, 0.35f, 2.2f,  190, 350, 0.09, 0.20, 1.10f, 1000,   900, 0.14,  1.1, 0.050, 0.30, 0.60f,  {  85, 115, 155 }, 0.25,  1.3, 1.0, 1.0, KitSpec::Lofi },
+            // Reggaeton: tight, high snare and bright hats
+            { 140, 50, 0.035, 0.30, 0.25f, 2.0f,  260, 520, 0.04, 0.09, 1.00f, 2800,  1500, 0.10,  1.5, 0.030, 0.20, 0.40f,  { 120, 160, 220 }, 0.15,  1.2, 0.9, 1.15, KitSpec::Clean },
+            // Acoustic: natural decays, noisy cymbals, a small room
+            {  95, 55, 0.020, 0.30, 0.60f, 1.2f,  180, 330, 0.12, 0.25, 1.20f,  900,  1000, 0.15,  1.0, 0.060, 0.60, 0.85f,  {  90, 125, 170 }, 0.45,  2.0, 1.6, 1.0, KitSpec::Room },
+            // Industrial: distorted, crushed, in a hard room
+            { 200, 40, 0.060, 0.45, 0.50f, 6.0f,  160, 300, 0.08, 0.30, 1.40f,  800,   800, 0.25,  1.2, 0.050, 0.50, 0.90f,  {  70, 100, 140 }, 0.30,  2.2, 1.4, 0.9, KitSpec::Industrial },
+            // Chiptune: 8-bit video game drums
+            { 150, 40, 0.050, 0.15, 0.00f, 8.0f,  300, 600, 0.02, 0.10, 1.00f, 1500,  1500, 0.08,  2.0, 0.020, 0.12, 1.00f,  { 150, 200, 260 }, 0.12,  0.6, 0.4, 1.3, KitSpec::Chip } };
+        return specs[juce::jlimit (0, (int) std::size (specs) - 1, kit - 5)];
+    }
+
+    // a small room: a few short echoes that fade
+    void room (std::vector<float>& x, float amount, double size)
+    {
+        const size_t extra = (size_t) (synthRate * 0.25 * size);
+        x.resize (x.size() + extra, 0.0f);
+        static const double taps[] { 0.011, 0.017, 0.023, 0.031, 0.043, 0.059 };
+        std::vector<float> wet (x.size(), 0.0f);
+        for (int k = 0; k < 6; ++k)
+        {
+            const size_t d = (size_t) (taps[k] * size * synthRate);
+            const float g = amount * (float) std::pow (0.72, k + 1);
+            for (size_t i = d; i < x.size(); ++i) wet[i] += x[i - d] * g;
+        }
+        for (int pass = 0; pass < 2; ++pass)   // smear it a little
+            for (size_t i = 1; i < wet.size(); ++i) wet[i] = 0.6f * wet[i] + 0.4f * wet[i - 1];
+        for (size_t i = 0; i < x.size(); ++i) x[i] += wet[i];
+        normalise (x);
+    }
+
+    void finish (std::vector<float>& x, KitSpec::Finish f, int seed)
+    {
+        switch (f)
+        {
+            case KitSpec::Drive: saturate (x, 1.8f); normalise (x); break;
+            case KitSpec::Lofi:  lofi (x, seed); break;
+            case KitSpec::Room:  room (x, 0.35f, 1.0); break;
+            case KitSpec::Industrial:
+                saturate (x, 3.0f);
+                for (auto& v : x) v = std::round (v * 128.0f) / 128.0f;   // 8-bit
+                room (x, 0.3f, 1.6);
+                break;
+            case KitSpec::Chip:
+            {
+                // 4-bit, held for 4 samples (about 12 kHz)
+                float held = 0;
+                for (size_t i = 0; i < x.size(); ++i) { if (i % 4 == 0) held = x[i]; x[i] = std::round (held * 7.0f) / 7.0f; }
+                normalise (x);
+                break;
+            }
+            default: break;
+        }
+    }
+
     // A pad's two "character" controls (0..100, 50 = as designed), for the synthesised kits.
     // Kick / toms: Sweep, Click. Snares: Snappy, Body. Clap: Snappy, Spread. Hats / cymbals: Ring, Metal.
     juce::StringArray characterNames (int pad)
@@ -293,6 +368,34 @@ namespace
         for (auto& f : hatFreqs) f *= hatScale;
 
         std::vector<float> x;
+        if (kit >= 5)
+        {
+            const auto& k = specFor (kit);
+            std::vector<double> hf = hat808;
+            for (auto& f : hf) f *= k.hatScale;
+            switch (pad)
+            {
+                case 0:  x = kickC (k.kf0, k.kf1, k.kpd, k.kad, k.kclick, k.kdrive, seed); break;
+                case 1:  x = snareC (k.st1, k.st2, k.std_, k.snd, k.snl, k.snhp, seed); break;
+                case 2:  x = clap (k.clapF * std::sqrt (m1), k.clapTail, seed, m2); break;
+                case 3:  x = blip (1700 * (k.finish == KitSpec::Chip ? 0.8 : 1.0), 820, 0.012, 0.6f, 500, seed); break;
+                case 4:  x = metalC (hf, k.chDecay, 7000, k.hatNoise, seed); break;
+                case 5:  x = metalC (hf, k.ohDecay, 6500, k.hatNoise, seed); break;
+                case 6:  x = tomC (k.tom[0], k.tomDecay, seed); break;
+                case 7:  x = tomC (k.tom[1], k.tomDecay * 0.9, seed); break;
+                case 8:  x = tomC (k.tom[2], k.tomDecay * 0.8, seed); break;
+                case 9:  x = metalC ({ 296, 413, 517, 641, 782, 931, 1103, 1320 }, k.crashDecay, 4500, juce::jmin (0.9f, 0.4f + k.hatNoise * 0.4f), seed); break;
+                case 10: x = metalC ({ 330, 505, 612, 791, 1012, 1324 }, k.rideDecay, 3800, 0.3f, seed); break;
+                case 11: x = cowbell (k.cowScale, seed); break;
+                case 12: x = shaker (0.06, 7000, 3, seed); break;
+                case 13: x = shaker (0.035, 5000, 2, seed); break;
+                case 14: x = blip (2500, 5000, 0.035, 0.1f, 800, seed); break;
+                case 15: x = snareC (k.st1 * 1.15, k.st2 * 1.15, k.std_ * 0.6, k.snd * 0.6, 1.0f, k.snhp * 1.3, seed); break;
+                default: x = makeBuffer (0.1); break;
+            }
+            finish (x, k.finish, seed);
+            return x;
+        }
         switch (pad)
         {
             case 0: // kick
@@ -470,7 +573,7 @@ DrumMachine::~DrumMachine()
     }
 }
 
-juce::StringArray DrumMachine::getKitNames() { return { "808", "909", "Trap", "Lo-Fi", "House" }; }
+juce::StringArray DrumMachine::getKitNames() { return { "808", "909", "Trap", "Lo-Fi", "House", "Electro", "Techno", "Boom Bap", "Reggaeton", "Acoustic", "Industrial", "Chiptune" }; }
 
 juce::String DrumMachine::getKitLabel() const
 {
@@ -1365,6 +1468,6 @@ private:
     int selected = 0;
 };
 
-juce::AudioProcessorEditor* DrumMachine::createEditor() { return new DrumMachineEditor (*this); }
+juce::AudioProcessorEditor* DrumMachine::createEditor() { return gear::wrap (new DrumMachineEditor (*this), "drums"); }
 
 } // namespace rs

@@ -3,7 +3,8 @@
 
 // =============================================================================
 //  RENASOUND Drums: a 16-pad drum machine.
-//  Every kit is synthesised from scratch (808, 909, Trap, Lo-Fi, House), so no
+//  Every kit is synthesised from scratch (808, 909, Trap, Lo-Fi, House, Electro, Techno,
+//  Boom Bap, Reggaeton, Acoustic, Industrial, Chiptune), so no
 //  sample licences are involved. Any pad can be replaced with your own sample,
 //  or a whole folder of samples can be loaded as a kit.
 //  Pads respond to the General MIDI drum notes, so drum parts imported from

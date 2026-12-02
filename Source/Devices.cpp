@@ -2,6 +2,7 @@
 //  RENASOUND devices with their own faceplates (see Devices.h)
 // =============================================================================
 #include "ReleasePool.h"
+#include "UI/GearKit.h"
 #include "Devices.h"
 #include "DspHelpers.h"
 #include "UI/Theme.h"
@@ -243,7 +244,7 @@ private:
     static float yFor (float db, juce::Rectangle<float> a) { return juce::jmap (juce::jlimit (-60.0f, 0.0f, db), -60.0f, 0.0f, a.getBottom(), a.getY() + 14); }
 };
 
-juce::AudioProcessorEditor* PunchFx::createEditor() { return new PunchEditor (*this); }
+juce::AudioProcessorEditor* PunchFx::createEditor() { return gear::wrap (new PunchEditor (*this), "punch"); }
 
 // =============================================================================
 //  STEREO WIDENER: mid/side width, mono-safe spread, bass kept in mono
@@ -484,7 +485,7 @@ private:
     juce::Rectangle<int> scope, corr;
 };
 
-juce::AudioProcessorEditor* WidenerFx::createEditor() { return new WidenerEditor (*this); }
+juce::AudioProcessorEditor* WidenerFx::createEditor() { return gear::wrap (new WidenerEditor (*this), "widener"); }
 
 // =============================================================================
 //  AMP: noise gate, preamp (3 channels, 4x oversampled), tone stack, cabinets
@@ -766,7 +767,7 @@ private:
     juce::Image tolex;
 };
 
-juce::AudioProcessorEditor* AmpFx::createEditor() { return new AmpEditor (*this); }
+juce::AudioProcessorEditor* AmpFx::createEditor() { return gear::wrap (new AmpEditor (*this), "amp"); }
 
 // =============================================================================
 //  KICK SYNTH (instrument): pitch-swept sine body, click, punch, drive
@@ -1105,7 +1106,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* KickSynthFx::createEditor() { return new KickEditor (*this); }
+juce::AudioProcessorEditor* KickSynthFx::createEditor() { return gear::wrap (new KickEditor (*this), "kick"); }
 
 // =============================================================================
 //  VOCODER (instrument): the track's MIDI plays a carrier synth; another
@@ -1488,7 +1489,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* VocoderFx::createEditor() { return new VocoderEditor (*this); }
+juce::AudioProcessorEditor* VocoderFx::createEditor() { return gear::wrap (new VocoderEditor (*this), "vocoder"); }
 
 // =============================================================================
 //  SAMPLER (instrument): plays any sound across the keyboard
@@ -1917,7 +1918,7 @@ private:
     }
 };
 
-juce::AudioProcessorEditor* SamplerFx::createEditor() { return new SamplerEditor (*this); }
+juce::AudioProcessorEditor* SamplerFx::createEditor() { return gear::wrap (new SamplerEditor (*this), "sampler"); }
 
 // =============================================================================
 const std::vector<BuiltinFxInfo>& getBuiltinInstrumentList()

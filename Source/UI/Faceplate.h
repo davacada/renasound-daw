@@ -14,7 +14,7 @@ namespace rs
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
-enum class KnobStyle { Vintage, Neon, ChickenHead, Glossy, Minimal };
+enum class KnobStyle { Vintage, Neon, ChickenHead, Glossy, Minimal, Chrome, Skirted, Fluted, ColourCap };
 
 struct Skin
 {
@@ -176,6 +176,119 @@ public:
                 const auto dot = c.getPointOnCircumference (body * 0.7f, angle);
                 g.setColour (s.pointer.withMultipliedAlpha (alpha));
                 g.fillEllipse (dot.x - 3.5f, dot.y - 3.5f, 7, 7);
+                break;
+            }
+            case KnobStyle::Chrome:
+            {
+                // a stompbox knob: printed ticks on the paint, a knurled black body, a polished chrome cap
+                g.setColour (s.textDim.withMultipliedAlpha (alpha));
+                for (int i = 0; i <= 10; ++i)
+                {
+                    const float a = a0 + (a1 - a0) * (float) i / 10.0f;
+                    g.fillEllipse (juce::Rectangle<float> (2.4f, 2.4f).withCentre (c.getPointOnCircumference (R * 0.95f, a)));
+                }
+                const float body = R * 0.8f;
+                g.setColour (juce::Colours::black.withAlpha (0.35f));
+                g.fillEllipse (c.x - body + 1.5f, c.y - body + 3.0f, body * 2, body * 2);
+                g.setColour (juce::Colour (0xff141414));
+                g.fillEllipse (c.x - body, c.y - body, body * 2, body * 2);
+                g.setColour (juce::Colour (0xff2c2c2c));
+                for (int i = 0; i < 36; ++i)   // knurling
+                {
+                    const float a = juce::MathConstants<float>::twoPi * (float) i / 36.0f;
+                    g.drawLine ({ c.getPointOnCircumference (body * 0.78f, a), c.getPointOnCircumference (body, a) }, 1.0f);
+                }
+                const float cap = body * 0.66f;
+                juce::ColourGradient chrome (juce::Colour (0xfff4f6f8), c.x - cap * 0.6f, c.y - cap, juce::Colour (0xff5d6268), c.x + cap * 0.5f, c.y + cap, true);
+                chrome.addColour (0.45, juce::Colour (0xffb9bec4));
+                chrome.addColour (0.7, juce::Colour (0xff8a9097));
+                g.setGradientFill (chrome);
+                g.fillEllipse (c.x - cap, c.y - cap, cap * 2, cap * 2);
+                pointer (body * 0.72f, body * 0.98f, 3.0f, s.pointer);
+                break;
+            }
+            case KnobStyle::Skirted:
+            {
+                // a studio knob: a black skirt with a printed line, numbers around, a silver cap
+                g.setFont (theme::font (juce::jmax (7.5f, R * 0.17f), true));
+                g.setColour (s.textDim.withMultipliedAlpha (alpha));
+                for (int i = 0; i <= 10; ++i)
+                {
+                    const float a = a0 + (a1 - a0) * (float) i / 10.0f;
+                    if (i % 2 == 0)
+                    {
+                        const auto p = c.getPointOnCircumference (R * 0.97f, a);
+                        g.drawText (juce::String (i), juce::Rectangle<float> (p.x - 7, p.y - 5, 14, 10), juce::Justification::centred);
+                    }
+                    else g.fillEllipse (juce::Rectangle<float> (2.0f, 2.0f).withCentre (c.getPointOnCircumference (R * 0.95f, a)));
+                }
+                const float skirt = R * 0.78f;
+                g.setColour (juce::Colours::black.withAlpha (0.3f));
+                g.fillEllipse (c.x - skirt + 1, c.y - skirt + 2.5f, skirt * 2, skirt * 2);
+                juce::ColourGradient sk (juce::Colour (0xff2e2f31), c.x, c.y - skirt, juce::Colour (0xff0a0a0b), c.x, c.y + skirt, false);
+                g.setGradientFill (sk);
+                g.fillEllipse (c.x - skirt, c.y - skirt, skirt * 2, skirt * 2);
+                pointer (skirt * 0.62f, skirt * 0.97f, 2.4f, s.pointer);
+                const float cap = skirt * 0.6f;
+                juce::ColourGradient metal (juce::Colour (0xffe9ecef), c.x - cap, c.y - cap, juce::Colour (0xff70757c), c.x + cap, c.y + cap, false);
+                g.setGradientFill (metal);
+                g.fillEllipse (c.x - cap, c.y - cap, cap * 2, cap * 2);
+                g.setColour (juce::Colour (0xff3a3d42).withMultipliedAlpha (alpha));
+                g.drawLine ({ c.getPointOnCircumference (cap * 0.15f, angle), c.getPointOnCircumference (cap * 0.85f, angle) }, 2.0f);
+                break;
+            }
+            case KnobStyle::Fluted:
+            {
+                // machined aluminium with flutes round the edge and an engraved line
+                g.setColour (s.arcBg.withMultipliedAlpha (alpha));
+                g.strokePath (arcPath (R * 0.93f, a0, a1), juce::PathStrokeType (1.6f));
+                g.setColour (s.arc.withMultipliedAlpha (alpha));
+                g.strokePath (arcPath (R * 0.93f, from, angle), juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                const float body = R * 0.76f;
+                g.setColour (juce::Colours::black.withAlpha (0.35f));
+                g.fillEllipse (c.x - body + 1, c.y - body + 2.5f, body * 2, body * 2);
+                juce::Path flutes;
+                const int n = 20;
+                for (int i = 0; i <= n * 2; ++i)
+                {
+                    const float a = angle + juce::MathConstants<float>::twoPi * (float) i / (float) (n * 2);
+                    const auto pt = c.getPointOnCircumference (i % 2 == 0 ? body : body * 0.93f, a);
+                    if (i == 0) flutes.startNewSubPath (pt); else flutes.lineTo (pt);
+                }
+                flutes.closeSubPath();
+                juce::ColourGradient alu (juce::Colour (0xffd9dde2), c.x - body, c.y - body, juce::Colour (0xff6b7077), c.x + body, c.y + body, false);
+                g.setGradientFill (alu);
+                g.fillPath (flutes);
+                const float face = body * 0.8f;
+                juce::ColourGradient top (juce::Colour (0xffc9cdd2), c.x, c.y - face, juce::Colour (0xff9ba0a6), c.x, c.y + face, false);
+                g.setGradientFill (top);
+                g.fillEllipse (c.x - face, c.y - face, face * 2, face * 2);
+                g.setColour (juce::Colours::white.withAlpha (0.35f));
+                g.drawEllipse (c.x - face, c.y - face, face * 2, face * 2, 0.8f);
+                g.setColour (juce::Colour (0xff22252a).withMultipliedAlpha (alpha));
+                g.drawLine ({ c.getPointOnCircumference (face * 0.2f, angle), c.getPointOnCircumference (face * 0.95f, angle) }, 2.2f);
+                break;
+            }
+            case KnobStyle::ColourCap:
+            {
+                // a modular knob: a dark shaft collar and a coloured cap with a white line
+                g.setColour (s.textDim.withMultipliedAlpha (alpha));
+                g.strokePath (arcPath (R * 0.95f, a0, a1), juce::PathStrokeType (1.2f));
+                for (int i = 0; i <= 10; ++i)
+                {
+                    const float a = a0 + (a1 - a0) * (float) i / 10.0f;
+                    g.drawLine ({ c.getPointOnCircumference (R * 0.95f, a), c.getPointOnCircumference (R * (i % 5 == 0 ? 0.82f : 0.88f), a) }, 1.0f);
+                }
+                const float collar = R * 0.74f;
+                g.setColour (juce::Colours::black.withAlpha (0.3f));
+                g.fillEllipse (c.x - collar + 1, c.y - collar + 2.5f, collar * 2, collar * 2);
+                g.setColour (juce::Colour (0xff1a1a1c));
+                g.fillEllipse (c.x - collar, c.y - collar, collar * 2, collar * 2);
+                const float cap = collar * 0.78f;
+                juce::ColourGradient cg (s.arc.brighter (0.35f), c.x, c.y - cap, s.arc.darker (0.45f), c.x, c.y + cap, false);
+                g.setGradientFill (cg);
+                g.fillEllipse (c.x - cap, c.y - cap, cap * 2, cap * 2);
+                pointer (cap * 0.1f, cap * 0.95f, 2.4f, juce::Colours::white);
                 break;
             }
             case KnobStyle::Minimal:

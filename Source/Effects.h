@@ -104,6 +104,11 @@ std::unique_ptr<BuiltinFx> createTuner();
 std::unique_ptr<BuiltinFx> createAnalyzer();
 std::unique_ptr<BuiltinFx> createVocalRemover();
 juce::AudioProcessorEditor* createFaceplate4 (BuiltinFx&);
+juce::AudioProcessorEditor* createFaceplate5 (BuiltinFx&);   // Fx5.cpp
+std::unique_ptr<BuiltinFx> createFlanger();
+std::unique_ptr<BuiltinFx> createAutoFilter();
+std::unique_ptr<BuiltinFx> createDistortion();
+std::unique_ptr<BuiltinFx> createGlitch();
 std::unique_ptr<BuiltinFx> createTubeEq();
 
 } // namespace rs

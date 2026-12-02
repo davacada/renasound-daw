@@ -675,8 +675,12 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
 
     addAndMakeVisible (preset);
     const auto& all = getSynthPatches();
-    for (int i = 0; i < (int) all.size(); ++i)
-        preset.addItem (all[(size_t) i].name, i + 1);
+    for (auto& cat : getSynthCategories())
+    {
+        preset.addSectionHeading ("RENASYNTH " + cat.toUpperCase());
+        for (int i = 0; i < (int) all.size(); ++i)
+            if (all[(size_t) i].category == cat) preset.addItem (all[(size_t) i].name, i + 1);
+    }
     preset.addSeparator();
     preset.addItem ("Other instruments...", 1000);
     preset.onChange = [this]

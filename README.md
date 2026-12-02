@@ -6,6 +6,17 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.21: new effects, a bigger synth, more presets, kits and patterns
+
+- **Flanger**: the jet whoosh, classic or through-zero, free or in time with the song. 12 presets.
+- **Auto Filter**: a resonant filter (low-pass, band-pass, high-pass, notch or wah) moved by an LFO, by how loud you play (auto-wah), by a pedal, or by random steps in time. 14 presets.
+- **Distortion**: overdrive, tube, fuzz, hard clip, rectify, fold and crush, oversampled, on the whole sound or three bands. 14 presets.
+- **Glitch**: stutters, reverses, tape stops, chops, pitch jumps and half-speed in time with the song, the same on every playback (change the Variation for another take). 10 presets.
+- **RENASYNTH** grew: osc 2 can sync to, ring-modulate or FM osc 1; an arpeggiator (up, down, up-down, random, as played, chord; 1/4 to 1/32, up to 4 octaves); chorus and tempo delay built in. 64 sounds now, in 8 groups (Leads, Pads, Bass, Keys, Plucks, Brass & Strings, Arps, FX).
+- **Presets** for RENASOUND's own devices now show in the preset bar above them ("RENASOUND PRESETS"), before yours. Organ (14) and Electric Piano (12) presets, also in the instrument menu.
+- **Every device looks like its own piece of gear**: distortion, chorus, phaser, flanger and the auto-wah are stompboxes; EQs, compressors, reverb and the samplers sit in rack units with ears; the tape delay lives in a wooden box; the amp and electric piano in tolex with a handle; Eurorack modules, desktop boxes with rubber feet, a lab analyser, a handheld tuner, wood cheeks on the synth and organ. Brushed aluminium, anodised black, hammertone, sparkle paint, cream enamel; chrome, skirted, fluted and coloured-cap knobs; logos in silkscreen, script, stencil, chrome, badges, label tape and LCDs.
+- **Drums**: seven new kits (Electro, Techno, Boom Bap, Reggaeton, Acoustic, Industrial, Chiptune) and 16 ready-made patterns: right-click an empty spot on a drum track, "New drum pattern here".
+
 ## What's new in 0.20: recorded instruments built in
 
 - **Marimba** and **Piano**, made from real recordings, now come with RENASOUND. Pick them from an instrument track's menu (Recorded instruments), or find them at the top of the Library.

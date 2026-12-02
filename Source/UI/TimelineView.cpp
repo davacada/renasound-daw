@@ -1,4 +1,5 @@
 #include "TimelineView.h"
+#include "../DrumPatterns.h"
 #include "../MidiImport.h"
 #include "DeviceWindow.h"
 #include "InsertList.h"
@@ -1409,11 +1410,46 @@ public:
         juce::PopupMenu m;
         m.addItem ("Paste here", ! owner.ctx.clipboard.empty(), false, [tv, beat] { if (tv) tv->pasteAt (beat); });
         if (track->type == Track::Type::Instrument)
+        {
             m.addItem ("New MIDI clip here", [this, &p, id = track->id, beat]
             {
                 p.beginEdit();
                 if (auto c = p.addMidiClip (id, beat, p.beatsPerBar)) owner.ctx.selectClip (c->id);
             });
+            // a drum track: ready-made grooves, by style
+            if (track->instrument != nullptr && track->instrument->type == "builtin:drums")
+            {
+                juce::PopupMenu patterns;
+                juce::StringArray genres;
+                for (auto& pat : drumpatterns::all()) genres.addIfNotAlreadyThere (pat.genre);
+                for (auto& g : genres)
+                {
+                    patterns.addSectionHeader (g.toUpperCase());
+                    for (int i = 0; i < (int) drumpatterns::all().size(); ++i)
+                    {
+                        const auto& pat = drumpatterns::all()[(size_t) i];
+                        if (pat.genre != g) continue;
+                        patterns.addItem (pat.name + (pat.bars > 1 ? "  (2 bars)" : ""), [this, &p, id = track->id, beat, i]
+                        {
+                            const auto& pt = drumpatterns::all()[(size_t) i];
+                            const double start = std::floor (beat / p.beatsPerBar + 1.0e-9) * p.beatsPerBar;   // on the bar line
+                            p.beginEdit();
+                            if (auto c = p.addMidiClip (id, start, pt.bars * 4.0))
+                            {
+                                {
+                                    const juce::ScopedLock sl (p.lock);
+                                    c->notes = pt.notes;
+                                    c->name = pt.name;
+                                }
+                                p.changed();
+                                owner.ctx.selectClip (c->id);
+                            }
+                        });
+                    }
+                }
+                m.addSubMenu ("New drum pattern here", patterns);
+            }
+        }
         else
             m.addItem ("Import audio here...", [this, id = track->id, beat]
             {

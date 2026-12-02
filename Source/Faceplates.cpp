@@ -12,6 +12,7 @@
 //    Chorus      the voices drifting against each other
 // =============================================================================
 #include "UI/Faceplate.h"
+#include "UI/GearKit.h"
 
 namespace rs
 {
@@ -25,10 +26,9 @@ class EqFace : public EffectFace
 {
 public:
     explicit EqFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff1b2a40), juce::Colour (0xffe8f6ff), juce::Colour (0xff5ad1ff), juce::Colour (0xff22324a),
-                           juce::Colour (0xffe8f6ff), juce::Colour (0xff7d93b0), juce::Colour (0xff0d1726), juce::Colour (0xffcfeeff) })
+        : EffectFace (f, gear::skin ("eq"))
     {
-        const auto lc = juce::Colour (0xff8fa8c8);
+        const auto lc = gear::ink ("eq");
         for (auto [id, name] : { std::pair { "lowCut", "LOW CUT" }, { "lowFreq", "LOW FREQ" }, { "lowGain", "LOW" }, { "midFreq", "MID FREQ" }, { "midGain", "MID" },
                                  { "midQ", "MID Q" }, { "highFreq", "HIGH FREQ" }, { "highGain", "HIGH" }, { "highCut", "HIGH CUT" } })
             knob (id, name, lc, 60);
@@ -38,16 +38,12 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff13223a), 0, 0, juce::Colour (0xff070d18), 0, (float) getHeight(), false);
-        g.setGradientFill (bg);
-        g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "EQ", "FIVE BAND  /  DRAG THE POINTS", juce::Colour (0xffe8f6ff), juce::Colour (0xff5ad1ff));
+        gear::panel (g, getLocalBounds(), "eq");
 
         auto a = graph.toFloat();
-        g.setColour (juce::Colours::white.withAlpha (0.04f));
+        g.setColour (juce::Colour (0xff0b1420));
         g.fillRoundedRectangle (a, 10.0f);
-        g.setColour (juce::Colour (0xff5ad1ff).withAlpha (0.25f));
-        g.drawRoundedRectangle (a.reduced (0.5f), 10.0f, 1.0f);
+        gear::bezel (g, a, 10.0f);
         auto plot = a.reduced (14, 12);
         g.setFont (theme::font (10.0f, true));
         for (double fr : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
@@ -284,10 +280,9 @@ class CompressorFace : public EffectFace
 {
 public:
     explicit CompressorFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff2b2b2e), juce::Colour (0xffffc46b), juce::Colour (0xffff8f3a), juce::Colour (0xff2a2a2d),
-                           juce::Colour (0xffeeeeee), juce::Colour (0xff8a8a90), juce::Colour (0xff141416), juce::Colour (0xffffe0b0) })
+        : EffectFace (f, gear::skin ("compressor"))
     {
-        const auto lc = juce::Colour (0xffa9a9b0);
+        const auto lc = gear::ink ("compressor");
         for (auto [id, name] : { std::pair { "threshold", "THRESHOLD" }, { "ratio", "RATIO" }, { "attack", "ATTACK" }, { "release", "RELEASE" }, { "makeup", "MAKEUP" }, { "mix", "MIX" } })
             knob (id, name, lc);
         setSize (880, 450);
@@ -304,12 +299,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff222225), 0, 0, juce::Colour (0xff0e0e10), 0, (float) getHeight(), false);
-        g.setGradientFill (bg);
-        g.fillAll();
-        g.setColour (juce::Colours::white.withAlpha (0.018f));
-        for (int x = 0; x < getWidth(); x += 2) g.drawVerticalLine (x, 0, (float) getHeight());
-        title (g, { 22, 12, 600, 30 }, "COMPRESSOR", "FEED-FORWARD  /  RMS", juce::Colour (0xffeeeeee), juce::Colour (0xffff8f3a));
+        gear::panel (g, getLocalBounds(), "compressor");
 
         // ---- VU meter (gain reduction) ----
         auto vu = vuArea.toFloat();
@@ -421,10 +411,9 @@ class ReverbFace : public EffectFace
 {
 public:
     explicit ReverbFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Minimal, juce::Colour (0xff20193a), juce::Colour (0xffe9e3ff), juce::Colour (0xffb39dff), juce::Colour (0xff2c2550),
-                           juce::Colour (0xffe9e3ff), juce::Colour (0xff8f86b8), juce::Colour (0xff14102a), juce::Colour (0xffe9e3ff) })
+        : EffectFace (f, gear::skin ("reverb"))
     {
-        const auto lc = juce::Colour (0xffa59cd0);
+        const auto lc = gear::ink ("reverb");
         for (auto [id, name] : { std::pair { "size", "SIZE" }, { "damping", "DAMPING" }, { "width", "WIDTH" }, { "predelay", "PRE-DELAY" }, { "lowcut", "LOW CUT" }, { "mix", "MIX" } })
             knob (id, name, lc);
         setSize (880, 470);
@@ -433,10 +422,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff1a1433), getWidth() * 0.5f, 120, juce::Colour (0xff07050f), 0, (float) getHeight(), true);
-        g.setGradientFill (bg);
-        g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "REVERB", "THE SPACE AROUND YOUR SOUND", juce::Colour (0xffe9e3ff), juce::Colour (0xffb39dff));
+        gear::panel (g, getLocalBounds(), "reverb");
 
         auto a = stage.toFloat();
         const float size = p ("size") / 100.0f, damp = p ("damping") / 100.0f, width = p ("width") / 100.0f;
@@ -556,10 +542,9 @@ class DelayFace : public EffectFace
 {
 public:
     explicit DelayFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Vintage, juce::Colour (0xff111111), juce::Colour (0xffffb36b), juce::Colour (0xffffb36b), juce::Colour (0xff4a3a2c),
-                           juce::Colour (0xfff3e2c8), juce::Colour (0xffb79e7e), juce::Colour (0xff22180f), juce::Colour (0xfff3e2c8) })
+        : EffectFace (f, gear::skin ("delay"))
     {
-        const auto lc = juce::Colour (0xffe7d2b0);
+        const auto lc = gear::ink ("delay");
         knob ("time", "TIME", lc);
         knob ("feedback", "FEEDBACK", lc);
         knob ("tone", "TONE", lc);
@@ -572,11 +557,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff3a2a1d), 0, 0, juce::Colour (0xff1a120b), 0, (float) getHeight(), false);
-        g.setGradientFill (bg);
-        g.fillAll();
-        noiseTexture (g, getLocalBounds(), 5, 0.05f);
-        title (g, { 22, 12, 600, 30 }, "DELAY", "ECHOES IN TIME", juce::Colour (0xfff3e2c8), juce::Colour (0xffffb36b));
+        gear::panel (g, getLocalBounds(), "delay");
 
         auto a = stage.toFloat();
         g.setColour (juce::Colour (0xff120c07)); g.fillRoundedRectangle (a, 10.0f);
@@ -734,10 +715,9 @@ class GaterFace : public EffectFace
 {
 public:
     explicit GaterFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Neon, juce::Colour (0xff050a06), juce::Colour (0xffb6ff3b), juce::Colour (0xff39ff88), juce::Colour (0xff15301e),
-                           juce::Colour (0xffd8ffe4), juce::Colour (0xff6fa883), juce::Colour (0xff07120b), juce::Colour (0xffd8ffe4) })
+        : EffectFace (f, gear::skin ("gater"))
     {
-        const auto lc = juce::Colour (0xff8fd6a6);
+        const auto lc = gear::ink ("gater");
         knob ("depth", "DEPTH", lc);
         knob ("length", "GATE LENGTH", lc);
         knob ("smooth", "SMOOTH", lc);
@@ -749,10 +729,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff050806));
-        g.setColour (juce::Colour (0xff39ff88).withAlpha (0.04f));
-        for (int y = 0; y < getHeight(); y += 4) g.drawHorizontalLine (y, 0, (float) getWidth());
-        title (g, { 22, 12, 600, 30 }, "GATER", "TEMPO-SYNCED RHYTHM", juce::Colour (0xffd8ffe4), juce::Colour (0xff39ff88));
+        gear::panel (g, getLocalBounds(), "gater");
 
         static const std::array<std::array<bool, 8>, 5> patterns {{
             {{ 1, 1, 1, 1, 1, 1, 1, 1 }}, {{ 0, 1, 0, 1, 0, 1, 0, 1 }}, {{ 1, 0, 1, 1, 1, 0, 1, 1 }},
@@ -829,10 +806,9 @@ class PhaserFace : public EffectFace
 {
 public:
     explicit PhaserFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Glossy, juce::Colour (0xff3a1636), juce::Colour (0xffffd166), juce::Colour (0xffff4fa3), juce::Colour (0xff3a1a33),
-                           juce::Colour (0xffffeef7), juce::Colour (0xffd59cc0), juce::Colour (0xff22091f), juce::Colour (0xffffeef7) })
+        : EffectFace (f, gear::skin ("phaser"))
     {
-        const auto lc = juce::Colour (0xffe8b6d4);
+        const auto lc = gear::ink ("phaser");
         for (auto [id, name] : { std::pair { "rate", "RATE" }, { "depth", "DEPTH" }, { "centre", "CENTRE" }, { "feedback", "FEEDBACK" }, { "mix", "MIX" } })
             knob (id, name, lc);
         setSize (840, 440);
@@ -841,10 +817,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff5a1640), 0, 0, juce::Colour (0xff1c0b2b), (float) getWidth(), (float) getHeight(), false);
-        bg.addColour (0.5, juce::Colour (0xff3a0f3c));
-        g.setGradientFill (bg);
-        g.fillAll();
+        gear::panel (g, getLocalBounds(), "phaser");
         // swirl
         const float ph = fx.phase.load();
         for (int k = 0; k < 6; ++k)
@@ -855,7 +828,6 @@ public:
             g.setColour (juce::Colour (0xffff9f43).withAlpha (0.06f));
             g.strokePath (s, juce::PathStrokeType (10.0f));
         }
-        title (g, { 22, 12, 600, 30 }, "PHASER", "SWEEPING NOTCHES", juce::Colour (0xffffeef7), juce::Colour (0xffffd166));
 
         auto a = stage.toFloat();
         g.setColour (juce::Colour (0xff15061a).withAlpha (0.8f)); g.fillRoundedRectangle (a, 10.0f);
@@ -907,10 +879,9 @@ class ChorusFace : public EffectFace
 {
 public:
     explicit ChorusFace (BuiltinFx& f)
-        : EffectFace (f, { KnobStyle::Neon, juce::Colour (0xff062a33), juce::Colour (0xffeafffb), juce::Colour (0xff3fe6d1), juce::Colour (0xff0d3a44),
-                           juce::Colour (0xffeafffb), juce::Colour (0xff7fbfc0), juce::Colour (0xff04191f), juce::Colour (0xffeafffb) })
+        : EffectFace (f, gear::skin ("chorus"))
     {
-        const auto lc = juce::Colour (0xff9fd8d6);
+        const auto lc = gear::ink ("chorus");
         for (auto [id, name] : { std::pair { "rate", "RATE" }, { "depth", "DEPTH" }, { "delay", "DELAY" }, { "feedback", "FEEDBACK" }, { "mix", "MIX" } })
             knob (id, name, lc);
         setSize (820, 430);
@@ -919,10 +890,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        juce::ColourGradient bg (juce::Colour (0xff0a4651), 0, 0, juce::Colour (0xff031418), 0, (float) getHeight(), false);
-        g.setGradientFill (bg);
-        g.fillAll();
-        title (g, { 22, 12, 600, 30 }, "CHORUS", "MANY VOICES FROM ONE", juce::Colour (0xffeafffb), juce::Colour (0xff3fe6d1));
+        gear::panel (g, getLocalBounds(), "chorus");
 
         auto a = stage.toFloat();
         g.setColour (juce::Colour (0xff02101a).withAlpha (0.6f)); g.fillRoundedRectangle (a, 10.0f);
@@ -973,6 +941,7 @@ juce::AudioProcessorEditor* createFaceplate (BuiltinFx& fx)
     if (auto* e = createFaceplate2 (fx)) return e;
     if (auto* e = createFaceplate3 (fx)) return e;
     if (auto* e = createFaceplate4 (fx)) return e;
+    if (auto* e = createFaceplate5 (fx)) return e;
     const auto id = fx.getFxId();
     if (id == "eq")         return new EqFace (fx);
     if (id == "tubeeq")     return new TubeEqFace (fx);
