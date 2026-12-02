@@ -23,7 +23,7 @@ enum CommandIDs
     cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
     cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
     cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect,
-    cmdMakeInstrument
+    cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown
 };
 
 class MainComponent : public juce::Component,
@@ -81,7 +81,7 @@ private:
                clickButton { "Metronome", IconButton::Icon::Metronome },
                typingButton { "Musical typing", IconButton::Icon::Piano };
     MusicalTyping typing { engine.keyboardState };
-    juce::ComboBox countInBox;                // clicks before recording starts
+    juce::ComboBox countInBox;                // a bar or two of clicks before recording starts
     juce::TextButton snapButton { "Snap" };   // snap to grid, with the grid size next to it
     juce::ComboBox gridBox;
     juce::Label timeDisplay, bpmLabel;
@@ -142,6 +142,7 @@ private:
     void importAudio();
     void openProject();
     void importMixcraft (const juce::File&, juce::Array<juce::File> searchFolders);
+    void replaceMissingThenApply (std::shared_ptr<DawImport>, const juce::File&, juce::Array<juce::File> folders);
     void applyImport (DawImport&, const juce::File& source);
     void addMidiFile (const juce::File&, double beat);   // into the current song (or as the song, if it's empty)
     juce::String fitClipToSong (int clipId, bool automatic);

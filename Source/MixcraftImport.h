@@ -23,12 +23,31 @@ namespace rs
 juce::String mixcraftCounterpart (const juce::String& mixcraftInstrumentName);
 
 // The result of converting another DAW's project (Mixcraft, Ableton Live...)
+// An audio clip whose file wasn't found: everything known about how it was used,
+// so a stand-in can be found and put in its place (SoundReplace.h).
+struct MissingUse
+{
+    int trackId = 0;               // the TRACK it belongs to in DawImport::project
+    double startBeat = 0;          // where it sits in the song
+    double offsetSec = 0;          // how far into the file it starts (in the file's own time)
+    double lengthSec = 0;          // how long it plays on the timeline
+    double sourceSecPerBeat = 0;   // the file's own tempo when known (Live's warp markers), 0 = unknown
+    juce::String clipName, trackName;
+};
+
+struct MissingSound
+{
+    juce::String fileName;         // "Kick 09.wav"
+    std::vector<MissingUse> uses;
+};
+
 struct DawImport
 {
     bool ok = false;
     juce::String error;
     std::unique_ptr<juce::XmlElement> project;   // a RENASOUND_PROJECT, ready for Project::fromXml
     juce::StringArray missingFiles;              // audio files that couldn't be found (clips skipped)
+    std::vector<MissingSound> missingSounds;     // the same, with how each was used
     juce::String summary;                        // e.g. "12 tracks, 1040 clips"
     int numTracks = 0, numAudioClips = 0, numMidiClips = 0, numNotes = 0, numAutomationLanes = 0, numMatchedSounds = 0;
     double bpm = 120.0;

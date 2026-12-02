@@ -10,6 +10,7 @@
 #include "../Source/SoundMatch.h"
 #include "../Source/AbletonImport.h"
 #include "../Source/Drums.h"
+#include "../Source/SoundReplace.h"
 #include "../Source/ClipOps.h"
 #include "../Source/SynthFx.h"
 #include "../Source/Export.h"
@@ -2721,6 +2722,18 @@ int main (int argc, char** argv)
                   << " | notes " << imp.numNotes << " | missing " << imp.missingFiles.size() << ": "
                   << imp.missingFiles.joinIntoString (", ").substring (0, 300) << " | " << imp.notes.joinIntoString (" / ") << "\n";
         if (! imp.ok) return 1;
+        if (auto libs = juce::SystemStats::getEnvironmentVariable ("RS_LIBRARY", {}); libs.isNotEmpty())
+        {
+            juce::Array<juce::File> folders;
+            for (auto& d : juce::StringArray::fromTokens (libs, ";", "")) folders.add (juce::File (d));
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            auto rep = rs::soundreplace::findAndPlace (imp, folders);
+            std::cout << "stand-ins in " << juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0) << " ms\n";
+            for (auto& r : rep)
+                std::cout << "  MISSING " << r.missing << "  = " << r.what << "\n      -> " << (r.with == juce::File() ? juce::String ("(nothing close)") : r.with.getFileName())
+                          << (r.exact ? "  EXACT" : "") << "  [" << r.because << "]  clips " << r.clipsPlaced << "\n";
+            std::cout << "notes: " << imp.notes.joinIntoString (" / ") << "\n";
+        }
         rs::AudioCache cache;
         rs::Project project (cache);
         rs::AudioEngine engine (project);

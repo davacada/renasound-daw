@@ -21,6 +21,8 @@ public:
     ~LibraryPanel() override;
 
     void refresh();
+    // every folder the Library looks in (recordings, added folders, kit folders, Ableton's libraries)
+    juce::Array<juce::File> getSearchFolders() const;
     void resized() override;
     void paint (juce::Graphics&) override;
 

@@ -1,6 +1,7 @@
 #include "MixerView.h"
 #include "DeviceWindow.h"
 #include "InsertList.h"
+#include "TrackColours.h"
 
 namespace rs
 {
@@ -269,9 +270,65 @@ public:
         });
     }
 
+    // the top of the strip (colour bar + name): click the bar for colours, right-click for the track menu,
+    // drag sideways to move the track
+    bool inNameArea (juce::Point<int> p) const { return p.y < 30; }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (track == nullptr || ! inNameArea (e.getMouseDownPosition()) || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 6) return;
+        auto* mv = findParentComponentOfClass<MixerView>();
+        if (mv == nullptr) return;
+        dragging = true;
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        const int x = e.getEventRelativeTo (&mv->stripHolder).x;
+        mv->dropSlot = juce::jlimit (0, mv->strips.size(), (x + MixerView::stripWidth / 2) / MixerView::stripWidth);
+        mv->repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        auto* mv = findParentComponentOfClass<MixerView>();
+        if (dragging)
+        {
+            dragging = false;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            if (mv == nullptr) return;
+            const int at = mv->dropSlot;
+            mv->dropSlot = -1;
+            mv->repaint();
+            int from = mv->strips.indexOf (this);
+            if (at < 0 || from < 0 || at == from || at == from + 1) return;
+            juce::MessageManager::callAsync ([&c = ctx, id = track->id, to = at > from ? at - 1 : at]
+            {
+                c.project.beginEdit();
+                c.project.moveTrack (id, to);
+            });
+            return;
+        }
+        if (track != nullptr && ! e.mods.isPopupMenu() && e.getMouseDownPosition().y < 7 && e.getDistanceFromDragStart() < 4)
+            trackcolours::show (ctx, track->id, getScreenBounds().withHeight (8));
+    }
+
+    void showTrackMenu()
+    {
+        auto* mv = findParentComponentOfClass<MixerView>();
+        const int index = mv != nullptr ? mv->strips.indexOf (this) : -1;
+        const int n = (int) ctx.project.tracks.size();
+        juce::PopupMenu m;
+        m.addItem ("Rename...", [this] { if (ctx.renameTrack) ctx.renameTrack (track->id); });
+        m.addItem ("Colour...", [this] { trackcolours::show (ctx, track->id, getScreenBounds().withHeight (30)); });
+        m.addSeparator();
+        auto move = [&c = ctx, id = track->id] (int to) { c.project.beginEdit(); c.project.moveTrack (id, to); };
+        m.addItem ("Move left", index > 0, false, [move, index] { move (index - 1); });
+        m.addItem ("Move right", index >= 0 && index < n - 1, false, [move, index] { move (index + 1); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (track != nullptr) ctx.selectTrack (track->id);
+        if (track != nullptr && e.mods.isPopupMenu() && inNameArea (e.getPosition())) { showTrackMenu(); return; }
         if (track != nullptr && inputRow.contains (e.getPosition())) { showInputMenu(); return; }
         if (isInstrumentTrack() && instrumentRow.contains (e.getPosition()))
         {
@@ -297,7 +354,7 @@ public:
     juce::Viewport insertView;
     InsertList inserts;
     juce::Rectangle<int> meterArea, instrumentRow, inputRow, insertsLabel;
-    bool instrumentHover = false, inputHover = false, flash = false;
+    bool instrumentHover = false, inputHover = false, flash = false, dragging = false;
 };
 
 // =============================================================================
@@ -354,6 +411,14 @@ void MixerView::scrollToTrack (int trackId)
             if (x < viewX || x + stripWidth > viewX + viewport.getViewWidth())
                 viewport.setViewPosition (juce::jmax (0, x - stripWidth), 0);
         }
+}
+
+void MixerView::paintOverChildren (juce::Graphics& g)
+{
+    if (dropSlot < 0) return;
+    const int x = viewport.getX() + dropSlot * stripWidth - viewport.getViewPositionX() - 2;
+    g.setColour (theme::accent);
+    g.fillRect (x - 1, viewport.getY() + 4, 3, viewport.getHeight() - 8);
 }
 
 void MixerView::resized()

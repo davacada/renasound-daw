@@ -96,6 +96,7 @@ struct Clip
     juce::String name;
     double startBeat = 0;
     bool locked = false;        // can't be moved, trimmed or deleted until unlocked
+    int lane = 0;               // which of the track's lanes it sits in (all lanes play, unless a lane is muted)
 
     // Audio clips
     AudioDataPtr audio;
@@ -206,6 +207,12 @@ struct Track
     bool autoName = false;   // the name follows the chosen instrument until the user renames the track
     std::vector<ClipPtr> clips;
 
+    // Lanes: a track can stack its clips in several rows (layers, alternative takes). All of them play
+    // together; a muted lane is silent.
+    int numLanes = 1;
+    std::atomic<juce::uint32> mutedLanes { 0 };   // bit n = lane n muted
+    bool laneMuted (int lane) const { return lane > 0 && lane < 32 && (mutedLanes.load() >> lane & 1u) != 0; }
+
     // Where the track records from.
     //   Audio tracks: a hardware input (first channel, 0-based; -1 = none), mono or a stereo pair.
     //   Instrument tracks: "" = follows the selection (on-screen / computer keyboard and every MIDI
@@ -263,7 +270,7 @@ public:
         bool stems = false, stemsWithMix = true;
     } song;
     int countIn = 0;   // clicks before recording starts: 0 none, 1-4 clicks, 101 = 1 bar, 102 = 2 bars
-    int countInBeats() const { return countIn > 100 ? (countIn - 100) * beatsPerBar : countIn; }
+    int countInBeats() const { return countIn > 100 ? (countIn - 100) * beatsPerBar : 0; }   // only whole bars (1 or 2)
     int beatsPerBar = 4;
     bool loopEnabled = false;
     double loopStart = 0, loopEnd = 16;   // beats
@@ -283,6 +290,10 @@ public:
     // ---- editing helpers (all take the lock themselves) ----
     TrackPtr addTrack (Track::Type);
     void removeTrack (int trackId);
+    // a copy of a track (instrument, effects, automation, clips, lanes) placed at insertIndex
+    // (-1 = right after the original); returns the new track's id, or -1
+    int duplicateTrack (int trackId, int insertIndex = -1);
+    void moveTrack (int trackId, int newIndex);
     ClipPtr addAudioClip (int trackId, const juce::File&, double startBeat);
     ClipPtr addMidiClip (int trackId, double startBeat, double lengthBeats);
     void removeClip (int clipId);

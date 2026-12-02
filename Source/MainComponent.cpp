@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "SoundReplace.h"
 #include "AudioFit.h"
 #include "SoundMatch.h"
 #include "MidiImport.h"
@@ -22,14 +23,12 @@ MainComponent::MainComponent()
     typingButton.setTooltip ("Musical typing: play the instrument with your computer keyboard.\n"
                              "A S D F G H J K L = white keys, W E T Y U O P = black keys, Z / X = octave, C / V = velocity");
     addAndMakeVisible (countInBox);
-    {
-        const std::pair<const char*, int> counts[] { { "No count-in", 0 }, { "1 click", 1 }, { "2 clicks", 2 }, { "3 clicks", 3 },
-                                                     { "4 clicks", 4 }, { "1 bar", 101 }, { "2 bars", 102 } };
-        for (auto& [name, code] : counts) countInBox.addItem (name, code + 1000);
-        countInBox.setSelectedId (1000, juce::dontSendNotification);
-        countInBox.setTooltip ("Count-in: how many metronome clicks play before recording starts");
-        countInBox.onChange = [this] { project.countIn = countInBox.getSelectedId() - 1000; project.dirty = true; };
-    }
+    countInBox.addItem ("0", 1000);
+    countInBox.addItem ("1 bar", 1101);
+    countInBox.addItem ("2 bars", 1102);
+    countInBox.setSelectedId (1000, juce::dontSendNotification);
+    countInBox.setTooltip ("Count-in: a bar or two of metronome clicks before recording starts");
+    countInBox.onChange = [this] { project.countIn = countInBox.getSelectedId() - 1000; project.dirty = true; };
     addAndMakeVisible (snapButton);
     addAndMakeVisible (gridBox);
     snapButton.setClickingTogglesState (true);
@@ -503,7 +502,8 @@ void MainComponent::timerCallback()
     recordButton.setToggleState (engine.isRecording() || (engine.isCountingIn() && (juce::Time::getMillisecondCounter() / 250) % 2 == 0), juce::dontSendNotification);
     if (engine.isCountingIn())
         timeDisplay.setText ("COUNT  " + juce::String (engine.countInBeatsLeft()), juce::dontSendNotification);
-    if (countInBox.getSelectedId() != project.countIn + 1000) countInBox.setSelectedId (project.countIn + 1000, juce::dontSendNotification);
+    if (const int want = project.countIn > 100 ? project.countIn + 1000 : 1000; countInBox.getSelectedId() != want)
+        countInBox.setSelectedId (want, juce::dontSendNotification);
     loopButton.setToggleState (project.loopEnabled, juce::dontSendNotification);
     clickButton.setToggleState (engine.metronomeOn.load(), juce::dontSendNotification);
     if (! bpm.isMouseButtonDown() && std::abs (bpm.getValue() - project.bpm) > 0.01)
@@ -796,23 +796,34 @@ void MainComponent::importMixcraft (const juce::File& f, juce::Array<juce::File>
         return;
     }
 
-    // some audio isn't next to the project: offer to look for it
+    // some audio isn't next to the project: the same files or the closest sounds from the Library, or a folder to look in
     auto list = imp->missingFiles.size() <= 6 ? imp->missingFiles.joinIntoString ("\n")
                                               : imp->missingFiles.joinIntoString ("\n", 0, 5) + "\n...and " + juce::String (imp->missingFiles.size() - 5) + " more";
     auto opts = juce::MessageBoxOptions()
                     .withIconType (juce::MessageBoxIconType::NoIcon)
                     .withTitle (juce::String (imp->missingFiles.size()) + " audio file" + (imp->missingFiles.size() == 1 ? "" : "s") + " not found")
                     .withMessage ("This " + imp->fromApp + " project uses audio that isn't in its folder:\n\n" + list
-                                  + "\n\nPoint RENASOUND to the folder that has them (it looks inside subfolders too), or import without them.")
-                    .withButton ("Find them...", 1)
+                                  + "\n\nRENASOUND can look through your Library for the same files, or put the closest sounds in their place: "
+                                    "it works out what each one was from its name, its tempo and where it plays in the song (a kick on 1 and 3, "
+                                    "a 2-bar conga loop...), and fits loops to the song's tempo.\n\n"
+                                    "Or point it to the folder that has them (it looks inside subfolders too).")
+                    .withButton ("Use my Library", 1)
+                    .withButton ("Find them in a folder...", 3)
                     .withButton ("Import without them", 2)
-                    .withButton ("Cancel", 0)
                     .withAssociatedComponent (this);
 
     messageBox = juce::AlertWindow::showScopedAsync (opts, [this, imp, f, searchFolders] (int r)
     {
         if (r == 2) { applyImport (*imp, f); return; }
-        if (r != 1) return;
+        if (r == 1)
+        {
+            auto folders = library.getSearchFolders();
+            for (auto& d : searchFolders) folders.addIfNotAlreadyThere (d);
+            folders.addIfNotAlreadyThere (f.getParentDirectory());
+            replaceMissingThenApply (imp, f, folders);
+            return;
+        }
+        if (r != 3) return;
         chooser = std::make_unique<juce::FileChooser> ("Where are the audio files?", f.getParentDirectory());
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
                               [this, f, searchFolders] (const juce::FileChooser& fc)
@@ -822,6 +833,41 @@ void MainComponent::importMixcraft (const juce::File& f, juce::Array<juce::File>
             juce::MessageManager::callAsync ([this, f, folders] { importMixcraft (f, folders); });
         });
     });
+}
+
+// Finds stand-ins for the missing sounds on a background thread (with a progress window), then opens the project.
+void MainComponent::replaceMissingThenApply (std::shared_ptr<DawImport> imp, const juce::File& f, juce::Array<juce::File> folders)
+{
+    struct Job : juce::ThreadWithProgressWindow
+    {
+        Job (std::shared_ptr<DawImport> i, juce::Array<juce::File> fo)
+            : juce::ThreadWithProgressWindow ("Finding the missing sounds...", true, true), imp (std::move (i)), folders (std::move (fo)) {}
+        void run() override
+        {
+            soundreplace::findAndPlace (*imp, folders,
+                                        [this] (double v, const juce::String& t) { setProgress (v); setStatusMessage (t); },
+                                        [this] { return threadShouldExit(); });
+        }
+        std::shared_ptr<DawImport> imp;
+        juce::Array<juce::File> folders;
+    };
+    auto* job = new Job (imp, folders);
+    job->launchThread();
+    // ThreadWithProgressWindow deletes itself only when asked to; poll until it's done
+    struct Waiter : juce::Timer
+    {
+        Waiter (MainComponent& m, Job* j, std::shared_ptr<DawImport> i, juce::File fl) : mc (m), job (j), imp (std::move (i)), file (std::move (fl)) { startTimer (100); }
+        void timerCallback() override
+        {
+            if (job->isThreadRunning()) return;
+            stopTimer();
+            delete job;
+            mc.applyImport (*imp, file);
+            juce::MessageManager::callAsync ([w = this] { delete w; });
+        }
+        MainComponent& mc; Job* job; std::shared_ptr<DawImport> imp; juce::File file;
+    };
+    new Waiter (*this, job, imp, f);
 }
 
 void MainComponent::applyImport (DawImport& imp, const juce::File& source)
@@ -1170,7 +1216,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& c)
                   cmdPlayPause, cmdRecord, cmdToStart, cmdToggleLoop, cmdToggleMetronome,
                   cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
                   cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
-                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect, cmdMakeInstrument });
+                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect, cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown });
 }
 
 void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info)
@@ -1206,7 +1252,26 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.addDefaultKeypress (KP::deleteKey, 0);
             info.addDefaultKeypress (KP::backspaceKey, 0);
             break;
-        case cmdDuplicateClip: info.setInfo ("Duplicate clip", "", "Edit", 0); info.addDefaultKeypress ('d', cmd); break;
+        case cmdDuplicateClip:
+            // Cmd+D: the selected clips, or the selected track when no clip is selected
+            info.setInfo (timeline.hasClipSelection() || project.findTrack (ctx.selectedTrackId) == nullptr ? "Duplicate clip" : "Duplicate track", "", "Edit", 0);
+            info.addDefaultKeypress ('d', cmd);
+            break;
+        case cmdDuplicateTrack: info.setInfo ("Duplicate track", "", "Edit", 0); info.addDefaultKeypress ('d', cmd | shift);
+                                info.setActive (project.findTrack (ctx.selectedTrackId) != nullptr); break;
+        case cmdAddLane:        info.setInfo ("Add lane to track", "", "Edit", 0); info.addDefaultKeypress ('k', 0);
+                                info.setActive (project.findTrack (ctx.selectedTrackId) != nullptr); break;
+        case cmdMoveTrackUp:
+        case cmdMoveTrackDown:
+        {
+            const bool up = id == cmdMoveTrackUp;
+            info.setInfo (up ? "Move track up" : "Move track down", "", "Edit", 0);
+            info.addDefaultKeypress (up ? juce::KeyPress::upKey : juce::KeyPress::downKey, juce::ModifierKeys::altModifier);
+            int index = -1;
+            for (int i = 0; i < (int) project.tracks.size(); ++i) if (project.tracks[(size_t) i]->id == ctx.selectedTrackId) index = i;
+            info.setActive (index >= 0 && (up ? index > 0 : index < (int) project.tracks.size() - 1));
+            break;
+        }
         case cmdSplitClip:     info.setInfo ("Split clip at playhead", "", "Edit", 0); info.addDefaultKeypress ('s', 0); break;
         case cmdAddAudioTrack:      info.setInfo ("Add audio track", "", "Edit", 0);      info.addDefaultKeypress ('t', cmd); break;
         case cmdAddInstrumentTrack: info.setInfo ("Add instrument track", "", "Edit", 0); info.addDefaultKeypress ('t', cmd | shift); break;
@@ -1261,7 +1326,21 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdUndo: engine.stop(); project.undo(); break;
         case cmdRedo: engine.stop(); project.redo(); break;
         case cmdDeleteClip:    timeline.deleteSelection(); break;
-        case cmdDuplicateClip: timeline.duplicateSelection(); break;
+        case cmdDuplicateClip:
+            if (timeline.hasClipSelection()) timeline.duplicateSelection();
+            else if (project.findTrack (ctx.selectedTrackId) != nullptr) timeline.duplicateTrack (ctx.selectedTrackId);
+            break;
+        case cmdDuplicateTrack: if (project.findTrack (ctx.selectedTrackId) != nullptr) timeline.duplicateTrack (ctx.selectedTrackId); break;
+        case cmdAddLane:        timeline.addClipLane (ctx.selectedTrackId); break;
+        case cmdMoveTrackUp:
+        case cmdMoveTrackDown:
+        {
+            int index = -1;
+            for (int i = 0; i < (int) project.tracks.size(); ++i) if (project.tracks[(size_t) i]->id == ctx.selectedTrackId) index = i;
+            const int to = index + (info.commandID == cmdMoveTrackUp ? -1 : 1);
+            if (index >= 0 && to >= 0 && to < (int) project.tracks.size()) { project.beginEdit(); project.moveTrack (ctx.selectedTrackId, to); }
+            break;
+        }
         case cmdSplitClip:     timeline.splitSelection (engine.getPositionBeats()); break;
         case cmdCut:           timeline.cutSelection(); break;
         case cmdCopy:          timeline.copySelection(); break;
@@ -1384,6 +1463,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addCommandItem (cm, cmdReverse); m.addCommandItem (cm, cmdLock); m.addCommandItem (cm, cmdDeleteClip);
             m.addSeparator();
             m.addCommandItem (cm, cmdAddAudioTrack); m.addCommandItem (cm, cmdAddInstrumentTrack);
+            m.addCommandItem (cm, cmdDuplicateTrack); m.addCommandItem (cm, cmdAddLane);
+            m.addCommandItem (cm, cmdMoveTrackUp); m.addCommandItem (cm, cmdMoveTrackDown);
             m.addSeparator();
             m.addCommandItem (cm, cmdTrackEffects); m.addCommandItem (cm, cmdMasterEffects);
             break;

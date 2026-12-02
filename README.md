@@ -6,6 +6,16 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.23: lanes, duplicate track, stand-ins for missing sounds
+
+- **Lanes:** press **K** (or right-click a track > Add lane) to give the selected track another lane. Drag clips between lanes and tracks; every lane plays, and each extra lane has its own mute and remove buttons.
+- **Duplicate track:** select a track and press **Cmd+D** (Ctrl+D on Windows), or hold **Option** (Alt) and drag the track's header to where the copy should go. The copy has the same instrument, effects, automation, lanes and clips. Dragging a header without Option moves the track.
+- **Move tracks:** drag a track by its header (or by the colour bar on its left, which shows a grip) up or down; in the mixer, drag a strip by its name sideways. **Option+Up / Option+Down** (Alt on Windows) and the right-click menus move the selected track one place.
+- **Track colours:** click the colour bar on the left of a track (or the top of its mixer strip), or right-click > Colour..., and pick one of 24 colours or "More colours..." for any colour. Clips and automation follow the track's colour.
+- **Count-in:** the menu next to the metronome now offers just 0, 1 bar or 2 bars.
+- **Mono or stereo recording:** the small arrow next to an audio track's **R** button (or right-clicking R) chooses Stereo or Mono and which input to record from.
+- **Missing sounds in Mixcraft / Ableton projects:** choose **Use my Library** and RENASOUND finds the same file anywhere in your Library, or puts the closest sound in its place. It works out what each missing sound was from its name, its tempo (from the name or Live's warp markers) and where it plays (a short sound on beats 1 and 3 is a kick, on 2 and 4 a snare, on the off-beats a hi-hat; a long one repeated back to back is a loop), then picks a sound of the same kind and fits loops to the song's tempo. Stand-ins are marked with an approximately-equal sign and listed after the import.
+
 ## What's new in 0.22: search instruments and effects
 
 - **Search instruments...** at the top of the instrument menu: type to find any RENASYNTH sound, drum kit (yours too), recorded instrument, organ or electric piano preset, or plugin instrument.

@@ -341,7 +341,15 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
                 const auto file = finder.find (a.path, a.relPath, projectDir);
                 if (! file.existsAsFile())
                 {
-                    missing.insert (a.path.fromLastOccurrenceOf ("\\", false, false));
+                    const auto fileName = a.path.fromLastOccurrenceOf ("\\", false, false).fromLastOccurrenceOf ("/", false, false);
+                    missing.insert (fileName);
+                    MissingUse u;
+                    u.trackId = te->getIntAttribute ("id");
+                    u.startBeat = a.startBeat; u.offsetSec = a.offsetSec; u.lengthSec = a.lengthSec;
+                    u.clipName = a.name; u.trackName = name;
+                    auto it = std::find_if (result.missingSounds.begin(), result.missingSounds.end(), [&] (auto& m) { return m.fileName == fileName; });
+                    if (it == result.missingSounds.end()) { result.missingSounds.push_back ({ fileName, {} }); it = result.missingSounds.end() - 1; }
+                    it->uses.push_back (u);
                     continue;
                 }
                 auto* ce = te->createNewChildElement ("CLIP");

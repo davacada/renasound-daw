@@ -2,6 +2,7 @@
 #include "AbletonLibrary.h"
 #include "../Drums.h"
 #include "../RecordedInstruments.h"
+#include "../SoundInstrument.h"
 
 namespace rs
 {
@@ -99,6 +100,14 @@ LibraryPanel::LibraryPanel (AppContext& c) : ctx (c)
 }
 
 LibraryPanel::~LibraryPanel() { scanner.reset(); }
+
+juce::Array<juce::File> LibraryPanel::getSearchFolders() const
+{
+    juce::Array<juce::File> out (folders);
+    for (auto& a : ableton::findLibraries()) out.addIfNotAlreadyThere (a.folder);
+    out.addIfNotAlreadyThere (soundinst::instrumentsFolder());
+    return out;
+}
 
 void LibraryPanel::saveFolders()
 {

@@ -20,6 +20,7 @@ public:
 
     void resized() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;   // trackpad pinch
 
@@ -63,8 +64,19 @@ public:
     // each row: the track's clip row, followed by its visible automation lanes
     int trackTop (int trackIndex) const;            // in content pixels (before scrolling)
     int trackFullHeight (int trackIndex) const;
+    // a track's clip lanes: each is trackHeight tall, stacked; automation lanes follow them
+    int numClipLanes (int trackIndex) const;
+    int clipRowHeight (int trackIndex) const { return trackHeight * numClipLanes (trackIndex); }
+    // every clip lane of every track in one list, top to bottom (for dragging clips across tracks and lanes)
+    int globalLane (int trackIndex, int lane) const;
+    bool fromGlobalLane (int global, int& trackIndex, int& lane) const;
+    // lanes: add one to a track / remove one (its clips go with it)
+    void addClipLane (int trackId);
+    void removeClipLane (int trackId, int lane);
+    // tracks: a copy (Cmd+D / Option-drag on the header)
+    void duplicateTrack (int trackId, int insertIndex = -1);
     int contentHeight() const;
-    struct RowHit { int track = -1; int lane = -1; int laneTop = 0; };   // lane = index into Track::automation, -1 = clip row
+    struct RowHit { int track = -1; int lane = -1; int laneTop = 0; int clipLane = 0; };   // lane = index into Track::automation, -1 = clip row (clipLane says which)
     RowHit rowAt (int yInLanes) const;
     int trackIndexAtY (int yInLanes) const { return rowAt (yInLanes).track; }
 
@@ -83,6 +95,7 @@ private:
     class Lanes;
     class TrackHeader;
     class LaneHeader;
+    class ClipLaneHeader;
 
     std::unique_ptr<Ruler> ruler;
     std::unique_ptr<Lanes> lanes;
@@ -92,6 +105,8 @@ private:
     std::unique_ptr<juce::AlertWindow> renameWindow;
     double dropIndicatorBeat = -1;
     int dropIndicatorTrack = -1;
+    int trackDropLine = -1;     // Option-dragging a track header: where the copy will go (track index), -1 = none
+    friend class TrackHeader;
 
     void importFilesAt (const juce::StringArray& files, int xInThis, int yInThis);
     void changeListenerCallback (juce::ChangeBroadcaster*) override { rebuild(); }

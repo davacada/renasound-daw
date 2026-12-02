@@ -985,6 +985,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
         for (auto& c : t.clips)
         {
             if (soloClip != 0 && c->id != soloClip) continue;
+            if (soloClip == 0 && t.laneMuted (c->lane)) continue;
             const AudioData* data = c->getPlaybackAudio();
             if (data == nullptr) continue;
             const double cs = c->startBeat * spb;
@@ -1044,6 +1045,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             for (auto& c : t.clips)
             {
                 if (soloClip != 0 && c->id != soloClip) continue;
+                if (soloClip == 0 && pass == 1 && t.laneMuted (c->lane)) continue;   // note-offs still go out
                 const double cs = c->startBeat * spb;
                 if (cs >= endSec || cs + c->lengthBeats * spb < startSec - 1.0) continue;
 

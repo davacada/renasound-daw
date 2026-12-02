@@ -18,6 +18,7 @@ public:
 
     void resized() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void scrollToTrack (int trackId);   // -1 = master (always visible)
 
     static constexpr int stripWidth = 124;
@@ -30,6 +31,7 @@ private:
     juce::OwnedArray<Strip> strips;
     std::unique_ptr<Strip> masterStrip;
     int flashTrackId = -1, flashCountdown = 0;
+    int dropSlot = -1;   // dragging a strip: where it will go (strip index), -1 = none
 
     void rebuild();
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

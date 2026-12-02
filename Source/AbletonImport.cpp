@@ -507,11 +507,6 @@ DawImport importAbletonProject (const juce::File& file, const juce::Array<juce::
             // ---- audio ----
             juce::String sampleName;
             const auto file2 = resolveSample (child (c, "SampleRef/FileRef"), projectDir, finder, sampleName);
-            if (! file2.existsAsFile())
-            {
-                if (sampleName.isNotEmpty()) missing.insert (sampleName);
-                continue;
-            }
 
             const bool warped = flag (c, "IsWarped", true);
             Warp warp;
@@ -520,6 +515,35 @@ DawImport importAbletonProject (const juce::File& file, const juce::Array<juce::
                 for (auto* m : wm->getChildWithTagNameIterator ("WarpMarker"))
                     warp.marks.push_back ({ m->getDoubleAttribute ("BeatTime"), m->getDoubleAttribute ("SecTime") });
             std::sort (warp.marks.begin(), warp.marks.end());
+
+            if (! file2.existsAsFile())
+            {
+                if (sampleName.isEmpty()) continue;
+                missing.insert (sampleName);
+                // remember how it was used, so a stand-in can take its place
+                double srcSpb = 0;
+                if (warped && warp.marks.size() >= 2)
+                {
+                    const auto& a = warp.marks.front();
+                    const auto& b = warp.marks.back();
+                    srcSpb = (b.second - a.second) / juce::jmax (1.0e-9, b.first - a.first);
+                }
+                auto it = std::find_if (result.missingSounds.begin(), result.missingSounds.end(), [&] (auto& m) { return m.fileName == sampleName; });
+                if (it == result.missingSounds.end()) { result.missingSounds.push_back ({ sampleName, {} }); it = result.missingSounds.end() - 1; }
+                for (auto& seg : segmentsFor (c, length, ! warped, secPerBeat))
+                {
+                    MissingUse u;
+                    u.trackId = te->getIntAttribute ("id");
+                    u.startBeat = ref.position + seg.timelineOffset;
+                    u.offsetSec = juce::jmax (0.0, warped ? warp.secAt (seg.contentStart) : seg.contentStart);
+                    const double segBeats = warped ? seg.contentEnd - seg.contentStart : (seg.contentEnd - seg.contentStart) / secPerBeat;
+                    u.lengthSec = segBeats * secPerBeat;
+                    u.sourceSecPerBeat = srcSpb;
+                    u.clipName = clipName; u.trackName = name;
+                    it->uses.push_back (u);
+                }
+                continue;
+            }
 
             if (warped && warp.marks.size() >= 2)
             {

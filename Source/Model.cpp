@@ -148,6 +148,95 @@ TrackPtr Project::addTrack (Track::Type type)
     return t;
 }
 
+int Project::duplicateTrack (int trackId, int insertIndex)
+{
+    auto root = toXml();
+    if (root == nullptr) return -1;
+    juce::XmlElement* original = nullptr;
+    int originalIndex = 0, index = 0;
+    for (auto* te : root->getChildWithTagNameIterator ("TRACK"))
+    {
+        if (te->getIntAttribute ("id") == trackId) { original = te; originalIndex = index; }
+        ++index;
+    }
+    if (original == nullptr) return -1;
+
+    auto* copy = new juce::XmlElement (*original);
+    int next = nextId;
+    const int newTrackId = next++;
+    copy->setAttribute ("id", newTrackId);
+    copy->setAttribute ("autoName", false);
+    copy->setAttribute ("armed", false);
+    copy->setAttribute ("solo", false);
+    {
+        // "Bass" -> "Bass 2", "Bass 2" -> "Bass 3"... skipping names already taken
+        auto base = original->getStringAttribute ("name");
+        int n = 2;
+        if (auto tail = base.fromLastOccurrenceOf (" ", false, false); tail.containsOnly ("0123456789") && tail.isNotEmpty())
+        {
+            n = tail.getIntValue() + 1;
+            base = base.upToLastOccurrenceOf (" ", false, false);
+        }
+        auto taken = [&] (const juce::String& nm) { for (auto& t : tracks) if (t->name == nm) return true; return false; };
+        while (taken (base + " " + juce::String (n))) ++n;
+        copy->setAttribute ("name", base + " " + juce::String (n));
+    }
+    // fresh effect ids, and the automation that points at them follows
+    std::map<int, int> uidMap;
+    for (auto* fe : copy->getChildIterator())
+        if (fe->hasTagName ("FX") || fe->hasTagName ("INSTRUMENT"))
+        {
+            const int old = fe->getIntAttribute ("uid", 0);
+            const int fresh = nextFxUid++;
+            if (old > 0) uidMap[old] = fresh;
+            fe->setAttribute ("uid", fresh);
+        }
+    for (auto* ae : copy->getChildWithTagNameIterator ("AUTOMATION"))
+    {
+        auto lane = AutomationLane::fromId (ae->getStringAttribute ("param"));
+        if (uidMap.count (lane.fxUid)) { lane.fxUid = uidMap[lane.fxUid]; ae->setAttribute ("param", lane.getId()); }
+    }
+    for (auto* ce : copy->getChildWithTagNameIterator ("CLIP"))
+        ce->setAttribute ("id", next++);
+
+    const int at = insertIndex < 0 ? originalIndex + 1 : juce::jlimit (0, index, insertIndex);
+    // put it before the at-th TRACK element (or after the last one)
+    juce::XmlElement* before = nullptr;
+    juce::XmlElement* lastTrack = nullptr;
+    int k = 0;
+    for (auto* te : root->getChildWithTagNameIterator ("TRACK"))
+    {
+        if (k++ == at) before = te;
+        lastTrack = te;
+    }
+    auto indexOf = [&root] (const juce::XmlElement* e) { int i = 0; for (auto* c : root->getChildIterator()) { if (c == e) return i; ++i; } return i; };
+    const int childIndex = before != nullptr ? indexOf (before) : indexOf (lastTrack) + 1;
+    root->insertChildElement (copy, childIndex);
+    {
+        const juce::ScopedLock sl (lock);
+        nextId = next;
+    }
+    fromXml (*root);
+    {
+        const juce::ScopedLock sl (lock);
+        nextId = juce::jmax (nextId, next);
+    }
+    return newTrackId;
+}
+
+void Project::moveTrack (int trackId, int newIndex)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        auto it = std::find_if (tracks.begin(), tracks.end(), [trackId] (auto& t) { return t->id == trackId; });
+        if (it == tracks.end()) return;
+        auto keep = *it;
+        tracks.erase (it);
+        tracks.insert (tracks.begin() + juce::jlimit (0, (int) tracks.size(), newIndex), keep);
+    }
+    changed();
+}
+
 void Project::removeTrack (int trackId)
 {
     {
@@ -238,6 +327,7 @@ ClipPtr Project::addClipCopy (int trackId, const Clip& src, double startBeat)
         c->id = nextId++;
         c->startBeat = juce::jmax (0.0, startBeat);
         c->locked = false;
+        c->lane = juce::jlimit (0, juce::jmax (0, t->numLanes - 1), c->lane);
         t->clips.push_back (c);
     }
     changed();
@@ -397,6 +487,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         te->setAttribute ("solo", t->solo);
         te->setAttribute ("armed", t->armed);
         if (t->autoName) te->setAttribute ("autoName", true);
+        if (t->numLanes > 1) te->setAttribute ("lanes", t->numLanes);
+        if (t->mutedLanes.load() != 0) te->setAttribute ("mutedLanes", (int) t->mutedLanes.load());
         te->setAttribute ("audioInput", t->audioInput);
         te->setAttribute ("audioInputStereo", t->audioInputStereo);
         if (t->midiInput.isNotEmpty()) te->setAttribute ("midiInput", t->midiInput);
@@ -423,6 +515,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
             ce->setAttribute ("name", c->name);
             ce->setAttribute ("start", c->startBeat);
             if (c->locked) ce->setAttribute ("locked", true);
+            if (c->lane > 0) ce->setAttribute ("lane", c->lane);
             if (c->type == Clip::Type::Audio)
             {
                 ce->setAttribute ("file", c->audio != nullptr ? c->audio->file.getFullPathName() : juce::String());
@@ -617,6 +710,8 @@ void Project::fromXml (const juce::XmlElement& root)
         t->solo = te->getBoolAttribute ("solo");
         t->armed = te->getBoolAttribute ("armed");
         t->autoName = te->getBoolAttribute ("autoName");
+        t->numLanes = juce::jlimit (1, 16, te->getIntAttribute ("lanes", 1));
+        t->mutedLanes = (juce::uint32) te->getIntAttribute ("mutedLanes", 0);
         t->audioInput = te->getIntAttribute ("audioInput", 0);
         t->audioInputStereo = te->getBoolAttribute ("audioInputStereo", true);
         t->midiInput = te->getStringAttribute ("midiInput");
@@ -664,6 +759,7 @@ void Project::fromXml (const juce::XmlElement& root)
             c->name = ce->getStringAttribute ("name");
             c->startBeat = ce->getDoubleAttribute ("start");
             c->locked = ce->getBoolAttribute ("locked");
+            c->lane = juce::jlimit (0, t->numLanes - 1, ce->getIntAttribute ("lane", 0));
             if (t->type == Track::Type::Audio)
             {
                 c->type = Clip::Type::Audio;

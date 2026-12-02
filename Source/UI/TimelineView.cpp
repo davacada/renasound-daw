@@ -1,4 +1,5 @@
 #include "TimelineView.h"
+#include "TrackColours.h"
 #include "../DrumPatterns.h"
 #include "../MidiImport.h"
 #include "DeviceWindow.h"
@@ -184,6 +185,15 @@ static juce::String automationValueText (const Track& t, const AutomationLane& l
     }
 }
 
+static juce::PopupMenu::Item itemWithKey (const juce::String& text, const juce::String& key, bool enabled, std::function<void()> action)
+{
+    juce::PopupMenu::Item it (text);
+    it.shortcutKeyDescription = key;
+    it.isEnabled = enabled;
+    it.action = std::move (action);
+    return it;
+}
+
 static void showAddLaneMenu (AppContext& ctx, TrackPtr track, juce::Component* target)
 {
     juce::PopupMenu menu, more;
@@ -313,6 +323,75 @@ private:
 // =============================================================================
 //  Track header: name, mute / solo / arm, volume, meter
 // =============================================================================
+// The header of one extra clip lane: its name, mute, and remove.
+class TimelineView::ClipLaneHeader : public juce::Component
+{
+public:
+    ClipLaneHeader (TimelineView& o, TrackPtr t, int laneIndex) : owner (o), track (std::move (t)), lane (laneIndex)
+    {
+        addAndMakeVisible (mute);
+        mute.setClickingTogglesState (true);
+        mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffb020));
+        mute.setToggleState (track->laneMuted (lane), juce::dontSendNotification);
+        mute.setTooltip ("Mute this lane");
+        mute.onClick = [this]
+        {
+            owner.ctx.project.beginEdit();
+            const juce::uint32 bit = 1u << lane;
+            track->mutedLanes = mute.getToggleState() ? (track->mutedLanes.load() | bit) : (track->mutedLanes.load() & ~bit);
+            owner.ctx.project.changed();
+        };
+        addAndMakeVisible (remove);
+        remove.setTooltip ("Remove this lane (and the clips in it)");
+        remove.onClick = [this] { owner.removeClipLane (track->id, lane); };
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (theme::panel.darker (0.12f));
+        g.fillRect (getLocalBounds());
+        g.setColour (track->colour.withAlpha (0.55f));
+        g.fillRect (0, 0, 5, getHeight());
+        g.setColour (theme::grid.withAlpha (0.7f));
+        for (int x = 5; x < getWidth(); x += 8) g.drawHorizontalLine (0, (float) x, (float) x + 4);
+        int clips = 0;
+        for (auto& c : track->clips) if (c->lane == lane) ++clips;
+        g.setColour (track->laneMuted (lane) ? theme::textDim.withAlpha (0.6f) : theme::textDim);
+        g.setFont (theme::font (12.0f, true));
+        g.drawText ("LANE " + juce::String (lane + 1), 18, 10, 120, 18, juce::Justification::centredLeft);
+        g.setFont (theme::font (11.0f));
+        g.drawText (clips == 0 ? juce::String ("Drag clips here, or record") : juce::String (clips) + (clips == 1 ? " clip" : " clips"),
+                    18, 28, 200, 16, juce::Justification::centredLeft);
+        g.setColour (theme::bg);
+        g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10, 10).removeFromTop (22);
+        remove.setBounds (r.removeFromRight (24));
+        r.removeFromRight (4);
+        mute.setBounds (r.removeFromRight (24));
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        owner.ctx.selectTrack (track->id);
+        if (! e.mods.isPopupMenu()) return;
+        juce::PopupMenu m;
+        m.addItem ("Add lane", [this] { owner.addClipLane (track->id); });
+        m.addItem ("Remove lane " + juce::String (lane + 1), [this] { owner.removeClipLane (track->id, lane); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
+
+private:
+    TimelineView& owner;
+    TrackPtr track;
+    int lane;
+    juce::TextButton mute { "M" };
+    juce::TextButton remove { juce::String::fromUTF8 ("\xc3\x97") };
+};
+
 class TimelineView::TrackHeader : public juce::Component
 {
 public:
@@ -335,7 +414,6 @@ public:
         arm.setColour  (juce::TextButton::buttonOnColourId, theme::record);
         mute.setTooltip ("Mute");
         solo.setTooltip ("Solo");
-        arm.setTooltip ("Arm for recording");
 
         if (track->type == Track::Type::Instrument)
         {
@@ -370,10 +448,23 @@ public:
         for (int i = 0; i < (int) track->automation.size(); ++i)
             if (track->automation[(size_t) i].visible)
                 addAndMakeVisible (laneHeaders.add (new LaneHeader (owner, track, i)));
+        if (! track->isMaster)
+            for (int i = 1; i < juce::jlimit (1, 16, track->numLanes); ++i)
+                addAndMakeVisible (clipLaneHeaders.add (new ClipLaneHeader (owner, track, i)));
 
         mute.onClick = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->mute = mute.getToggleState(); };
         solo.onClick = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->solo = solo.getToggleState(); };
         arm.onClick  = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->armed = arm.getToggleState(); };
+        if (track->type == Track::Type::Audio)
+        {
+            addAndMakeVisible (armMenu);
+            armMenu.setColour (juce::TextButton::textColourOffId, theme::text);
+            armMenu.setConnectedEdges (juce::Button::ConnectedOnLeft);
+            armMenu.onClick = [this] { showRecordMenu(); };
+            arm.setConnectedEdges (juce::Button::ConnectedOnRight);
+            arm.addMouseListener (this, false);   // right-click on R opens the menu too
+            updateArmTooltip();
+        }
 
         addAndMakeVisible (volume);
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -432,6 +523,7 @@ public:
     {
         auto all = getLocalBounds();
         auto mainArea = all.removeFromTop (trackHeight);
+        for (auto* ch : clipLaneHeaders) ch->setBounds (all.removeFromTop (trackHeight));
         for (auto* lh : laneHeaders) lh->setBounds (all.removeFromTop (laneHeight));
 
         // effects column on the right
@@ -449,6 +541,7 @@ public:
         }
         else
         {
+            if (track->type == Track::Type::Audio) { armMenu.setBounds (row.removeFromRight (14)); row.removeFromRight (1); }
             arm.setBounds (row.removeFromRight (24));        row.removeFromRight (3);
             autoButton.setBounds (row.removeFromRight (24)); row.removeFromRight (3);   // between S and R
         }
@@ -467,7 +560,15 @@ public:
         g.setColour (selected ? theme::panelHi : theme::panel);
         g.fillRect (mainArea);
         g.setColour (track->colour);
-        g.fillRect (0, 0, 5, trackHeight);
+        g.fillRect (0, 0, overGrip ? 9 : 5, trackHeight);
+        if (overGrip)
+        {
+            // grip: drag to move the track, click to change its colour
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 2; ++col)
+                    g.fillEllipse (2.0f + col * 3.5f, trackHeight * 0.5f - 6.0f + row * 5.0f, 2.2f, 2.2f);
+        }
 
         // divider before the effects column
         g.setColour (theme::bg.withAlpha (0.6f));
@@ -514,6 +615,11 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.eventComponent == &arm)
+        {
+            if (e.mods.isPopupMenu()) showRecordMenu();
+            return;
+        }
         if (e.eventComponent == &autoButton || e.originalComponent == &autoButton)
         {
             if (e.mods.isPopupMenu()) showAddLaneMenu (owner.ctx, track, &autoButton);
@@ -531,16 +637,33 @@ public:
             return;
         }
         owner.ctx.selectTrack (track->id);
+        owner.ctx.clearClipSelection();   // so Cmd+D copies the track
+        owner.repaint();
         if (e.mods.isPopupMenu())
         {
             juce::PopupMenu menu;
             menu.addItem ("Rename...", [this] { if (owner.ctx.renameTrack) owner.ctx.renameTrack (track->id); });
+            menu.addItem ("Colour...", [this] { trackcolours::show (owner.ctx, track->id, getScreenBounds().removeFromLeft (14).withHeight (trackHeight)); });
             if (track->type == Track::Type::Instrument)
                 menu.addItem ("Choose instrument...", [this] { devicemenus::showInstrumentMenu (owner.ctx, track->id, this); });
             menu.addItem ("Show in mixer", [this] { if (owner.ctx.showInMixer) owner.ctx.showInMixer (track->id); });
             menu.addItem ("Add automation lane...", [this] { showAddLaneMenu (owner.ctx, track, &autoButton); });
             menu.addItem ("Add effect...", [this] { devicemenus::showAddEffectMenu (owner.ctx, track->id, &insertView,
                                                        [this, id = track->id] (FxPtr s) { if (owner.ctx.openDevice) owner.ctx.openDevice (id, s, false); }); });
+            menu.addSeparator();
+            {
+                int index = -1;
+                const int n = (int) owner.ctx.project.tracks.size();
+                for (int i = 0; i < n; ++i) if (owner.ctx.project.tracks[(size_t) i] == track) index = i;
+                auto move = [&o = owner, id = track->id] (int to) { o.ctx.project.beginEdit(); o.ctx.project.moveTrack (id, to); };
+                menu.addItem (itemWithKey ("Move up", juce::KeyPress (juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0).getTextDescriptionWithIcons(),
+                                           index > 0, [move, index] { move (index - 1); }));
+                menu.addItem (itemWithKey ("Move down", juce::KeyPress (juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0).getTextDescriptionWithIcons(),
+                                           index >= 0 && index < n - 1, [move, index] { move (index + 1); }));
+            }
+            menu.addItem (itemWithKey ("Add lane", "K", track->numLanes < 16, [&o = owner, id = track->id] { o.addClipLane (id); }));
+            menu.addItem (itemWithKey ("Duplicate track", juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons(), true,
+                                       [&o = owner, id = track->id] { o.duplicateTrack (id); }));
             menu.addSeparator();
             menu.addItem ("Delete track", [&o = owner, id = track->id]
             {
@@ -556,9 +679,136 @@ public:
         if (! track->isMaster && owner.ctx.renameTrack) owner.ctx.renameTrack (track->id);
     }
 
+    // drag the header: move the track; with Option (Alt) held, drop a copy there instead
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != this) return;
+        if (track->isMaster || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 6) return;
+        draggingTrack = true;
+        copying = e.mods.isAltDown();
+        setMouseCursor (copying ? juce::MouseCursor::CopyingCursor : juce::MouseCursor::DraggingHandCursor);
+        owner.trackDropLine = dropIndexFor (e);
+        owner.repaint();
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != this) return;
+        const bool grip = ! track->isMaster && e.x < gripWidth && e.y < trackHeight;
+        if (grip != overGrip) { overGrip = grip; repaint(); }
+        setMouseCursor (overGrip ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseExit (const juce::MouseEvent&) override { if (overGrip) { overGrip = false; repaint(); } }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != this) return;
+        // a click (no drag) on the colour bar: choose the track's colour
+        if (! draggingTrack && ! e.mods.isPopupMenu() && ! track->isMaster
+            && e.mouseDownPosition.x < gripWidth && e.mouseDownPosition.y < trackHeight && e.getDistanceFromDragStart() < 4)
+        {
+            trackcolours::show (owner.ctx, track->id, getScreenBounds().removeFromLeft (gripWidth).withHeight (trackHeight));
+            return;
+        }
+        if (! draggingTrack) return;
+        draggingTrack = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        const int at = owner.trackDropLine;
+        owner.trackDropLine = -1;
+        owner.repaint();
+        if (at < 0) return;
+        if (e.mods.isAltDown() || copying)
+        {
+            juce::MessageManager::callAsync ([&o = owner, id = track->id, at] { o.duplicateTrack (id, at); });
+            return;
+        }
+        int from = -1;
+        for (int i = 0; i < (int) owner.ctx.project.tracks.size(); ++i) if (owner.ctx.project.tracks[(size_t) i] == track) from = i;
+        if (from < 0 || at == from || at == from + 1) return;
+        juce::MessageManager::callAsync ([&o = owner, id = track->id, to = at > from ? at - 1 : at]
+        {
+            o.ctx.project.beginEdit();
+            o.ctx.project.moveTrack (id, to);
+        });
+    }
+
+    // the gap between tracks nearest the mouse: 0 = above the first, n = below the last
+    int dropIndexFor (const juce::MouseEvent& e) const
+    {
+        const int y = e.getEventRelativeTo (&owner).y - rulerHeight + owner.scrollY;
+        const int n = (int) owner.ctx.project.tracks.size();
+        for (int i = 0; i < n; ++i)
+            if (y < owner.trackTop (i) + owner.trackFullHeight (i) / 2) return i;
+        return n;
+    }
+
+    bool draggingTrack = false, copying = false, overGrip = false;
+    static constexpr int gripWidth = 14;
+
     TimelineView& owner;
     TrackPtr track;
     juce::TextButton mute { "M" }, solo { "S" }, arm { "R" };
+    juce::TextButton armMenu { juce::String::fromUTF8 ("\xe2\x96\xbe") };   // audio tracks: record in mono or stereo, from which input
+
+    void showRecordMenu()
+    {
+        if (track->type != Track::Type::Audio) return;
+        const auto names = owner.ctx.engine.getAudioInputNames();
+        juce::PopupMenu m;
+        m.addSectionHeader ("RECORD IN");
+        const bool hasInput = track->audioInput >= 0;
+        m.addItem (1, "Stereo", names.size() > 1, hasInput && track->audioInputStereo);
+        m.addItem (2, "Mono", names.size() > 0, hasInput && ! track->audioInputStereo);
+        if (names.isEmpty())
+            m.addItem (3, "No audio inputs found (check Audio setup)", false);
+        if (names.size() > 1)
+        {
+            m.addSectionHeader ("STEREO INPUT");
+            for (int i = 0; i + 1 < names.size(); i += 2)
+                m.addItem (200 + i, "In " + juce::String (i + 1) + "+" + juce::String (i + 2) + "   (" + names[i] + " / " + names[i + 1] + ")",
+                           true, track->audioInput == i && track->audioInputStereo);
+        }
+        if (names.size() > 0)
+        {
+            m.addSectionHeader ("MONO INPUT");
+            for (int i = 0; i < names.size(); ++i)
+                m.addItem (100 + i, "In " + juce::String (i + 1) + "   (" + names[i] + ")", true, track->audioInput == i && ! track->audioInputStereo);
+        }
+        m.addSeparator();
+        m.addItem (4, "No input", true, track->audioInput < 0);
+
+        juce::Component::SafePointer<TrackHeader> sp (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&armMenu), [sp, n = names.size()] (int id)
+        {
+            if (sp == nullptr || id == 0) return;
+            auto& t = *sp->track;
+            auto& p = sp->owner.ctx.project;
+            p.beginEdit();
+            {
+                const juce::ScopedLock sl (p.lock);
+                if (id == 1)        { t.audioInputStereo = true;  t.audioInput = juce::jmax (0, t.audioInput) & ~1; if (t.audioInput + 1 >= n) t.audioInput = 0; }
+                else if (id == 2)   { t.audioInputStereo = false; t.audioInput = juce::jmax (0, t.audioInput); }
+                else if (id == 4)   t.audioInput = -1;
+                else if (id >= 200) { t.audioInput = id - 200; t.audioInputStereo = true; }
+                else if (id >= 100) { t.audioInput = id - 100; t.audioInputStereo = false; }
+            }
+            p.dirty = true;
+            p.changed();
+            sp->updateArmTooltip();
+        });
+    }
+
+    void updateArmTooltip()
+    {
+        if (track->type != Track::Type::Audio) return;
+        juce::String in = track->audioInput < 0 ? juce::String ("no input")
+                        : track->audioInputStereo ? "In " + juce::String (track->audioInput + 1) + "+" + juce::String (track->audioInput + 2) + " (stereo)"
+                                                  : "In " + juce::String (track->audioInput + 1) + " (mono)";
+        juce::ignoreUnused (in);
+        arm.setTooltip ({});   // no hover text: the arrow (or right-click) shows the input
+        armMenu.setTooltip ({});
+    }
 
     // "Automation" with a little envelope curve; lit when the track has lanes
     struct AutoButton : juce::Button
@@ -588,6 +838,7 @@ public:
         }
     } autoButton;
     juce::OwnedArray<LaneHeader> laneHeaders;
+    juce::OwnedArray<ClipLaneHeader> clipLaneHeaders;
     juce::Viewport insertView;
     InsertList inserts;
     juce::Slider volume, pan;
@@ -635,9 +886,18 @@ public:
             auto rt = owner.rowTrack (i);
             const bool sel = owner.ctx.selectedTrackId == rt->id;
             g.setColour (rt->isMaster ? theme::accent.withAlpha (0.06f).overlaidWith (theme::lane) : sel ? theme::laneAlt.brighter (0.04f) : (i % 2 ? theme::laneAlt : theme::lane));
-            g.fillRect (0, y, getWidth(), trackHeight);
+            const int clipRows = owner.clipRowHeight (i);
+            g.fillRect (0, y, getWidth(), clipRows);
+            // extra clip lanes: a faint line between them; a muted lane is shaded
+            for (int ln = 1; ln < owner.numClipLanes (i); ++ln)
+            {
+                const int ly = y + ln * trackHeight;
+                if (rt->laneMuted (ln)) { g.setColour (theme::bg.withAlpha (0.45f)); g.fillRect (0, ly, getWidth(), trackHeight); }
+                g.setColour (theme::grid.withAlpha (0.7f));
+                for (int x = 0; x < getWidth(); x += 8) g.drawHorizontalLine (ly, (float) x, (float) x + 4);
+            }
             g.setColour (theme::bg.brighter (0.02f));   // automation lanes are darker
-            g.fillRect (0, y + trackHeight, getWidth(), owner.trackFullHeight (i) - trackHeight);
+            g.fillRect (0, y + clipRows, getWidth(), owner.trackFullHeight (i) - clipRows);
         }
 
         // loop region
@@ -738,7 +998,8 @@ public:
         const double bpm = owner.ctx.project.bpm;
         const float x0 = owner.beatToX (c.startBeat);
         const float x1 = owner.beatToX (c.getEndBeat (bpm));
-        return { x0, (float) (owner.trackTop (trackIndex) - owner.scrollY + 3), juce::jmax (4.0f, x1 - x0), (float) trackHeight - 7 };
+        const int lane = juce::jlimit (0, owner.numClipLanes (trackIndex) - 1, c.lane);
+        return { x0, (float) (owner.trackTop (trackIndex) + lane * trackHeight - owner.scrollY + 3), juce::jmax (4.0f, x1 - x0), (float) trackHeight - 7 };
     }
 
     // ---- automation lanes ----
@@ -750,7 +1011,7 @@ public:
         auto tp = owner.rowTrack (trackIndex);
         if (tp == nullptr) return;
         auto& t = *tp;
-        int y = owner.trackTop (trackIndex) + trackHeight - owner.scrollY;
+        int y = owner.trackTop (trackIndex) + owner.clipRowHeight (trackIndex) - owner.scrollY;
         for (int li = 0; li < (int) t.automation.size(); ++li)
         {
             auto& lane = t.automation[(size_t) li];
@@ -1085,6 +1346,10 @@ public:
         auto h = hitTestClip (e.getPosition());
         downBeat = owner.xToBeat ((float) e.x);
         downRow = h.trackIndex;
+        {
+            const auto rh = owner.rowAt (e.y);
+            downGlobalLane = (h.trackIndex >= 0 && rh.lane < 0) ? owner.globalLane (h.trackIndex, rh.clipLane) : -1;
+        }
 
         if (h.clip != nullptr)
         {
@@ -1115,7 +1380,7 @@ public:
                 p.findClip (c->id, &t);
                 int index = -1;
                 for (int i = 0; i < (int) p.tracks.size(); ++i) if (p.tracks[(size_t) i] == t) index = i;
-                origs.push_back ({ c, c->startBeat, c->offsetSeconds, c->lengthSeconds, c->lengthBeats, c->notes, index });
+                origs.push_back ({ c, c->startBeat, c->offsetSeconds, c->lengthSeconds, c->lengthBeats, c->notes, index, c->lane });
             };
             if (mode == Mode::Move)
             {
@@ -1128,7 +1393,12 @@ public:
         {
             if (e.mods.isPopupMenu())
             {
-                if (h.track != nullptr) { ctx.selectTrack (h.track->id); showLaneMenu (h.track, owner.ctx.snapBeat (downBeat, owner.getSnap())); }
+                if (h.track != nullptr)
+                {
+                    ctx.selectTrack (h.track->id);
+                    menuLane = owner.rowAt (e.y).clipLane;
+                    showLaneMenu (h.track, owner.ctx.snapBeat (downBeat, owner.getSnap()));
+                }
                 return;
             }
             if (h.track != nullptr) ctx.selectTrack (h.track->id);
@@ -1186,23 +1456,26 @@ public:
             double delta = ctx.snapBeat (a->start + raw, snap) - a->start;
             for (auto& o : origs) delta = juce::jmax (delta, -o.start);   // nothing before the start of the song
 
-            // move between tracks (every clip shifts by the same number of rows, onto tracks of its kind)
-            int rowDelta = 0;
-            if (const int row = owner.trackIndexAtY (e.y); row >= 0 && row < (int) p.tracks.size() && downRow >= 0)
+            // move between tracks and lanes (every clip shifts by the same number of lanes, onto tracks of its kind)
+            int laneDelta = 0;
+            if (const auto rh = owner.rowAt (e.y); rh.track >= 0 && rh.track < (int) p.tracks.size() && rh.lane < 0 && downGlobalLane >= 0)
             {
-                rowDelta = row - downRow;
+                laneDelta = owner.globalLane (rh.track, rh.clipLane) - downGlobalLane;
                 for (auto& o : origs)
                 {
-                    const int ti = o.trackIndex + rowDelta;
-                    if (ti < 0 || ti >= (int) p.tracks.size() || o.trackIndex < 0
-                        || p.tracks[(size_t) ti]->type != p.tracks[(size_t) o.trackIndex]->type) { rowDelta = 0; break; }
+                    int ti = -1, ln = 0;
+                    if (o.trackIndex < 0 || ! owner.fromGlobalLane (owner.globalLane (o.trackIndex, o.lane) + laneDelta, ti, ln)
+                        || p.tracks[(size_t) ti]->type != p.tracks[(size_t) o.trackIndex]->type) { laneDelta = 0; break; }
                 }
             }
             for (auto& o : origs)
             {
                 o.clip->startBeat = o.start + delta;
                 if (o.trackIndex < 0) continue;
-                auto target = p.tracks[(size_t) (o.trackIndex + rowDelta)];
+                int ti = o.trackIndex, ln = o.lane;
+                owner.fromGlobalLane (owner.globalLane (o.trackIndex, o.lane) + laneDelta, ti, ln);
+                auto target = p.tracks[(size_t) ti];
+                o.clip->lane = ln;
                 TrackPtr current;
                 p.findClip (o.clip->id, &current);
                 if (current != nullptr && target != current)
@@ -1411,10 +1684,14 @@ public:
         m.addItem ("Paste here", ! owner.ctx.clipboard.empty(), false, [tv, beat] { if (tv) tv->pasteAt (beat); });
         if (track->type == Track::Type::Instrument)
         {
-            m.addItem ("New MIDI clip here", [this, &p, id = track->id, beat]
+            m.addItem ("New MIDI clip here", [this, &p, id = track->id, beat, lane = menuLane]
             {
                 p.beginEdit();
-                if (auto c = p.addMidiClip (id, beat, p.beatsPerBar)) owner.ctx.selectClip (c->id);
+                if (auto c = p.addMidiClip (id, beat, p.beatsPerBar))
+                {
+                    { const juce::ScopedLock sl (p.lock); c->lane = lane; }
+                    owner.ctx.selectClip (c->id);
+                }
             });
             // a drum track: ready-made grooves, by style
             if (track->instrument != nullptr && track->instrument->type == "builtin:drums")
@@ -1429,7 +1706,7 @@ public:
                     {
                         const auto& pat = drumpatterns::all()[(size_t) i];
                         if (pat.genre != g) continue;
-                        patterns.addItem (pat.name + (pat.bars > 1 ? "  (2 bars)" : ""), [this, &p, id = track->id, beat, i]
+                        patterns.addItem (pat.name + (pat.bars > 1 ? "  (2 bars)" : ""), [this, &p, id = track->id, beat, i, lane = menuLane]
                         {
                             const auto& pt = drumpatterns::all()[(size_t) i];
                             const double start = std::floor (beat / p.beatsPerBar + 1.0e-9) * p.beatsPerBar;   // on the bar line
@@ -1438,6 +1715,7 @@ public:
                             {
                                 {
                                     const juce::ScopedLock sl (p.lock);
+                                    c->lane = lane;
                                     c->notes = pt.notes;
                                     c->name = pt.name;
                                 }
@@ -1451,17 +1729,17 @@ public:
             }
         }
         else
-            m.addItem ("Import audio here...", [this, id = track->id, beat]
+            m.addItem ("Import audio here...", [this, id = track->id, beat, lane = menuLane]
             {
                 chooser = std::make_unique<juce::FileChooser> ("Import audio", juce::File(), owner.ctx.project.audioCache.formats.getWildcardForAllFormats());
                 chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                      [this, id, beat] (const juce::FileChooser& fc)
+                                      [this, id, beat, lane] (const juce::FileChooser& fc)
                 {
                     if (fc.getResult().existsAsFile())
                     {
                         owner.ctx.project.beginEdit();
                         if (auto c = owner.ctx.project.addAudioClip (id, fc.getResult(), beat))
-                            if (owner.ctx.fitClipToSong)
+                            if ([&] { const juce::ScopedLock sl (owner.ctx.project.lock); c->lane = lane; return true; }() && owner.ctx.fitClipToSong)
                                 if (const auto what = owner.ctx.fitClipToSong (c->id, true); what.isNotEmpty() && owner.ctx.notify) owner.ctx.notify (what);
                     }
                 });
@@ -1475,6 +1753,10 @@ public:
             tv->repaint();
         });
         m.addItem ("Loop the highlighted area", owner.ctx.hasRange(), false, [tv] { if (tv) tv->loopSelection(); });
+        m.addSeparator();
+        m.addItem (itemWithKey ("Add lane", "K", track->numLanes < 16, [tv, id = track->id] { if (tv) tv->addClipLane (id); }));
+        if (menuLane > 0)
+            m.addItem ("Remove lane " + juce::String (menuLane + 1), [tv, id = track->id, lane = menuLane] { if (tv) tv->removeClipLane (id, lane); });
         m.showMenuAsync ({});
     }
 
@@ -1482,7 +1764,7 @@ public:
 
 private:
     enum class Mode { None, Move, TrimLeft, TrimRight, Marquee };
-    struct Orig { ClipPtr clip; double start, offset, lenSec, lenBeats; std::vector<MidiNote> notes; int trackIndex; };
+    struct Orig { ClipPtr clip; double start, offset, lenSec, lenBeats; std::vector<MidiNote> notes; int trackIndex; int lane = 0; };
     TimelineView& owner;
     Mode mode = Mode::None;
     std::vector<Orig> origs;
@@ -1490,6 +1772,8 @@ private:
     std::vector<int> marqueeStartSelection;
     double downBeat = 0;
     int downRow = -1;
+    int downGlobalLane = -1;
+    int menuLane = 0;
     bool dragging = false, selectOnlyOnUp = false, duplicateOnDrag = false;
     int dragLaneTrack = -1, dragLane = -1, dragPoint = -1, dragLaneTop = 0;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -1546,11 +1830,71 @@ TrackPtr TimelineView::rowTrack (int row) const
     return nullptr;
 }
 
+int TimelineView::numClipLanes (int i) const
+{
+    auto t = rowTrack (i);
+    return t == nullptr || t->isMaster ? 1 : juce::jlimit (1, 16, t->numLanes);
+}
+
+int TimelineView::globalLane (int trackIndex, int lane) const
+{
+    int g = 0;
+    for (int k = 0; k < trackIndex && k < (int) ctx.project.tracks.size(); ++k) g += numClipLanes (k);
+    return g + lane;
+}
+
+bool TimelineView::fromGlobalLane (int global, int& trackIndex, int& lane) const
+{
+    if (global < 0) return false;
+    for (int k = 0; k < (int) ctx.project.tracks.size(); ++k)
+    {
+        const int n = numClipLanes (k);
+        if (global < n) { trackIndex = k; lane = global; return true; }
+        global -= n;
+    }
+    return false;
+}
+
+void TimelineView::addClipLane (int trackId)
+{
+    auto t = ctx.project.findTrack (trackId);
+    if (t == nullptr || t->isMaster || t->numLanes >= 16) return;
+    ctx.project.beginEdit();
+    { const juce::ScopedLock sl (ctx.project.lock); ++t->numLanes; }
+    ctx.project.changed();
+}
+
+void TimelineView::removeClipLane (int trackId, int lane)
+{
+    auto t = ctx.project.findTrack (trackId);
+    if (t == nullptr || t->numLanes <= 1 || lane < 0 || lane >= t->numLanes) return;
+    ctx.project.beginEdit();
+    {
+        const juce::ScopedLock sl (ctx.project.lock);
+        auto& v = t->clips;
+        v.erase (std::remove_if (v.begin(), v.end(), [lane] (const ClipPtr& c) { return c->lane == lane; }), v.end());
+        for (auto& c : v) if (c->lane > lane) --c->lane;
+        // muted lanes below this one move up too
+        const juce::uint32 m = t->mutedLanes.load();
+        const juce::uint32 keep = m & ((1u << lane) - 1u);
+        t->mutedLanes = keep | ((m >> (lane + 1)) << lane);
+        --t->numLanes;
+    }
+    ctx.project.changed();
+}
+
+void TimelineView::duplicateTrack (int trackId, int insertIndex)
+{
+    ctx.project.beginEdit();
+    const int id = ctx.project.duplicateTrack (trackId, insertIndex);
+    if (id > 0) ctx.selectTrack (id);
+}
+
 int TimelineView::trackFullHeight (int i) const
 {
     auto t = rowTrack (i);
     if (t == nullptr) return trackHeight;
-    int h = trackHeight;
+    int h = clipRowHeight (i);
     for (auto& l : t->automation) if (l.visible) h += laneHeight;
     return h;
 }
@@ -1577,9 +1921,11 @@ TimelineView::RowHit TimelineView::rowAt (int yInLanes) const
         if (y < top + h)
         {
             hit.track = i;
-            if (y >= top + trackHeight)
+            const int clipRows = clipRowHeight (i);
+            if (y < top + clipRows) hit.clipLane = juce::jlimit (0, numClipLanes (i) - 1, (y - top) / trackHeight);
+            if (y >= top + clipRows)
             {
-                int laneTop = top + trackHeight;
+                int laneTop = top + clipRows;
                 const auto& trackLanes = rowTrack (i)->automation;
                 for (int l = 0; l < (int) trackLanes.size(); ++l)
                 {
@@ -1619,6 +1965,16 @@ void TimelineView::rebuild()
     layoutHeaders();
     updateScrollBars();
     repaint();
+}
+
+void TimelineView::paintOverChildren (juce::Graphics& g)
+{
+    if (trackDropLine < 0) return;
+    const int n = (int) ctx.project.tracks.size();
+    const int y = rulerHeight + (trackDropLine < n ? trackTop (trackDropLine) : trackTop (n)) - scrollY;
+    g.setColour (theme::accent);
+    g.fillRect (0, y - 1, getWidth() - 12, 3);
+    g.fillEllipse (2.0f, (float) y - 4.5f, 9.0f, 9.0f);
 }
 
 void TimelineView::layoutHeaders()
@@ -1911,6 +2267,7 @@ void TimelineView::importFilesAt (const juce::StringArray& files, int x, int y)
     const auto lp = lanes->getLocalPoint (this, juce::Point<int> (x, y));
     double beat = juce::jmax (0.0, ctx.snapBeat (xToBeat ((float) lp.x), getSnap()));
     int ti = trackIndexAtY (lp.y);
+    int dropLane = rowAt (lp.y).clipLane;   // dropped on one of the track's lanes
     juce::StringArray fitted;
 
     // a recorded instrument (from the Library): onto the instrument track it was dropped on, else a new one
@@ -1945,9 +2302,12 @@ void TimelineView::importFilesAt (const juce::StringArray& files, int x, int y)
         {
             target = p.addTrack (Track::Type::Audio);
             ti = (int) p.tracks.size() - 1;
+            dropLane = 0;
         }
         if (auto c = p.addAudioClip (target->id, f, beat))
         {
+            { const juce::ScopedLock sl (p.lock); c->lane = juce::jlimit (0, target->numLanes - 1, dropLane); }
+            dropLane = 0;
             ctx.selectClip (c->id);
             // a loop is stretched / moved to fit the song (part of the same undo step)
             if (ctx.fitClipToSong)
