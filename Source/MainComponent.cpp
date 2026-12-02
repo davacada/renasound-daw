@@ -1182,8 +1182,47 @@ void MainComponent::exportMixdown()
 
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new juce::AudioDeviceSelectorComponent (engine.deviceManager, 0, 2, 2, 2, true, false, true, false);
-    selector->setSize (520, 460);
+    // the device chooser, with how long a key takes to sound underneath (updates as the settings change)
+    struct Setup : juce::Component, juce::Timer
+    {
+        Setup (juce::AudioDeviceManager& d) : dm (d), selector (d, 0, 2, 2, 2, true, false, true, false)
+        {
+            addAndMakeVisible (selector);
+            latency.setFont (theme::font (13.0f));
+            latency.setColour (juce::Label::textColourId, theme::text);
+            latency.setJustificationType (juce::Justification::topLeft);
+            addAndMakeVisible (latency);
+            setSize (520, 540);
+            timerCallback();
+            startTimer (500);
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            latency.setBounds (r.removeFromBottom (74).reduced (16, 6));
+            selector.setBounds (r);
+        }
+        void timerCallback() override
+        {
+            juce::String t;
+            if (auto* dev = dm.getCurrentAudioDevice())
+            {
+                const double sr = juce::jmax (1.0, dev->getCurrentSampleRate());
+                const int buf = dev->getCurrentBufferSizeSamples();
+                const double ms = (buf + dev->getOutputLatencyInSamples()) * 1000.0 / sr;
+                t << "From key to sound: about " << juce::roundToInt (ms) << " ms  (buffer " << buf << " samples at "
+                  << juce::roundToInt (sr) << " Hz, plus the device's own delay).\n";
+                t << (ms <= 12 ? "That feels instant." : ms <= 25 ? "A smaller buffer size makes playing feel tighter."
+                                                               : "Choose a smaller buffer size (128 or 256) to make playing feel instant.");
+                t << "  Bluetooth or AirPlay outputs always add a big delay (0.1 s or more): use wired headphones or your audio interface.";
+            }
+            latency.setText (t, juce::dontSendNotification);
+        }
+        juce::AudioDeviceManager& dm;
+        juce::AudioDeviceSelectorComponent selector;
+        juce::Label latency;
+    };
+    auto* selector = new Setup (engine.deviceManager);
 
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (selector);

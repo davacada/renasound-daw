@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.23.1: playing feels instant
+
+- **Less delay between MIDI and sound:** notes from your keyboard, MIDI devices and the on-screen keyboard now play at the start of the next audio block instead of being spread over it, which removes a whole block of delay.
+- **Small audio buffer by default:** RENASOUND switches the audio buffer to 256 samples (about 5 ms) once; you can still choose another size in Audio setup.
+- **Audio setup shows the delay** from key to sound in milliseconds, with a tip when it's high (and a reminder that Bluetooth/AirPlay outputs always add a big delay).
+
 ## What's new in 0.23: lanes, duplicate track, stand-ins for missing sounds
 
 - **Lanes:** press **K** (or right-click a track > Add lane) to give the selected track another lane. Drag clips between lanes and tracks; every lane plays, and each extra lane has its own mute and remove buttons.

@@ -115,13 +115,29 @@ private:
     bool wasPlaying = false;
 
     juce::AudioBuffer<float> master;
-    juce::MidiMessageCollector midiCollector;     // on-screen / computer keyboard and unknown devices
+    // Live MIDI waits for the next audio block and no longer: every note that arrived since the last block
+    // plays at the start of this one (a MidiMessageCollector would spread them over the block and add a block of delay).
+    struct LiveQueue
+    {
+        juce::SpinLock lock;
+        juce::MidiBuffer pending;
+        void addMessageToQueue (const juce::MidiMessage& m) { const juce::SpinLock::ScopedLockType l (lock); pending.addEvent (m, 0); }
+        void removeNextBlockOfMessages (juce::MidiBuffer& out, int)
+        {
+            const juce::SpinLock::ScopedTryLockType l (lock);
+            if (! l.isLocked() || pending.isEmpty()) return;   // busy this instant: they play next block
+            out.addEvents (pending, 0, -1, 0);
+            pending.clear();
+        }
+        void reset (double) { const juce::SpinLock::ScopedLockType l (lock); pending.clear(); pending.ensureSize (4096); }
+    };
+    LiveQueue midiCollector;                      // on-screen / computer keyboard and unknown devices
     juce::MidiBuffer liveMidi;                    // what the selected track hears
 
     // MIDI devices, each with its own queue so a track can listen to just one
     static constexpr int maxMidiDevices = 16;
     juce::StringArray midiInputNames, midiInputIds;
-    std::array<juce::MidiMessageCollector, maxMidiDevices> deviceCollectors;
+    std::array<LiveQueue, maxMidiDevices> deviceCollectors;
     std::array<juce::MidiBuffer, maxMidiDevices> deviceMidi;
     std::atomic<juce::uint32> claimedDevices { 0 };   // devices given to a particular track
     const juce::MidiBuffer* midiFor (const Track&, int midiSource) const;

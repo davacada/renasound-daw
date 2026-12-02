@@ -99,6 +99,25 @@ AudioEngine::AudioEngine (Project& p) : project (p)
     std::unique_ptr<juce::XmlElement> saved;
     if (settingsFile.existsAsFile()) saved = juce::parseXML (settingsFile);
     deviceManager.initialise (2, 2, saved.get(), true);
+    // Playing an instrument should feel instant: a small audio buffer (256 samples, about 5 ms) unless the
+    // device can't do it. Done once; a bigger size chosen later in Audio setup is kept.
+    if (auto marker = settingsFile.getSiblingFile ("low-latency-1"); ! marker.existsAsFile())
+    {
+        if (auto* dev = deviceManager.getCurrentAudioDevice(); dev != nullptr && dev->getCurrentBufferSizeSamples() > 256)
+        {
+            int best = 0;
+            for (int b : dev->getAvailableBufferSizes())
+                if (b >= 128 && b <= 256 && b > best) best = b;
+            if (best > 0)
+            {
+                auto setup = deviceManager.getAudioDeviceSetup();
+                setup.bufferSize = best;
+                deviceManager.setAudioDeviceSetup (setup, true);
+            }
+        }
+        marker.getParentDirectory().createDirectory();
+        marker.replaceWithText ("RENASOUND set the audio buffer to 256 samples once, for low MIDI latency.\n");
+    }
     silence.calloc (16384);
     inputPos.fill (-1);
     enableAllInputs();
