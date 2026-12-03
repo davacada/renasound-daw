@@ -232,6 +232,12 @@ struct Track
 
     // The master track (Project::master) isn't in the track list; its effects are the master bus's
     bool isMaster = false;
+
+    // Submixes: a submix track has no clips of its own; the tracks sent to it (submixId) are mixed together
+    // into its bus, then go through its effects, volume and pan to the master, as a group.
+    bool isSubmix = false;
+    int submixId = 0;                    // the submix this track plays into (0 = straight to the master)
+    juce::AudioBuffer<float> bus;        // (audio thread) what its tracks sent it this block
     std::vector<FxPtr>* externalFx = nullptr;
     const std::vector<FxPtr>& effects() const { return externalFx != nullptr ? *externalFx : fx; }
 
@@ -293,6 +299,11 @@ public:
     // a copy of a track (instrument, effects, automation, clips, lanes) placed at insertIndex
     // (-1 = right after the original); returns the new track's id, or -1
     int duplicateTrack (int trackId, int insertIndex = -1);
+    // a new submix (placed at insertIndex in the track list, -1 = at the end)
+    TrackPtr addSubmix (const juce::String& name = {}, int insertIndex = -1);
+    // send a track into a submix (0 = none); the track moves under the submix's other tracks
+    void setSubmix (int trackId, int submixId);
+    TrackPtr submixOf (const Track&) const;   // the submix it plays into, or nullptr
     void moveTrack (int trackId, int newIndex);
     ClipPtr addAudioClip (int trackId, const juce::File&, double startBeat);
     ClipPtr addMidiClip (int trackId, double startBeat, double lengthBeats);

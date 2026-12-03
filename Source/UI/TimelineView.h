@@ -27,6 +27,8 @@ public:
     // the "+ Audio" / "+ Instrument" buttons above the track headers
     juce::TextButton addAudioButton { "+ Audio" }, addInstrumentButton { "+ Instrument" },
                      addVocoderButton { "+ Vocoder" }, addSamplerButton { "+ Sampler" }, addMasterButton { "+ Master" };
+    juce::TextButton addTrackButton { "+ Track" };   // opens a menu: Audio, Instrument, Vocoder, Sampler, Submix
+    void addSubmixTrack();
 
     void rebuild();
     void zoom (float factor, int aroundX = -1);

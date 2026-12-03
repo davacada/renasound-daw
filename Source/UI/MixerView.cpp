@@ -145,10 +145,19 @@ public:
         {
             g.setColour (theme::textDim);
             g.setFont (theme::font (11.0f, true));
-            g.drawText (track != nullptr ? "AUDIO" : "STEREO OUT", ir, juce::Justification::centred);
+            g.drawText (track == nullptr ? "STEREO OUT" : track->isSubmix ? "SUBMIX" : "AUDIO", ir, juce::Justification::centred);
         }
 
-        if (track != nullptr)
+        if (track != nullptr && track->isSubmix)
+        {
+            // what plays into it
+            int n = 0;
+            for (auto& t : ctx.project.tracks) if (t->submixId == track->id && ! t->isSubmix) ++n;
+            g.setColour (theme::textDim);
+            g.setFont (theme::font (10.5f, true));
+            g.drawText (juce::String (n) + (n == 1 ? " track" : " tracks") + " in", inputRow, juce::Justification::centred);
+        }
+        else if (track != nullptr)
         {
             auto in = inputRow.toFloat();
             g.setColour (inputHover ? theme::text.withAlpha (0.1f) : theme::bg.withAlpha (0.6f));
@@ -169,6 +178,15 @@ public:
         g.setColour (theme::textDim);
         g.setFont (theme::font (10.0f, true));
         g.drawText ("EFFECTS", insertsLabel, juce::Justification::centredLeft);
+        if (track != nullptr)
+            if (auto sub = ctx.project.submixOf (*track))
+            {
+                // plays into a submix: its colour down the left edge, and its name by "EFFECTS"
+                g.setColour (sub->colour.withAlpha (0.7f));
+                g.fillRect (0, 8, 3, getHeight() - 16);
+                g.setFont (theme::font (9.5f, true));
+                g.drawText (juce::String::fromUTF8 ("\xe2\x86\x92 ") + sub->name.toUpperCase(), insertsLabel, juce::Justification::centredRight, true);
+            }
 
         // stereo meter
         const float l = track ? track->meterL.load() : ctx.project.masterMeterL.load();
@@ -329,7 +347,7 @@ public:
     {
         if (track != nullptr) ctx.selectTrack (track->id);
         if (track != nullptr && e.mods.isPopupMenu() && inNameArea (e.getPosition())) { showTrackMenu(); return; }
-        if (track != nullptr && inputRow.contains (e.getPosition())) { showInputMenu(); return; }
+        if (track != nullptr && ! track->isSubmix && inputRow.contains (e.getPosition())) { showInputMenu(); return; }
         if (isInstrumentTrack() && instrumentRow.contains (e.getPosition()))
         {
             // the arrow (or right-click) changes the instrument; the name opens it

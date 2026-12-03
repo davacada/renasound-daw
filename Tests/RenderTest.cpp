@@ -349,6 +349,30 @@ int main (int argc, char** argv)
                       << " R " << all.getSample (1, 4800) << " (want different), " << one.getNumSamples() / 48000.0 << " s\n";
         }
 
+        // submix: tracks 1 and 2 grouped; the submix's mute / volume / solo act on both
+        {
+            juce::AudioBuffer<float> mix;
+            juce::String err;
+            auto peak = [&] { engine.renderMix (mix, 0, true, {}, err); return mix.getMagnitude (0, 0, juce::jmin (mix.getNumSamples(), 48000)); };
+            const float before = peak();
+            auto sub = project.addSubmix();
+            project.setSubmix (a->id, sub->id);
+            project.setSubmix (b->id, sub->id);
+            const float grouped = peak();
+            sub->mute = true;  const float muted = peak();  sub->mute = false;
+            sub->volume = 0.0f; const float silent = peak(); sub->volume = 1.0f;
+            c->solo = true; const float otherSolo = peak();
+            sub->solo = true; const float subSolo = peak();
+            c->solo = false; sub->solo = false;
+            int order = 0, ia = -1, ib = -1, is = -1;
+            for (auto& t : project.tracks) { if (t == a) ia = order; if (t == b) ib = order; if (t == sub) is = order; ++order; }
+            std::cout << "submix: mix " << before << " grouped " << grouped << " (want same), submix muted " << muted << " volume 0 " << silent
+                      << " (want only track 3), track 3 solo " << otherSolo << ", + submix solo " << subSolo << " (want more)"
+                      << "; order sub " << is << " a " << ia << " b " << ib << "\n";
+            project.removeTrack (sub->id);
+            std::cout << "submix removed: track 1 sends to " << a->submixId << " (want 0)\n";
+        }
+
         // MIDI recording shows up while it records
         auto inst = project.addTrack (rs::Track::Type::Instrument);
         a->armed = b->armed = c->armed = false;

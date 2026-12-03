@@ -231,8 +231,36 @@ void Project::moveTrack (int trackId, int newIndex)
         auto it = std::find_if (tracks.begin(), tracks.end(), [trackId] (auto& t) { return t->id == trackId; });
         if (it == tracks.end()) return;
         auto keep = *it;
-        tracks.erase (it);
-        tracks.insert (tracks.begin() + juce::jlimit (0, (int) tracks.size(), newIndex), keep);
+        if (keep->isSubmix)
+        {
+            // a submix moves with its tracks
+            std::vector<TrackPtr> group { keep };
+            for (auto& t : tracks) if (t->submixId == keep->id && ! t->isSubmix) group.push_back (t);
+            auto inGroup = [&] (const TrackPtr& t) { return std::find (group.begin(), group.end(), t) != group.end(); };
+            // newIndex counts places in the list without this track: the track found there is where the group goes
+            std::vector<TrackPtr> rest;
+            for (auto& t : tracks) if (t != keep) rest.push_back (t);
+            TrackPtr anchor;
+            for (int i = juce::jlimit (0, (int) rest.size(), newIndex); i < (int) rest.size(); ++i)
+                if (! inGroup (rest[(size_t) i])) { anchor = rest[(size_t) i]; break; }
+            tracks.erase (std::remove_if (tracks.begin(), tracks.end(), inGroup), tracks.end());
+            auto at = anchor != nullptr ? std::find (tracks.begin(), tracks.end(), anchor) : tracks.end();
+            tracks.insert (at, group.begin(), group.end());
+        }
+        else
+        {
+            tracks.erase (it);
+            tracks.insert (tracks.begin() + juce::jlimit (0, (int) tracks.size(), newIndex), keep);
+            // a track moved among a submix's tracks joins it; moved out of the group, it leaves
+            const int pos = (int) (std::find (tracks.begin(), tracks.end(), keep) - tracks.begin());
+            const auto* above = pos > 0 ? tracks[(size_t) pos - 1].get() : nullptr;
+            const auto* below = pos + 1 < (int) tracks.size() ? tracks[(size_t) pos + 1].get() : nullptr;
+            int join = 0;
+            if (above != nullptr && above->isSubmix) join = above->id;
+            else if (above != nullptr && above->submixId != 0 && below != nullptr && below->submixId == above->submixId) join = above->submixId;
+            else if (above != nullptr && above->submixId != 0 && keep->submixId == above->submixId) join = above->submixId;
+            keep->submixId = join;
+        }
     }
     changed();
 }
@@ -242,6 +270,58 @@ void Project::removeTrack (int trackId)
     {
         const juce::ScopedLock sl (lock);
         tracks.erase (std::remove_if (tracks.begin(), tracks.end(), [=] (auto& t) { return t->id == trackId; }), tracks.end());
+        for (auto& t : tracks) if (t->submixId == trackId) t->submixId = 0;   // a removed submix's tracks go straight to the master
+    }
+    changed();
+}
+
+TrackPtr Project::submixOf (const Track& t) const
+{
+    if (t.submixId == 0 || t.isSubmix) return nullptr;
+    for (auto& s : tracks) if (s->id == t.submixId && s->isSubmix) return s;
+    return nullptr;
+}
+
+TrackPtr Project::addSubmix (const juce::String& name, int insertIndex)
+{
+    auto t = addTrack (Track::Type::Audio);
+    {
+        const juce::ScopedLock sl (lock);
+        t->isSubmix = true;
+        t->autoName = false;
+        t->audioInput = -1;   // nothing to record
+        t->volume = 1.0f;     // 0 dB: grouping alone changes nothing
+        int n = 1;
+        for (auto& o : tracks) if (o->isSubmix && o != t) ++n;
+        t->name = name.isNotEmpty() ? name : "Submix " + juce::String (n);
+        if (insertIndex >= 0 && insertIndex + 1 < (int) tracks.size())
+        {
+            tracks.pop_back();
+            tracks.insert (tracks.begin() + insertIndex, t);
+        }
+    }
+    changed();
+    return t;
+}
+
+void Project::setSubmix (int trackId, int submixId)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        auto t = findTrack (trackId);
+        if (t == nullptr || t->isSubmix) return;
+        TrackPtr sub = submixId != 0 ? findTrack (submixId) : nullptr;
+        if (sub != nullptr && ! sub->isSubmix) return;
+        t->submixId = sub != nullptr ? sub->id : 0;
+        if (sub != nullptr)
+        {
+            // keep a submix's tracks together, right under it
+            tracks.erase (std::find (tracks.begin(), tracks.end(), t));
+            auto at = std::find (tracks.begin(), tracks.end(), sub);
+            ++at;
+            while (at != tracks.end() && (*at)->submixId == sub->id && ! (*at)->isSubmix) ++at;
+            tracks.insert (at, t);
+        }
     }
     changed();
 }
@@ -261,7 +341,7 @@ ClipPtr Project::addAudioClip (int trackId, const juce::File& f, double startBea
     {
         const juce::ScopedLock sl (lock);
         auto t = findTrack (trackId);
-        if (t == nullptr || t->type != Track::Type::Audio) return nullptr;
+        if (t == nullptr || t->type != Track::Type::Audio || t->isSubmix) return nullptr;
         c->id = nextId++;
         t->clips.push_back (c);
     }
@@ -322,7 +402,7 @@ ClipPtr Project::addClipCopy (int trackId, const Clip& src, double startBeat)
     {
         const juce::ScopedLock sl (lock);
         auto t = findTrack (trackId);
-        if (t == nullptr || (t->type == Track::Type::Audio) != (src.type == Clip::Type::Audio)) return nullptr;
+        if (t == nullptr || t->isSubmix || (t->type == Track::Type::Audio) != (src.type == Clip::Type::Audio)) return nullptr;
         c = std::make_shared<Clip> (src);
         c->id = nextId++;
         c->startBeat = juce::jmax (0.0, startBeat);
@@ -488,6 +568,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         te->setAttribute ("armed", t->armed);
         if (t->autoName) te->setAttribute ("autoName", true);
         if (t->numLanes > 1) te->setAttribute ("lanes", t->numLanes);
+        if (t->isSubmix) te->setAttribute ("submix", true);
+        if (t->submixId != 0) te->setAttribute ("sendTo", t->submixId);
         if (t->mutedLanes.load() != 0) te->setAttribute ("mutedLanes", (int) t->mutedLanes.load());
         te->setAttribute ("audioInput", t->audioInput);
         te->setAttribute ("audioInputStereo", t->audioInputStereo);
@@ -711,6 +793,8 @@ void Project::fromXml (const juce::XmlElement& root)
         t->armed = te->getBoolAttribute ("armed");
         t->autoName = te->getBoolAttribute ("autoName");
         t->numLanes = juce::jlimit (1, 16, te->getIntAttribute ("lanes", 1));
+        t->isSubmix = te->getBoolAttribute ("submix");
+        t->submixId = t->isSubmix ? 0 : te->getIntAttribute ("sendTo", 0);
         t->mutedLanes = (juce::uint32) te->getIntAttribute ("mutedLanes", 0);
         t->audioInput = te->getIntAttribute ("audioInput", 0);
         t->audioInputStereo = te->getBoolAttribute ("audioInputStereo", true);

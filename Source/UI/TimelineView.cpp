@@ -406,7 +406,7 @@ public:
 
         for (auto* b : { &mute, &solo, &arm })
         {
-            if (! track->isMaster) addAndMakeVisible (b);
+            if (! track->isMaster && ! (b == &arm && track->isSubmix)) addAndMakeVisible (b);
             b->setClickingTogglesState (true);
         }
         mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffb020));
@@ -455,7 +455,7 @@ public:
         mute.onClick = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->mute = mute.getToggleState(); };
         solo.onClick = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->solo = solo.getToggleState(); };
         arm.onClick  = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->armed = arm.getToggleState(); };
-        if (track->type == Track::Type::Audio)
+        if (track->type == Track::Type::Audio && ! track->isSubmix)
         {
             addAndMakeVisible (armMenu);
             armMenu.setColour (juce::TextButton::textColourOffId, theme::text);
@@ -531,9 +531,13 @@ public:
         insertView.setBounds (fxArea);
         inserts.setSize (fxArea.getWidth() - (inserts.getIdealHeight() > fxArea.getHeight() ? 6 : 0), inserts.getIdealHeight());
 
-        auto r = mainArea.reduced (10, 8).withTrimmedLeft (6);
+        // row 1: the name (painted); row 2: instrument + M S A R; row 3: a long volume bar with pan beside it,
+        // reaching across to the effects column
+        auto r = mainArea.reduced (10, 6).withTrimmedLeft (6);
         r.removeFromTop (22);
         auto row = r.removeFromTop (22);
+        r.removeFromTop (3);
+        auto mixRow = r.removeFromTop (20);
         if (track->isMaster)
         {
             autoButton.setBounds (row.removeFromRight (24));
@@ -541,16 +545,17 @@ public:
         }
         else
         {
-            if (track->type == Track::Type::Audio) { armMenu.setBounds (row.removeFromRight (14)); row.removeFromRight (1); }
-            arm.setBounds (row.removeFromRight (24));        row.removeFromRight (3);
+            if (track->type == Track::Type::Audio && ! track->isSubmix) { armMenu.setBounds (row.removeFromRight (14)); row.removeFromRight (1); }
+            if (! track->isSubmix) { arm.setBounds (row.removeFromRight (24)); row.removeFromRight (3); }
             autoButton.setBounds (row.removeFromRight (24)); row.removeFromRight (3);   // between S and R
         }
         solo.setBounds (row.removeFromRight (24)); row.removeFromRight (3);
-        mute.setBounds (row.removeFromRight (24)); row.removeFromRight (4);
-        pan.setBounds (row.removeFromRight (26).expanded (0, 2)); row.removeFromRight (2);
-        volume.setBounds (row.withTrimmedRight (2));
+        mute.setBounds (row.removeFromRight (24)); row.removeFromRight (6);
         if (track->type == Track::Type::Instrument)
-            instrumentPicker.setBounds (r.removeFromBottom (18).withWidth (juce::jmin (r.getWidth(), 170)));
+            instrumentPicker.setBounds (row.reduced (0, 2));
+        pan.setBounds (mixRow.removeFromRight (24).expanded (0, 3));
+        mixRow.removeFromRight (6);
+        volume.setBounds (mixRow);
     }
 
     void paint (juce::Graphics& g) override
@@ -561,6 +566,13 @@ public:
         g.fillRect (mainArea);
         g.setColour (track->colour);
         g.fillRect (0, 0, overGrip ? 9 : 5, trackHeight);
+        // a track inside a submix: the submix's colour runs down its left edge, and it sits indented
+        const auto sub = owner.ctx.project.submixOf (*track);
+        if (sub != nullptr)
+        {
+            g.setColour (sub->colour.withAlpha (0.35f));
+            g.fillRect (overGrip ? 9 : 5, 0, 9, trackHeight);
+        }
         if (overGrip)
         {
             // grip: drag to move the track, click to change its colour
@@ -574,13 +586,26 @@ public:
         g.setColour (theme::bg.withAlpha (0.6f));
         g.drawVerticalLine (getWidth() - fxColumnWidth, 6.0f, (float) trackHeight - 6.0f);
 
-        auto r = mainArea.withTrimmedRight (fxColumnWidth).reduced (10, 8).withTrimmedLeft (6);
+        auto r = mainArea.withTrimmedRight (fxColumnWidth).reduced (10, 6).withTrimmedLeft (sub != nullptr ? 14 : 6);
         auto top = r.removeFromTop (20).withTrimmedRight (4);
 
         // type icon
         auto icon = top.removeFromLeft (16).toFloat().withSizeKeepingCentre (14, 12);
         g.setColour (theme::textDim);
-        if (track->type == Track::Type::Instrument)
+        if (track->isSubmix)
+        {
+            // three lines joining into one
+            juce::Path p;
+            for (int k = 0; k < 3; ++k) { p.startNewSubPath (icon.getX(), icon.getY() + 1 + k * 5.0f); p.lineTo (icon.getCentreX(), icon.getCentreY()); }
+            p.lineTo (icon.getRight(), icon.getCentreY());
+            g.strokePath (p, juce::PathStrokeType (1.4f));
+            int n = 0;
+            for (auto& t : owner.ctx.project.tracks) if (t->submixId == track->id && ! t->isSubmix) ++n;
+            g.setFont (theme::font (10.5f, true));
+            g.drawText ("SUBMIX  " + juce::String::fromUTF8 ("\xc2\xb7") + "  " + juce::String (n) + (n == 1 ? " track" : " tracks"),
+                        r.getX(), r.getY() + 3, r.getWidth() - 90, 18, juce::Justification::centredLeft);
+        }
+        else if (track->type == Track::Type::Instrument)
         {
             g.drawRoundedRectangle (icon, 2, 1.2f);
             for (int k = 1; k < 4; ++k)
@@ -661,7 +686,28 @@ public:
                 menu.addItem (itemWithKey ("Move down", juce::KeyPress (juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0).getTextDescriptionWithIcons(),
                                            index >= 0 && index < n - 1, [move, index] { move (index + 1); }));
             }
-            menu.addItem (itemWithKey ("Add lane", "K", track->numLanes < 16, [&o = owner, id = track->id] { o.addClipLane (id); }));
+            if (! track->isSubmix)
+            {
+                juce::PopupMenu sends;
+                sends.addItem ("None (straight to the master)", true, track->submixId == 0, [&o = owner, id = track->id]
+                               { o.ctx.project.beginEdit(); o.ctx.project.setSubmix (id, 0); });
+                for (auto& t : owner.ctx.project.tracks)
+                    if (t->isSubmix)
+                        sends.addItem (t->name, true, track->submixId == t->id, [&o = owner, id = track->id, sid = t->id]
+                                       { o.ctx.project.beginEdit(); o.ctx.project.setSubmix (id, sid); });
+                sends.addSeparator();
+                sends.addItem ("New submix with this track", [&o = owner, id = track->id]
+                {
+                    auto& p = o.ctx.project;
+                    p.beginEdit();
+                    int index = -1;
+                    for (int i = 0; i < (int) p.tracks.size(); ++i) if (p.tracks[(size_t) i]->id == id) index = i;
+                    auto sub = p.addSubmix ({}, index);
+                    p.setSubmix (id, sub->id);
+                });
+                menu.addSubMenu ("Send to submix", sends);
+            }
+            menu.addItem (itemWithKey ("Add lane", "K", track->numLanes < 16 && ! track->isSubmix, [&o = owner, id = track->id] { o.addClipLane (id); }));
             menu.addItem (itemWithKey ("Duplicate track", juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons(), true,
                                        [&o = owner, id = track->id] { o.duplicateTrack (id); }));
             menu.addSeparator();
@@ -888,6 +934,24 @@ public:
             g.setColour (rt->isMaster ? theme::accent.withAlpha (0.06f).overlaidWith (theme::lane) : sel ? theme::laneAlt.brighter (0.04f) : (i % 2 ? theme::laneAlt : theme::lane));
             const int clipRows = owner.clipRowHeight (i);
             g.fillRect (0, y, getWidth(), clipRows);
+            if (rt->isSubmix)
+            {
+                // a submix has no clips: a tint in its colour, and what plays into it
+                g.setColour (rt->colour.withAlpha (0.08f));
+                g.fillRect (0, y, getWidth(), clipRows);
+                juce::StringArray names;
+                for (auto& t : p.tracks) if (t->submixId == rt->id && ! t->isSubmix) names.add (t->name);
+                g.setColour (theme::textDim.withAlpha (0.8f));
+                g.setFont (theme::font (12.0f));
+                g.drawText (names.isEmpty() ? juce::String ("Empty submix: drag tracks right under it, or right-click a track > Send to submix")
+                                            : "Mixing: " + names.joinIntoString (", "),
+                            12 - (int) 0, y + 8, juce::jmax (200, getWidth() - 24), 18, juce::Justification::centredLeft, true);
+            }
+            else if (auto sub = p.submixOf (*rt))
+            {
+                g.setColour (sub->colour.withAlpha (0.05f));
+                g.fillRect (0, y, getWidth(), clipRows);
+            }
             // extra clip lanes: a faint line between them; a muted lane is shaded
             for (int ln = 1; ln < owner.numClipLanes (i); ++ln)
             {
@@ -1465,7 +1529,8 @@ public:
                 {
                     int ti = -1, ln = 0;
                     if (o.trackIndex < 0 || ! owner.fromGlobalLane (owner.globalLane (o.trackIndex, o.lane) + laneDelta, ti, ln)
-                        || p.tracks[(size_t) ti]->type != p.tracks[(size_t) o.trackIndex]->type) { laneDelta = 0; break; }
+                        || p.tracks[(size_t) ti]->type != p.tracks[(size_t) o.trackIndex]->type
+                        || p.tracks[(size_t) ti]->isSubmix) { laneDelta = 0; break; }
                 }
             }
             for (auto& o : origs)
@@ -1787,11 +1852,23 @@ TimelineView::TimelineView (AppContext& c) : ctx (c)
     addAndMakeVisible (*ruler);
     addAndMakeVisible (*lanes);
     addAndMakeVisible (headerHolder);
-    for (auto* b : { &addAudioButton, &addInstrumentButton, &addVocoderButton, &addSamplerButton, &addMasterButton })
+    for (auto* b : { &addTrackButton, &addMasterButton })
     {
         addAndMakeVisible (*b);
         b->getProperties().set ("compact", true);
     }
+    addTrackButton.setTooltip ("Add a track: audio, instrument, vocoder, sampler or submix");
+    addTrackButton.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addItem ("Audio track", [this] { addAudioButton.triggerClick(); });
+        m.addItem ("Instrument track", [this] { addInstrumentButton.triggerClick(); });
+        m.addItem ("Vocoder", [this] { addVocoderButton.triggerClick(); });
+        m.addItem ("Sampler", [this] { addSamplerButton.triggerClick(); });
+        m.addSeparator();
+        m.addItem ("Submix (group tracks and mix them together)", [this] { addSubmixTrack(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackButton));
+    };
     addVocoderButton.setTooltip ("Add a track with the Vocoder, already listening to your vocal track");
     addSamplerButton.setTooltip ("Add a track with the Sampler, ready to play (drop any sound on it)");
     addMasterButton.setTooltip ("Show or hide the master track, for master volume and effect automation");
@@ -1855,10 +1932,24 @@ bool TimelineView::fromGlobalLane (int global, int& trackIndex, int& lane) const
     return false;
 }
 
+void TimelineView::addSubmixTrack()
+{
+    // a new submix right above the selected track, with that track already in it
+    auto& p = ctx.project;
+    p.beginEdit();
+    auto sel = p.findTrack (ctx.selectedTrackId);
+    int index = -1;
+    for (int i = 0; i < (int) p.tracks.size(); ++i) if (sel != nullptr && p.tracks[(size_t) i] == sel) index = i;
+    const bool takeSelected = sel != nullptr && ! sel->isSubmix && ! sel->isMaster && sel->submixId == 0;
+    auto sub = p.addSubmix ({}, takeSelected ? index : -1);
+    if (takeSelected) p.setSubmix (sel->id, sub->id);
+    ctx.selectTrack (sub->id);
+}
+
 void TimelineView::addClipLane (int trackId)
 {
     auto t = ctx.project.findTrack (trackId);
-    if (t == nullptr || t->isMaster || t->numLanes >= 16) return;
+    if (t == nullptr || t->isMaster || t->isSubmix || t->numLanes >= 16) return;
     ctx.project.beginEdit();
     { const juce::ScopedLock sl (ctx.project.lock); ++t->numLanes; }
     ctx.project.changed();
@@ -1990,11 +2081,9 @@ void TimelineView::resized()
     vScroll.setBounds (r.removeFromRight (12).withTrimmedTop (rulerHeight));
     auto top = r.removeFromTop (rulerHeight);
     auto corner = top.removeFromLeft (headerWidth).reduced (4, 3);
-    const int widths[] { 58, 86, 70, 68, 62 };
-    juce::TextButton* order[] { &addAudioButton, &addInstrumentButton, &addVocoderButton, &addSamplerButton, &addMasterButton };
-    const float scale = (float) corner.getWidth() / (float) (58 + 86 + 70 + 68 + 62);
-    for (int i = 0; i < 5; ++i)
-        order[i]->setBounds (i == 4 ? corner : corner.removeFromLeft (juce::roundToInt ((float) widths[i] * scale)));
+    addTrackButton.setBounds (corner.removeFromLeft (76));
+    corner.removeFromLeft (4);
+    addMasterButton.setBounds (corner.removeFromLeft (76));
     ruler->setBounds (top);
     headerHolder.setBounds (r.removeFromLeft (headerWidth));
     lanes->setBounds (r);
@@ -2298,10 +2387,13 @@ void TimelineView::importFilesAt (const juce::StringArray& files, int x, int y)
         if (! f.existsAsFile()) continue;
 
         TrackPtr target = (ti >= 0 && ti < (int) p.tracks.size()) ? p.tracks[(size_t) ti] : nullptr;
-        if (target == nullptr || target->type != Track::Type::Audio)
+        if (target == nullptr || target->type != Track::Type::Audio || target->isSubmix)
         {
+            const int intoSubmix = target != nullptr && target->isSubmix ? target->id : 0;
             target = p.addTrack (Track::Type::Audio);
-            ti = (int) p.tracks.size() - 1;
+            if (intoSubmix != 0) p.setSubmix (target->id, intoSubmix);   // dropped on a submix: a new track inside it
+            ti = 0;
+            for (int k = 0; k < (int) p.tracks.size(); ++k) if (p.tracks[(size_t) k] == target) ti = k;
             dropLane = 0;
         }
         if (auto c = p.addAudioClip (target->id, f, beat))

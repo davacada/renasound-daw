@@ -1049,22 +1049,6 @@ juce::String MainComponent::fitClipToSong (int clipId, bool automatic)
     bool adoptTempo = false;
     const auto f = audiofit::plan (a, project, adoptTempo, automatic);
 
-    // the only clip in an empty song: the song takes the loop's tempo
-    bool othersHaveMusic = false;
-    for (auto& t : project.tracks) for (auto& c : t->clips) if (c->id != clipId) othersHaveMusic = true;
-    if (automatic && a.isLoop && ! othersHaveMusic && a.bpm >= 40 && a.bpm <= 240)
-    {
-        const double rounded = std::abs (a.bpm - std::round (a.bpm)) < 0.05 ? std::round (a.bpm) : a.bpm;
-        {
-            const juce::ScopedLock sl (project.lock);
-            project.bpm = rounded;
-            clip->startBeat = std::round (clip->startBeat);
-        }
-        bpm.setValue (rounded, juce::dontSendNotification);
-        project.changed();
-        return name + ": the song now runs at the loop's " + juce::String (rounded, std::abs (rounded - std::round (rounded)) < 1.0e-9 ? 0 : 2) + " BPM"
-               + (a.key >= 0 ? " (" + audiofit::keyName (a.key, a.minor) + ")" : juce::String());
-    }
     if (! f.tempo && ! f.key)
     {
         if (! automatic)

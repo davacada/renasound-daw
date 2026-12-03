@@ -427,15 +427,10 @@ Fit plan (const Analysis& a, const Project& p, bool& adoptTempo, bool onlyIfLoop
     bool songHasMusic = false;
     for (auto& t : p.tracks) if (! t->clips.empty()) songHasMusic = true;
 
-    if (a.bpm > 0 && a.tempoConfidence >= 0.3f && (a.isLoop || ! onlyIfLoop))
+    juce::ignoreUnused (songHasMusic);
+    // a loop always follows the timeline's tempo (a tempo in the file name counts even when the beat is hard to hear)
+    if (a.bpm > 0 && (a.tempoConfidence >= 0.3f || a.tempoFromName) && (a.isLoop || a.tempoFromName || ! onlyIfLoop))
     {
-        if (! songHasMusic && a.isLoop)
-        {
-            adoptTempo = true;   // the first loop in an empty song sets the tempo; nothing to stretch
-            f.sourceBpm = a.bpm;
-            what.add ("the song now runs at the loop's " + juce::String (a.bpm, 1) + " BPM");
-        }
-        else
         {
             // half / double time count as the same groove: stretch by the smallest amount
             double src = a.bpm;

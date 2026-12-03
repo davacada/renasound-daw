@@ -6,6 +6,13 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.24: submixes, + Track menu, long volume faders
+
+- **Library sounds follow the song's tempo:** a loop dragged from the Library (or Finder) onto the timeline is stretched to the timeline's tempo, also in an empty song (it no longer changes the song's tempo). A tempo in the file name counts even when the beat is hard to hear.
+- **+ Track menu:** Audio track, Instrument track, Vocoder, Sampler and Submix now live in one "+ Track" menu next to "+ Master".
+- **Submixes:** group tracks and mix them together. + Track > Submix makes one with the selected track already in it; right-click any track > Send to submix (or drag a track right under a submix) to add more. The submix has its own volume, pan, mute, solo, effects and automation; soloing it plays its tracks. Its tracks sit indented under it with its colour on their left edge.
+- **Track headers:** the volume is now a long horizontal fader under the track's buttons, reaching across to the effects column, with the pan knob next to it.
+
 ## What's new in 0.23.1: playing feels instant
 
 - **Less delay between MIDI and sound:** notes from your keyboard, MIDI devices and the on-screen keyboard now play at the start of the next audio block instead of being spread over it, which removes a whole block of delay.

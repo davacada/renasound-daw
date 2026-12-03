@@ -873,6 +873,29 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
     for (auto& t : project.tracks)
         anySolo = anySolo || t->solo;
 
+    // submixes: each gathers its tracks into its bus this block
+    auto submixFor = [this] (const Track& t) -> Track*
+    {
+        if (t.submixId == 0 || t.isSubmix) return nullptr;
+        for (auto& s : project.tracks) if (s->id == t.submixId && s->isSubmix) return s.get();
+        return nullptr;
+    };
+    for (auto& t : project.tracks)
+        if (t->isSubmix)
+        {
+            if (t->bus.getNumSamples() < numSamples) t->bus.setSize (2, juce::jmax (numSamples, maxBlock), false, false, true);
+            t->bus.clear();
+        }
+    // soloing a submix plays its tracks; soloing one of its tracks keeps the submix open
+    auto soloed = [&] (const Track& t)
+    {
+        if (t.solo) return true;
+        if (auto* s = submixFor (t); s != nullptr && s->solo) return true;
+        if (t.isSubmix)
+            for (auto& c : project.tracks) if (c->solo && c->submixId == t.id && ! c->isSubmix) return true;
+        return false;
+    };
+
     // playing one clip on its own: only its track is heard
     const int soloClip = transportRunning ? soloClipId.load() : 0;
     const Track* soloClipTrack = nullptr;
@@ -921,6 +944,15 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         listeners (*tp, users);
         if (! users.empty()) order.push_back (tp.get());
     }
+    // submixes after the tracks that play into them
+    {
+        static thread_local std::vector<Track*> subs;
+        subs.clear();
+        size_t w = 0;
+        for (auto* t : order) { if (t->isSubmix) subs.push_back (t); else order[w++] = t; }
+        order.resize (w);
+        order.insert (order.end(), subs.begin(), subs.end());
+    }
 
     for (auto* tptr : order)
     {
@@ -958,6 +990,8 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         t.autoPan = panAuto ? pan1 : -2.0f;
 
         renderTrack (t, startSec, numSamples, transportRunning, live, liveOffset, includeLive);
+        if (t.isSubmix)
+            for (int ch = 0; ch < 2; ++ch) t.scratch.addFrom (ch, 0, t.bus, ch, 0, numSamples);   // its tracks, mixed
         processChain (t.fx, t.scratch, numSamples);   // insert effects run even when stopped, so tails ring out
         for (auto* u : users) u->sidechain = nullptr;
 
@@ -970,7 +1004,7 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         const int soloRender = renderSoloTrack.load();
         const bool audible = soloClip != 0   ? &t == soloClipTrack
                            : soloRender != 0 ? t.id == soloRender            // a stem: just this track
-                                             : ! t.mute && (! anySolo || t.solo);
+                                             : ! t.mute && (! anySolo || soloed (t));
         auto left  = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f - p); };
         auto right = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f + p); };
         t.scratch.applyGainRamp (0, 0, numSamples, left (vol0, pan0), left (vol1, pan1));
@@ -982,8 +1016,13 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         t.meterR = juce::jmax (mr, t.meterR.load() * 0.85f);
 
         if (audible)
+        {
+            // into its submix (unless one clip or one stem is playing on its own), else to the master
+            auto* sub = (soloClip == 0 && soloRender == 0) ? submixFor (t) : nullptr;
+            auto& dest = sub != nullptr ? sub->bus : out;
             for (int ch = 0; ch < 2; ++ch)
-                out.addFrom (ch, 0, t.scratch, ch, 0, numSamples);
+                dest.addFrom (ch, 0, t.scratch, ch, 0, numSamples);
+        }
     }
 }
 
