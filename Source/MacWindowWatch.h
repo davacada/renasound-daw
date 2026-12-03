@@ -1,5 +1,5 @@
 #pragma once
-#include <JuceHeader.h>
+#include <juce_gui_basics/juce_gui_basics.h>   // not JuceHeader.h: it says "using namespace juce", which clashes with the Mac headers
 
 namespace rs
 {

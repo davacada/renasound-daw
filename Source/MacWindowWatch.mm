@@ -1,5 +1,5 @@
+#import <AppKit/AppKit.h>   // first, before any JUCE header
 #include "MacWindowWatch.h"
-#import <AppKit/AppKit.h>
 #include <map>
 
 namespace rs
