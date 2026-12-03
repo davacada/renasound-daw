@@ -384,17 +384,17 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
     noiseButton.setTooltip ("Take out hiss, hum and background noise. Select a part with only the noise first for the best result");
     silenceButton.setTooltip ("Make the selected part silent");
     removeButton.setTooltip ("Cut the selected part out; the rest closes up");
-    warpButton.onClick = [this]
+    warpButton.onClick = [this, self = juce::Component::SafePointer<PitchEditor> (this)]
     {
         if (clip == nullptr) return;
-        audioedit::warpMenu (ctx, clip->id, [sp = juce::Component::SafePointer<PitchEditor> (this)] { if (sp) sp->afterAudioEdit(); })
+        audioedit::warpMenu (ctx, clip->id, [self] { if (self != nullptr) self->afterAudioEdit(); })
             .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&warpButton));
     };
-    noiseButton.onClick = [this]
+    noiseButton.onClick = [this, self = juce::Component::SafePointer<PitchEditor> (this)]
     {
         if (clip == nullptr) return;
         const double a = hasSelection() ? selA - clip->offsetSeconds : 0, b = hasSelection() ? selB - clip->offsetSeconds : 0;
-        audioedit::noiseMenu (ctx, clip->id, a, b, [sp = juce::Component::SafePointer<PitchEditor> (this)] { if (sp) sp->afterAudioEdit(); })
+        audioedit::noiseMenu (ctx, clip->id, a, b, [self] { if (self != nullptr) self->afterAudioEdit(); })
             .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&noiseButton));
     };
     auto onPart = [this] (bool remove)
