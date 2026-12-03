@@ -6,6 +6,19 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.25: themes
+
+Click the **palette icon** next to Update (or View > Themes...). Pick one of six looks; the whole app changes at once and is remembered. Each look changes how everything is drawn, not only its colours: buttons, knobs, faders, menus, tabs, clips, track headers and mixer strips.
+
+- **Playdough**: everything pressed out of one soft, light clay: raised keys, an inset time display, one terracotta accent.
+- **Pop Tiles**: black, with flat colour tiles (M yellow, S blue, R red), a four-colour stripe under the top bar, blue faders with pink handles.
+- **Blade**: midnight blue in neon glass: see-through panels, glowing edges and arcs.
+- **Windows 95**: grey bevels and navy highlights.
+- **Paper Tape**: an adding machine: walnut body, chunky bottle-green keys that press down, a red key, the time printed on a strip of paper tape, typewriter letters.
+- **Dark Clay**: the soft clay look in charcoal, with an ember-orange glow.
+
+Device faceplates keep their own hardware look, and tracks keep the colours you gave them.
+
 ## What's new in 0.24: submixes, + Track menu, long volume faders
 
 - **Library sounds follow the song's tempo:** a loop dragged from the Library (or Finder) onto the timeline is stretched to the timeline's tempo, also in an empty song (it no longer changes the song's tempo). A tempo in the file name counts even when the beat is hard to hear.

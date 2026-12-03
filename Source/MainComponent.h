@@ -87,6 +87,45 @@ private:
     juce::Label timeDisplay, bpmLabel;
     juce::Slider bpm;
     juce::TextButton mixdown { "Mix down" }, settingsButton { "Audio setup" }, updateButton { "Update" };
+    // a square button with a painter's palette on it, next to Update
+    struct PaletteButton : juce::TextButton
+    {
+        PaletteButton() : juce::TextButton ("") { getProperties().set ("compact", true); }
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            getLookAndFeel().drawButtonBackground (g, *this, findColour (juce::TextButton::buttonColourId), over, down);
+            auto r = getLocalBounds().toFloat().reduced (getWidth() * 0.24f, getHeight() * 0.22f);
+            if (theme::style == theme::Style::Block || theme::style == theme::Style::Pixel) r = r.translated (-1.5f, -1.5f);
+            if (theme::style == theme::Style::Keycap) r = r.translated (0.0f, -2.0f);
+            if (down) r = r.translated (1.0f, 1.0f);
+            const float d = juce::jmin (r.getWidth(), r.getHeight());
+            auto body = juce::Rectangle<float> (d, d * 0.86f).withCentre (r.getCentre());
+            // the palette: a rounded blob with a thumb hole
+            juce::Path p;
+            p.addEllipse (body);
+            juce::Path hole;
+            hole.addEllipse (juce::Rectangle<float> (d * 0.22f, d * 0.22f).withCentre ({ body.getX() + d * 0.66f, body.getY() + body.getHeight() * 0.7f }));
+            p.setUsingNonZeroWinding (false);
+            p.addPath (hole);
+            const auto ink = theme::style == theme::Style::Block ? juce::Colour (0xff111111) : theme::text;
+            g.setColour (ink.withAlpha (over ? 1.0f : 0.85f));
+            g.strokePath (p, juce::PathStrokeType (1.6f));
+            // four dabs of paint
+            const juce::Colour dabs[] { theme::record, theme::accent, theme::accent2, juce::Colour (0xff6cb4ff) };
+            const juce::Point<float> at[] { { 0.28f, 0.42f }, { 0.45f, 0.24f }, { 0.68f, 0.30f }, { 0.30f, 0.68f } };
+            for (int k = 0; k < 4; ++k)
+            {
+                auto dot = juce::Rectangle<float> (d * 0.17f, d * 0.17f).withCentre ({ body.getX() + at[k].x * d, body.getY() + at[k].y * body.getHeight() });
+                g.setColour (dabs[k]); g.fillEllipse (dot);
+            }
+        }
+    } themeButton;
+    void showThemes();
+    void useTheme (int index);
+    void useStyle (int index);
+    void styleTimeDisplay();
+    juce::Colour timeInk() const;
+    juce::Component::SafePointer<juce::DialogWindow> themeWindow;
     Updater updater;
     bool userAskedForUpdate = false;
     void updaterChanged();

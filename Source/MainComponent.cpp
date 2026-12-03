@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "UI/ThemePicker.h"
 #include "SoundReplace.h"
 #include "AudioFit.h"
 #include "SoundMatch.h"
@@ -78,6 +79,7 @@ MainComponent::MainComponent()
     timeDisplay.addMouseListener (this, false);
     timeDisplay.setColour (juce::Label::backgroundColourId, theme::bg);
     timeDisplay.setColour (juce::Label::textColourId, theme::accent);
+    styleTimeDisplay();
 
     addAndMakeVisible (bpmLabel);
     bpmLabel.setText ("BPM", juce::dontSendNotification);
@@ -102,7 +104,7 @@ MainComponent::MainComponent()
         timeline.repaint();
     };
 
-    for (auto* b : { &mixdown, &settingsButton })
+    for (juce::TextButton* b : { &mixdown, &settingsButton, (juce::TextButton*) &themeButton })
         addAndMakeVisible (b);
     // + Vocoder / + Sampler: a new instrument track with that device loaded and its window open
     auto addDeviceTrack = [this] (const juce::String& type, const juce::String& name, std::function<void (FxSlot&)> setup = {}) -> FxPtr
@@ -149,6 +151,8 @@ MainComponent::MainComponent()
     };
     mixdown.onClick       = [this] { exportMixdown(); };
     settingsButton.onClick = [this] { showAudioSettings(); };
+    themeButton.onClick = [this] { showThemes(); };
+    themeButton.setTooltip ("Themes");
     addAndMakeVisible (updateButton);
     updateButton.onClick = [this] { updateButtonClicked(); };
     updateButton.setTooltip ("Get the newest RENASOUND (this is build " + juce::String (Updater::currentBuild()) + ")");
@@ -366,7 +370,7 @@ void MainComponent::mouseUp (const juce::MouseEvent& e)
     if (e.eventComponent == &timeDisplay && ! e.mouseWasDraggedSinceMouseDown())
     {
         ctx.showTime = ! ctx.showTime;
-        timeDisplay.setColour (juce::Label::textColourId, ctx.showTime ? theme::accent2 : theme::accent);
+        timeDisplay.setColour (juce::Label::textColourId, timeInk());
         timerCallback();
         timeline.repaint();
     }
@@ -386,13 +390,78 @@ void MainComponent::paint (juce::Graphics& g)
     auto bar = getLocalBounds().removeFromTop (56);
     g.setColour (theme::panel);
     g.fillRect (bar);
+    // the top bar's edge, in the style
+    switch (theme::style)
+    {
+        case theme::Style::Hardware:
+            g.setGradientFill (juce::ColourGradient (theme::panel.brighter (0.15f), 0, 0, theme::panel.darker (0.2f), 0, 56, false));
+            g.fillRect (bar);
+            g.setColour (juce::Colours::black.withAlpha (0.7f)); g.drawHorizontalLine (55, 0, (float) getWidth());
+            g.setColour (juce::Colours::white.withAlpha (0.1f)); g.drawHorizontalLine (0, 0, (float) getWidth());
+            for (int x : { 8, getWidth() - 12 }) for (int y : { 8, 44 })
+            {
+                g.setColour (juce::Colour (0xff9a9ca2)); g.fillEllipse ((float) x, (float) y, 5.0f, 5.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.6f)); g.drawLine ((float) x + 1, (float) y + 2.5f, (float) x + 4, (float) y + 2.5f, 0.8f);
+            }
+            break;
+        case theme::Style::Retro:    theme::bevel (g, bar.toFloat(), false); break;
+        case theme::Style::Flat:     g.setColour (theme::text); g.fillRect (0, 54, getWidth(), 2); break;
+        case theme::Style::Glass:    g.setColour (theme::accent.withAlpha (0.5f)); g.drawHorizontalLine (55, 0, (float) getWidth());
+                                     g.setColour (theme::accent.withAlpha (0.12f)); g.fillRect (0, 52, getWidth(), 3); break;
+        case theme::Style::Sticker:  g.setColour (juce::Colours::black); g.fillRect (0, 53, getWidth(), 3); break;
+        case theme::Style::Hairline: g.setColour (theme::text.withAlpha (0.18f)); g.drawHorizontalLine (55, 0, (float) getWidth()); break;
+        case theme::Style::Clay:
+            // the time readout pressed into the surface, like a display window
+            theme::clayInset (g, timeDisplay.getBounds().toFloat().expanded (2.0f, 0.0f), 14.0f, theme::panel);
+            break;
+        case theme::Style::Block:
+            // a yellow display block, outlined, and a black rule under the bar
+            theme::blockShape (g, timeDisplay.getBounds().toFloat().expanded (2.0f, 2.0f), 10.0f, theme::accent, false, 3.5f);
+            g.setColour (juce::Colour (0xff111111));
+            g.fillRect (0, 53, getWidth(), 3);
+            break;
+        case theme::Style::Tiles:
+        {
+            // a four-colour stripe under the bar
+            const juce::Colour c[] { juce::Colour (0xff6cb4ff), theme::accent, theme::record, theme::accent2 };
+            const int w = getWidth() / 4;
+            for (int k = 0; k < 4; ++k) { g.setColour (c[k]); g.fillRect (k * w, 53, k == 3 ? getWidth() - 3 * w : w, 4); }
+            break;
+        }
+        case theme::Style::Keycap:
+        {
+            // the time printed on a strip of paper tape coming out of the machine
+            auto paper = timeDisplay.getBounds().toFloat().expanded (4.0f, 6.0f).withTrimmedTop (-4.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.fillRect (paper.translated (0, 2.0f));
+            g.setColour (juce::Colour (0xfff6f0e0));
+            g.fillRect (paper);
+            g.setColour (juce::Colour (0xff8a7a66).withAlpha (0.6f));
+            for (float x = paper.getX() + 4; x < paper.getRight() - 4; x += 5.0f) g.fillRect (x, paper.getBottom() - 6.0f, 2.5f, 0.8f);
+            break;
+        }
+        case theme::Style::Pixel:
+            theme::pixelBox (g, timeDisplay.getBounds().toFloat().expanded (2.0f), theme::lane, theme::text);
+            break;
+        case theme::Style::Aqua:
+        {
+            // a soft-lit LCD
+            auto lcd = timeDisplay.getBounds().toFloat().expanded (2.0f);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffeef3e2), lcd.getX(), lcd.getY(), juce::Colour (0xffd5dcc4), lcd.getX(), lcd.getBottom(), false));
+            g.fillRoundedRectangle (lcd, 8.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.3f));
+            g.drawRoundedRectangle (lcd.reduced (0.5f), 8.0f, 1.0f);
+            break;
+        }
+        default: break;
+    }
 
     // logo + wordmark
     if (logo.isValid())
     {
         const float h = 24.0f, w = h * (float) logo.getWidth() / (float) logo.getHeight();
-        g.setOpacity (1.0f);
-        g.drawImage (logo, juce::Rectangle<float> (18.0f, 16.0f, w, h), juce::RectanglePlacement::centred);
+        g.setColour (theme::text);   // the logo takes the theme's ink
+        g.drawImage (logo, juce::Rectangle<float> (18.0f, 16.0f, w, h), juce::RectanglePlacement::centred, true);
     }
     g.setColour (theme::text);
     // letter-spaced wordmark
@@ -417,6 +486,7 @@ void MainComponent::resized()
     bar.removeFromLeft (196);
 
     // the right-hand buttons first, so they never get squeezed out
+    themeButton.setBounds (bar.removeFromRight (40));     bar.removeFromRight (4);
     updateButton.setBounds (bar.removeFromRight (112));   bar.removeFromRight (2);
     settingsButton.setBounds (bar.removeFromRight (98));  bar.removeFromRight (2);
     mixdown.setBounds (bar.removeFromRight (86));         bar.removeFromRight (10);
@@ -433,9 +503,9 @@ void MainComponent::resized()
     bar.removeFromLeft (8);
     loopButton.setBounds (bar.removeFromLeft (38));  bar.removeFromLeft (3);
     clickButton.setBounds (bar.removeFromLeft (38)); bar.removeFromLeft (2);
-    countInBox.setBounds (bar.removeFromLeft (94).reduced (0, 4)); bar.removeFromLeft (8);
+    countInBox.setBounds (bar.removeFromLeft (tight ? 66 : 80).reduced (0, 4)); bar.removeFromLeft (8);
     bpmLabel.setBounds (bar.removeFromLeft (30));    bar.removeFromLeft (2);
-    bpm.setBounds (bar.removeFromLeft (100));
+    bpm.setBounds (bar.removeFromLeft (tight ? 88 : 100));
     bar.removeFromLeft (6);
     typingButton.setBounds (bar.removeFromLeft (38));
     bar.removeFromLeft (6);
@@ -1164,6 +1234,85 @@ void MainComponent::exportMixdown()
     o.launchAsync();
 }
 
+void MainComponent::showThemes()
+{
+    if (themeWindow != nullptr) { themeWindow->toFront (true); return; }
+    juce::DialogWindow::LaunchOptions o;
+    auto* picker = new ThemePicker ([this] (int i) { useTheme (i); }, [this] (int i) { useStyle (i); });
+    auto* view = new juce::Viewport();
+    view->setViewedComponent (picker, true);
+    view->setScrollBarsShown (true, false);
+    view->setSize (picker->getWidth() + view->getScrollBarThickness(), juce::jmin (picker->getHeight(), 780));
+    o.content.setOwned (view);
+    o.dialogTitle = "Themes";
+    o.dialogBackgroundColour = theme::bg;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    themeWindow = o.launchAsync();
+}
+
+// Switches the whole app to another theme, right away: the colours, the controls, and every open window.
+void MainComponent::useTheme (int index)
+{
+    const auto before = theme::current();
+    theme::setPalette (index);
+    theme::saveTheme();
+    const auto& now = theme::current();
+    const std::vector<std::pair<juce::uint32, juce::uint32>> map {
+        { before.bg, now.bg }, { before.panel, now.panel }, { before.panelHi, now.panelHi }, { before.lane, now.lane },
+        { before.laneAlt, now.laneAlt }, { before.grid, now.grid }, { before.gridBar, now.gridBar }, { before.text, now.text },
+        { before.textDim, now.textDim }, { before.accent, now.accent }, { before.accent2, now.accent2 }, { before.record, now.record },
+    };
+    lookAndFeel.refresh();
+    for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+        if (auto* w = juce::TopLevelWindow::getTopLevelWindow (i))
+        {
+            theme::retint (*w, map);
+            if (auto* dw = dynamic_cast<juce::DocumentWindow*> (w)) dw->setBackgroundColour (theme::bg);
+            w->sendLookAndFeelChange();
+            w->repaint();
+        }
+    for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+        if (auto* c = juce::Desktop::getInstance().getComponent (i)) c->repaint();
+    resized();
+    repaint();
+}
+
+// the time's colour: printed ink on paper or LCD styles, the theme's accents otherwise
+juce::Colour MainComponent::timeInk() const
+{
+    switch (theme::style)
+    {
+        case theme::Style::Block:  return juce::Colour (0xff111111);
+        case theme::Style::Keycap: return juce::Colour (0xff26211c);
+        case theme::Style::Aqua:   return juce::Colour (0xff263022);
+        case theme::Style::Pixel:  return theme::text;
+        default: return ctx.showTime ? theme::accent2 : theme::accent;
+    }
+}
+
+void MainComponent::styleTimeDisplay()
+{
+    // Soft Clay and Colour Block draw their own display box behind the time
+    const bool own = theme::style == theme::Style::Clay || theme::style == theme::Style::Block || theme::style == theme::Style::Keycap
+                  || theme::style == theme::Style::Pixel || theme::style == theme::Style::Aqua;
+    timeDisplay.setColour (juce::Label::backgroundColourId, own ? juce::Colours::transparentBlack : theme::bg);
+    timeDisplay.setColour (juce::Label::textColourId, timeInk());
+}
+
+void MainComponent::useStyle (int index)
+{
+    theme::setStyleIndex (index);
+    styleTimeDisplay();
+    theme::saveTheme();
+    lookAndFeel.refresh();
+    for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+        if (auto* w = juce::TopLevelWindow::getTopLevelWindow (i)) { w->sendLookAndFeelChange(); w->repaint(); }
+    resized();
+    repaint();
+}
+
 void MainComponent::showAudioSettings()
 {
     // the device chooser, with how long a key takes to sound underneath (updates as the settings change)
@@ -1500,6 +1649,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addCommandItem (cm, cmdZoomIn); m.addCommandItem (cm, cmdZoomOut);
             m.addSeparator();
             m.addCommandItem (cm, cmdShowEditor); m.addCommandItem (cm, cmdShowMixer); m.addCommandItem (cm, cmdShowLibrary);
+            m.addSeparator();
+            m.addItem ("Themes...", [this] { showThemes(); });
             break;
         default: break;
     }

@@ -51,6 +51,7 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+        rs::theme::loadSavedTheme();   // before any window is made: everything is built in the chosen theme's colours
         mainWindow = std::make_unique<MainWindow>();
         registerProjectFiles();
 

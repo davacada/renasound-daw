@@ -564,6 +564,12 @@ public:
         const auto mainArea = getLocalBounds().removeFromTop (trackHeight);
         g.setColour (selected ? theme::panelHi : theme::panel);
         g.fillRect (mainArea);
+        if (theme::style != theme::Style::Studio)
+        {
+            g.setColour (theme::bg);
+            g.fillRect (mainArea);
+            theme::surface (g, mainArea.toFloat().reduced (2.0f, 1.5f).withTrimmedLeft (3.0f), selected ? theme::panelHi : theme::panel, true, selected);
+        }
         g.setColour (track->colour);
         g.fillRect (0, 0, overGrip ? 9 : 5, trackHeight);
         // a track inside a submix: the submix's colour runs down its left edge, and it sits indented
@@ -1220,13 +1226,38 @@ public:
         const bool selected = owner.ctx.isClipSelected (c.id);
         auto body = t.colour.withMultipliedSaturation (c.locked ? 0.35f : 0.75f).withMultipliedBrightness (0.55f);
 
-        g.setColour (body.withAlpha (0.9f));
-        g.fillRoundedRectangle (r, 5.0f);
+        const auto st = theme::style;
+        const float rad = theme::radius();
+        if (st == theme::Style::Sticker)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.5f));
+            g.fillRoundedRectangle (r.translated (3.0f, 3.0f), rad);
+        }
+        if (st == theme::Style::Clay) theme::clayRaised (g, r.reduced (1.0f), juce::jmin (rad, 10.0f), 0.5f);
+        if (st == theme::Style::Block)
+        {
+            g.setColour (juce::Colour (0xff111111));
+            g.fillRoundedRectangle (r.translated (3.0f, 3.0f), juce::jmin (rad, 8.0f));
+        }
+        if (st == theme::Style::Glass) { g.setColour (t.colour.withAlpha (0.18f)); g.drawRoundedRectangle (r.expanded (1.5f), rad + 1.5f, 3.0f); }
+        g.setColour (body.withAlpha (st == theme::Style::Glass ? 0.55f : st == theme::Style::Hairline ? 0.35f : 0.9f));
+        g.fillRoundedRectangle (r, rad);
         auto title = r.removeFromTop (16.0f);
-        g.setColour ((c.locked ? t.colour.withMultipliedSaturation (0.45f) : t.colour).withAlpha (0.9f));
-        g.fillRoundedRectangle (title.withHeight (title.getHeight() + 5), 5.0f);
-        g.setColour (body.withAlpha (0.9f));
+        g.setColour ((c.locked ? t.colour.withMultipliedSaturation (0.45f) : t.colour).withAlpha (st == theme::Style::Hairline ? 0.55f : 0.9f));
+        g.fillRoundedRectangle (title.withHeight (title.getHeight() + 5), rad);
+        g.setColour (body.withAlpha (st == theme::Style::Glass ? 0.55f : st == theme::Style::Hairline ? 0.35f : 0.9f));
         g.fillRect (title.withTop (title.getBottom()).withHeight (5.0f));
+        if (st == theme::Style::Hardware)
+        {
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.18f), title.getX(), title.getY(), juce::Colours::transparentWhite, title.getX(), title.getBottom(), false));
+            g.fillRoundedRectangle (title, rad);
+        }
+        if (st == theme::Style::Retro) theme::bevel (g, title.withX (r.getX()).withWidth (r.getWidth()), false, 0.8f);
+        if (st == theme::Style::Clay)
+        {
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.3f), r.getX(), title.getY(), juce::Colours::transparentWhite, r.getX(), title.getY() + 28.0f, false));
+            g.fillRoundedRectangle (r.withTop (title.getY()), rad);
+        }
 
         auto titleText = title.reduced (6, 0);
         if (c.locked)
@@ -1276,8 +1307,18 @@ public:
         g.restoreState();
 
         auto full = r.withTop (title.getY());
-        g.setColour (selected ? juce::Colours::white : juce::Colours::black.withAlpha (0.4f));
-        g.drawRoundedRectangle (full.reduced (0.5f), 5.0f, selected ? 2.0f : 1.0f);
+        {
+            float w = selected ? 2.0f : 1.0f;
+            auto edge = juce::Colours::black.withAlpha (0.4f);
+            if (st == theme::Style::Sticker || st == theme::Style::Flat) { w = selected ? 3.0f : 2.0f; edge = juce::Colours::black.withAlpha (0.9f); }
+            if (st == theme::Style::Glass) edge = t.colour.brighter (0.4f).withAlpha (0.8f);
+            if (st == theme::Style::Hairline) edge = t.colour.withAlpha (0.9f);
+            if (st == theme::Style::Clay) edge = juce::Colours::transparentBlack;
+            if (st == theme::Style::Block) { edge = juce::Colour (0xff111111); w = selected ? 3.5f : 2.5f; }
+            g.setColour (selected ? (st == theme::Style::Flat ? theme::text : juce::Colours::white) : edge);
+            g.drawRoundedRectangle (full.reduced (0.5f), rad, w);
+            if (st == theme::Style::Retro && ! selected) theme::bevel (g, full, false, 0.6f);
+        }
         if (selected && ! c.locked)
         {
             // trim handles on both sides

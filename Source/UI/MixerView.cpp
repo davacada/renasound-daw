@@ -110,10 +110,13 @@ public:
     {
         auto r = getLocalBounds().reduced (2);
         const bool sel = track != nullptr && ctx.selectedTrackId == track->id;
-        g.setColour (sel ? theme::panelHi.brighter (0.04f) : theme::panelHi);
-        g.fillRoundedRectangle (r.toFloat(), 6.0f);
+        theme::surface (g, r.toFloat(), sel ? theme::panelHi.brighter (0.04f) : theme::panelHi, true, sel && theme::style != theme::Style::Studio);
         g.setColour (track ? track->colour : theme::accent);
-        g.fillRoundedRectangle (r.removeFromTop (4).toFloat(), 2.0f);
+        if (theme::style == theme::Style::Sticker) r = r.withTrimmedRight (3).reduced (2, 2);
+        else if (theme::style == theme::Style::Flat || theme::style == theme::Style::Retro) r = r.reduced (2);
+        if (theme::style == theme::Style::Block || theme::style == theme::Style::Tiles) g.fillRect (r.removeFromTop (6));
+        else if (theme::style == theme::Style::Clay) g.fillRoundedRectangle (r.reduced (8, 3).removeFromTop (4).toFloat(), 2.0f);
+        else g.fillRoundedRectangle (r.removeFromTop (4).toFloat(), juce::jmin (2.0f, theme::radius()));
         if (flash)
         {
             g.setColour (theme::accent);
