@@ -41,6 +41,9 @@ void watchWindowForRedraws (juce::Component& window, std::function<void()> redra
                                            usingBlock: ^(NSNotification*) { (*fire)(); }]);
 
     auto* wnc = [[NSWorkspace sharedWorkspace] notificationCenter];
+    // when the app goes to the background, close any open pop-up menu so none is left behind on screen
+    w.observers.push_back ([nc addObserverForName: NSApplicationWillResignActiveNotification object: nil queue: [NSOperationQueue mainQueue]
+                                       usingBlock: ^(NSNotification*) { juce::PopupMenu::dismissAllActiveMenus(); (*fire)(); }]);
     for (NSNotificationName name : { NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
                                      NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceSessionDidBecomeActiveNotification })
         w.workspaceObservers.push_back ([wnc addObserverForName: name object: nil queue: [NSOperationQueue mainQueue]

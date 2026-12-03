@@ -506,10 +506,25 @@ namespace rs::theme
         return 0;
     }
 
+    // On Mac, pop-up menus are drawn inside the window they belong to, not as windows of their own:
+    // macOS could leave a closed menu's window behind on screen, frozen over the app.
+    inline juce::Component* menuParentFor (const juce::PopupMenu::Options& o)
+    {
+        if (auto* p = o.getParentComponent()) return p;
+       #if JUCE_MAC
+        if (auto* t = o.getTargetComponent()) return t->getTopLevelComponent();
+        if (auto* w = juce::TopLevelWindow::getActiveTopLevelWindow()) return w;
+        for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+            if (auto* w = juce::TopLevelWindow::getTopLevelWindow (i); w != nullptr && w->isShowing()) return w;
+       #endif
+        return nullptr;
+    }
+
     class LookAndFeel : public juce::LookAndFeel_V4
     {
     public:
         LookAndFeel() { refresh(); }
+        juce::Component* getParentComponentForMenuOptions (const juce::PopupMenu::Options& o) override { return menuParentFor (o); }
 
         // (re)applies the current theme's colours to every control kind
         void refresh()

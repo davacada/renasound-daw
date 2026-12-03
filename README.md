@@ -6,6 +6,11 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.32: no more frozen menus on Mac
+
+- On Mac, drop-down and right-click menus now open inside the RENASOUND window instead of as separate windows, so a closed menu can no longer be left frozen on screen.
+- Any open menu closes when you switch to another app, and the window redraws.
+
 ## What's new in 0.31: six new character synths
 
 Six new instruments in the instrument menu, each with its own sound engine, its own panel and its own presets:

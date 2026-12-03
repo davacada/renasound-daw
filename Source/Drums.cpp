@@ -1022,6 +1022,8 @@ static juce::Colour padColour (int pad)
 class DrumLook : public juce::LookAndFeel_V4
 {
 public:
+    juce::Component* getParentComponentForMenuOptions (const juce::PopupMenu::Options& o) override { return theme::menuParentFor (o); }
+public:
     juce::Colour tint { 0xffff7a45 };
     DrumLook()
     {

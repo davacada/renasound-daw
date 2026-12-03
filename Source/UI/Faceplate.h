@@ -25,6 +25,8 @@ struct Skin
 class SkinLook : public juce::LookAndFeel_V4
 {
 public:
+    juce::Component* getParentComponentForMenuOptions (const juce::PopupMenu::Options& o) override { return theme::menuParentFor (o); }
+public:
     explicit SkinLook (Skin sk) : s (sk)
     {
         setColour (juce::Slider::textBoxTextColourId, s.boxText);
