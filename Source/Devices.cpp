@@ -1930,7 +1930,13 @@ const std::vector<BuiltinFxInfo>& getBuiltinInstrumentList()
         { "multisampler", "Multi Sampler", "A real sampled instrument: a folder of notes, an SFZ or a sample library" },
         { "organ",   "Organ",          "Tonewheel or combo organ: drawbars, percussion, key click, vibrato and a rotary speaker" },
         { "epiano",  "Electric Piano", "Tine or reed electric piano with bell, bark and tremolo" },
-        { "acid",    "Acid Bass",      "Squelchy bass with accent, slide and a 16-step sequencer" } };
+        { "acid",    "Acid Bass",      "Squelchy bass with accent, slide and a 16-step sequencer" },
+        { "prism",   "Prism",          "Design a wave from four partials: glassy pads, bells, leads and basses" },
+        { "twin",    "Twin 80",        "Two analog layers on every note: lush 80s pads, brass, strings and clavs" },
+        { "nightshift", "Nightshift",  "Three oscillators, an arpeggiator and a step filter that run with the song" },
+        { "sketch",  "Sketch",         "Three oscillators that morph through hand-drawn waves, with bits and crush" },
+        { "rave",    "Rave",           "Supersaws, FM and a full FX rack: trance leads, plucks and gated pads" },
+        { "patchbay", "Patchbay",      "A semi-modular voice: two VCOs from 32' to 2', a VCF and six patch cables" } };
     return list;
 }
 

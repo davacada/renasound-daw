@@ -78,24 +78,16 @@ namespace
         }
     };
 
-    // a granular pitch shifter: two overlapping read heads sliding through a short delay
+    // a pitch shifter for one channel (see GrainShifter: grains that line up with each other, so tones stay clean)
     struct Shifter
     {
-        std::vector<float> buf;
-        int pos = 0;
-        double p = 0;
-        void prepare (double sr) { buf.assign ((size_t) (sr * 0.25) + 8, 0.0f); pos = 0; p = 0; }
-        float process (float x, double ratio, double winSamples)
+        GrainShifter g;
+        void prepare (double sr) { g.prepare (sr); }
+        float process (float x, double ratio, double /*window*/)
         {
-            buf[(size_t) pos] = x;
-            p += (1.0 - ratio) / winSamples;
-            p -= std::floor (p);
-            const double p2 = std::fmod (p + 0.5, 1.0);
-            const float g1 = (float) std::sin (juce::MathConstants<double>::pi * p);
-            const float g2 = (float) std::sin (juce::MathConstants<double>::pi * p2);
-            const float out = readCubic (buf, pos, 2.0 + p * winSamples) * g1 * g1 + readCubic (buf, pos, 2.0 + p2 * winSamples) * g2 * g2;
-            pos = (pos + 1) % (int) buf.size();
-            return out;
+            float a = 0, b = 0;
+            g.tick (x, x, ratio, a, b);
+            return a;
         }
     };
 }

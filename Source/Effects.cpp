@@ -717,6 +717,12 @@ std::unique_ptr<BuiltinFx> createBuiltinFx (const juce::String& id)
     if (id == "analogdelay") return createAnalogDelay();
     if (id == "swell")      return createSwell();
     if (id == "guitareq")   return createGuitarEq();
+    if (id == "prism")      return createPrism();
+    if (id == "twin")       return createTwin();
+    if (id == "nightshift") return createNightshift();
+    if (id == "sketch")     return createSketch();
+    if (id == "rave")       return createRave();
+    if (id == "patchbay")   return createPatchbay();
     return nullptr;
 }
 

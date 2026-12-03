@@ -1,0 +1,1349 @@
+// =============================================================================
+//  RENASOUND's character synths, each its own instrument with its own voice:
+//    Twin 80     two full analog layers per note (upper and lower), PWM, high-
+//                and low-pass, ring mod, sub, vintage drift, ensemble, delay, reverb
+//    Nightshift  three oscillators and a stacked unison, an arpeggiator and a
+//                16-step filter sequencer in time with the song, decimator,
+//                chorus, phaser, delay, reverb
+//    Sketch      three oscillators that morph through eight drawn waves, each
+//                with its own tone, bits and crush; two LFOs; delay and reverb
+//    Rave        three oscillators with supersaw and FM, a 24 dB filter, a mod
+//                envelope, and a full FX rack: gate, chorus, phaser, flanger,
+//                drive, two-time delay, reverb, EQ
+//    Patchbay    a semi-modular voice: two VCOs (32' to 2'), noise, VCF, two
+//                envelopes, LFO, sample & hold, and six patch cables
+// =============================================================================
+#include "SynthKit.h"
+#include "UI/SynthFace.h"
+
+namespace rs
+{
+
+namespace kit
+{
+const juce::StringArray& syncNames()
+{
+    static const juce::StringArray s { "1/32", "1/16 triplet", "1/16", "1/8 triplet", "1/16 dotted", "1/8", "1/4 triplet", "1/8 dotted", "1/4", "1/4 dotted", "1/2", "1 bar", "2 bars", "4 bars" };
+    return s;
+}
+double syncBeats (int i)
+{
+    static const double b[] { 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.375, 0.5, 2.0 / 3.0, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0 };
+    return b[juce::jlimit (0, 13, i)];
+}
+const juce::StringArray& waveNames()    { static const juce::StringArray w { "Sine", "Triangle", "Saw", "Square", "Noise" }; return w; }
+const juce::StringArray& lfoWaveNames() { static const juce::StringArray w { "Sine", "Triangle", "Saw up", "Saw down", "Square", "Random" }; return w; }
+}
+
+using namespace kit;
+
+namespace
+{
+    // the shared skeleton: MIDI in, sustain pedal, the block cut into pieces between events
+    class CharacterSynth : public BuiltinFx
+    {
+    public:
+        using BuiltinFx::processBlock;
+        CharacterSynth (const juce::String& id, const juce::String& name, APVTS::ParameterLayout l) : BuiltinFx (id, name, std::move (l)) {}
+        bool acceptsMidi() const override { return true; }
+        double getTailLengthSeconds() const override { return 8.0; }
+        void releaseResources() override {}
+
+        std::atomic<float> liveLevel { 0 };
+
+        void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& midi) override
+        {
+            juce::ScopedNoDenormals nd;
+            const int n = b.getNumSamples();
+            b.clear();
+            if (b.getNumChannels() < 2) return;
+            beginBlock (n);
+            int pos = 0;
+            for (const auto meta : midi)
+            {
+                const int at = juce::jlimit (0, n, meta.samplePosition);
+                if (at > pos) { render (b, pos, at); pos = at; }
+                const auto m = meta.getMessage();
+                if (m.isNoteOn()) { sustained[(size_t) m.getNoteNumber()] = false; noteOn (m.getNoteNumber(), m.getFloatVelocity()); }
+                else if (m.isNoteOff())
+                {
+                    if (pedal) sustained[(size_t) m.getNoteNumber()] = true;
+                    else noteOff (m.getNoteNumber());
+                }
+                else if (m.isControllerOfType (64))
+                {
+                    pedal = m.getControllerValue() >= 64;
+                    if (! pedal) for (int k = 0; k < 128; ++k) if (sustained[(size_t) k]) { sustained[(size_t) k] = false; noteOff (k); }
+                }
+                else if (m.isControllerOfType (1)) modWheel = m.getControllerValue() / 127.0f;
+                else if (m.isAllNotesOff() || m.isAllSoundOff()) { for (int k = 0; k < 128; ++k) noteOff (k); sustained.fill (false); }
+            }
+            if (pos < n) render (b, pos, n);
+            effects (b, n);
+            b.applyGain (juce::Decibels::decibelsToGain (param ("volume")));
+            liveLevel = b.getMagnitude (0, n);
+            measureOut (b);
+            if (historyTick (n)) pushHistory (liveLevel.load());
+        }
+
+    protected:
+        bool pedal = false;
+        float modWheel = 0;
+        std::array<bool, 128> sustained {};
+        juce::int64 ageCounter = 0;
+        double lastFreq = 0;
+        virtual void beginBlock (int) {}
+        virtual void noteOn (int note, float vel) = 0;
+        virtual void noteOff (int note) = 0;
+        virtual void render (juce::AudioBuffer<float>&, int from, int to) = 0;
+        virtual void effects (juce::AudioBuffer<float>&, int) {}
+        float glideK (float ms) const { return ms < 1.0f ? 1.0f : 1.0f - std::exp (-1.0f / (ms * 0.001f * (float) currentSampleRate)); }
+        double beatsToSec (double beats) const { return beats * 60.0 / juce::jmax (20.0, getBpm()); }
+    };
+
+    void addAdsr (APVTS::ParameterLayout& l, const juce::String& p, const juce::String& name, float a, float d, float s, float r)
+    {
+        l.add (floatParam (p + "a", name + " Attack", skewed (0.5f, 8000, 300), a, "ms"));
+        l.add (floatParam (p + "d", name + " Decay", skewed (5, 8000, 500), d, "ms"));
+        l.add (floatParam (p + "s", name + " Sustain", Range (0, 100), s, "%"));
+        l.add (floatParam (p + "r", name + " Release", skewed (5, 10000, 600), r, "ms"));
+    }
+
+    // a small drawing helper for screens: a wave in a box
+    void drawWave (juce::Graphics& g, juce::Rectangle<float> r, std::function<float (float)> fn, juce::Colour c, float thick = 1.8f)
+    {
+        juce::Path p;
+        for (int i = 0; i <= 200; ++i)
+        {
+            const float x = r.getX() + r.getWidth() * i / 200.0f;
+            const float y = r.getCentreY() - juce::jlimit (-1.2f, 1.2f, fn (i / 200.0f)) * r.getHeight() * 0.42f;
+            if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+        }
+        g.setColour (c.withAlpha (0.25f)); g.strokePath (p, juce::PathStrokeType (thick * 3.0f));
+        g.setColour (c); g.strokePath (p, juce::PathStrokeType (thick));
+    }
+}
+
+// =============================================================================
+//  TWIN 80
+// =============================================================================
+class TwinFx : public CharacterSynth
+{
+public:
+    TwinFx() : CharacterSynth ("twin", "Twin 80", layout()) {}
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        for (auto p : { juce::String ("u"), juce::String ("l") })
+        {
+            const bool up = p == "u";
+            const juce::String N = up ? "Upper" : "Lower";
+            l.add (choiceP (p + "on", N + " Layer", { "Off", "On" }, 1));
+            l.add (floatParam (p + "saw", N + " Saw", Range (0, 100), up ? 80 : 0, "%"));
+            l.add (floatParam (p + "sqr", N + " Pulse", Range (0, 100), up ? 0 : 80, "%"));
+            l.add (floatParam (p + "pw", N + " Pulse Width", Range (5, 95), 50, "%"));
+            l.add (floatParam (p + "pwm", N + " PWM", Range (0, 100), up ? 0 : 35, "%"));
+            l.add (floatParam (p + "noise", N + " Noise", Range (0, 100), 0, "%"));
+            l.add (floatParam (p + "oct", N + " Octave", Range (-2, 2, 1), 0, ""));
+            l.add (floatParam (p + "det", N + " Detune", Range (-50, 50), up ? 6 : -6, "ct"));
+            l.add (floatParam (p + "hpf", N + " High-pass", skewed (20, 2000, 150), 20, "Hz"));
+            l.add (floatParam (p + "lpf", N + " Low-pass", skewed (40, 20000, 1500), 3000, "Hz"));
+            l.add (floatParam (p + "res", N + " Resonance", Range (0, 100), 20, "%"));
+            l.add (floatParam (p + "fenv", N + " Filter Env", Range (-100, 100), 30, "%"));
+            l.add (floatParam (p + "key", N + " Key Track", Range (0, 100), 50, "%"));
+            addAdsr (l, p + "f", N + " Filter", 5, 600, 40, 600);
+            addAdsr (l, p + "v", N + " Amp", 5, 600, 85, 600);
+            l.add (floatParam (p + "level", N + " Level", Range (0, 100), 75, "%"));
+            l.add (floatParam (p + "pan", N + " Pan", Range (-100, 100), up ? -20 : 20, ""));
+        }
+        l.add (floatParam ("ring", "Ring Mod", Range (0, 100), 0, "%"));
+        l.add (floatParam ("sub", "Sub Osc", Range (0, 100), 0, "%"));
+        l.add (floatParam ("lforate", "LFO Rate", skewed (0.05f, 15, 2), 3, "Hz"));
+        l.add (floatParam ("vib", "Vibrato", Range (0, 100), 0, "ct"));
+        l.add (floatParam ("drift", "Drift", Range (0, 100), 30, "%"));
+        l.add (floatParam ("glide", "Glide", skewed (0, 1500, 150), 0, "ms"));
+        l.add (floatParam ("ensemble", "Ensemble", Range (0, 100), 45, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 0, "%"));
+        l.add (choiceP ("dlytime", "Delay Time", syncNames(), 5));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 90), 35, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 20, "%"));
+        l.add (floatParam ("revsize", "Reverb Size", Range (0, 100), 65, "%"));
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 50, "%"));
+        l.add (floatParam ("voices", "Voices", Range (1, 16, 1), 12, ""));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -10, "dB"));
+        return l;
+    }
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        for (auto& v : voices) v = {};
+        chorus.prepare (sr); delay.prepare (sr); room.prepare (sr);
+    }
+
+private:
+    struct Layer
+    {
+        Osc saw, sqr, noise; Svf hp, lp; Adsr f, v;
+    };
+    struct Voice
+    {
+        int note = -1; double freq = 440, target = 440; float vel = 1; juce::int64 age = 0;
+        Layer L[2]; Osc sub; Adsr amp;   // amp: alive while either layer sounds
+        float drift = 0, driftTarget = 0; int driftCount = 0; juce::Random rnd;
+        double lfoPh = 0;
+    };
+    std::array<Voice, 16> voices;
+    Chorus chorus; Delay delay; Room room;
+    struct LayerP { bool on; float saw, sqr, pw, pwm, noise, mult, hpf, lpf, res, fenv, key, fa, fd, fs, fr, va, vd, vs, vr, level, pan; };
+    LayerP lp[2] {};
+    float ring = 0, sub = 0, lfoRate = 3, vib = 0, drift = 0, glideMs = 0, vel = 0.5f;
+
+    void beginBlock (int) override
+    {
+        const char* pre[] { "u", "l" };
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::String p (pre[i]);
+            auto P = [&] (const char* s) { return param ((p + s).toRawUTF8()); };
+            auto& x = lp[i];
+            x.on = P ("on") > 0.5f; x.saw = P ("saw") * 0.01f; x.sqr = P ("sqr") * 0.01f; x.pw = P ("pw") * 0.01f; x.pwm = P ("pwm") * 0.01f;
+            x.noise = P ("noise") * 0.01f; x.mult = std::pow (2.0f, P ("oct") + P ("det") / 1200.0f);
+            x.hpf = P ("hpf"); x.lpf = P ("lpf"); x.res = P ("res") * 0.01f; x.fenv = P ("fenv") * 0.01f; x.key = P ("key") * 0.01f;
+            x.fa = P ("fa"); x.fd = P ("fd"); x.fs = P ("fs") * 0.01f; x.fr = P ("fr");
+            x.va = P ("va"); x.vd = P ("vd"); x.vs = P ("vs") * 0.01f; x.vr = P ("vr");
+            x.level = P ("level") * 0.01f; x.pan = P ("pan") * 0.01f;
+        }
+        ring = param ("ring") * 0.01f; sub = param ("sub") * 0.01f; lfoRate = param ("lforate"); vib = param ("vib");
+        drift = param ("drift") * 0.01f; glideMs = param ("glide"); vel = param ("velocity") * 0.01f;
+    }
+
+    void noteOn (int note, float velocity) override
+    {
+        auto& v = allocateVoice (voices, note, ageCounter, (int) param ("voices"));
+        const double f = midiHz (note);
+        v.freq = glideMs >= 1 && lastFreq > 0 ? lastFreq : f;
+        v.target = f; lastFreq = f;
+        v.note = note; v.vel = velocity;
+        for (auto& L : v.L) { L.f.on(); L.v.on(); }
+        v.amp.on();
+    }
+    void noteOff (int note) override
+    {
+        for (auto& v : voices) if (v.note == note && v.amp.active()) { for (auto& L : v.L) { L.f.off(); L.v.off(); } v.amp.off(); }
+    }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        const float gk = glideK (glideMs);
+        for (auto& v : voices)
+        {
+            if (! v.amp.active()) continue;
+            for (int i = from; i < to; ++i)
+            {
+                v.freq += gk * (v.target - v.freq);
+                // vintage drift: each voice wanders a little on its own
+                if (--v.driftCount <= 0) { v.driftCount = (int) (sr * 0.05); v.driftTarget = (v.rnd.nextFloat() * 2 - 1) * drift * 9.0f; }
+                v.drift += 0.0005f * (v.driftTarget - v.drift);
+                v.lfoPh += lfoRate / sr; if (v.lfoPh >= 1) v.lfoPh -= 1;
+                const float lfo = (float) std::sin (juce::MathConstants<double>::twoPi * v.lfoPh);
+                const double base = v.freq * std::pow (2.0, (v.drift + vib * lfo) / 1200.0);
+                float out[2] {}, raw[2] {};
+                bool any = false;
+                for (int k = 0; k < 2; ++k)
+                {
+                    const auto& p = lp[k];
+                    auto& L = v.L[k];
+                    if (! p.on) { L.v.stage = Adsr::Idle; continue; }
+                    const float fe = L.f.next (p.fa, p.fd, p.fs, p.fr, sr);
+                    const float ae = L.v.next (p.va, p.vd, p.vs, p.vr, sr);
+                    if (! L.v.active()) continue;
+                    any = true;
+                    const double f = base * p.mult;
+                    const float pw = juce::jlimit (0.05f, 0.95f, p.pw + p.pwm * 0.4f * lfo);
+                    float x = p.saw * L.saw.next (Saw, f, sr) + p.sqr * L.sqr.next (Square, f, sr, pw) + p.noise * L.noise.next (Noise, f, sr);
+                    raw[k] = x;
+                    if (((i - from) & 15) == 0)
+                    {
+                        const float keyMul = std::pow ((float) (v.freq / 261.63), p.key);
+                        L.hp.set (p.hpf, 0.1f, sr);
+                        L.lp.set (p.lpf * keyMul * std::pow (2.0f, p.fenv * 6.0f * fe), p.res, sr);
+                    }
+                    x = L.lp.process (L.hp.process (x, 2), 0);
+                    out[k] = x * ae * p.level;
+                }
+                if (! any) { v.amp.stage = Adsr::Idle; break; }
+                float mono = 0;
+                if (ring > 0) mono += ring * raw[0] * raw[1] * 0.8f * juce::jmax (v.L[0].v.level, v.L[1].v.level);
+                if (sub > 0) mono += sub * 0.6f * v.sub.next (Square, base * 0.5 * lp[1].mult, sr) * v.L[1].v.level;
+                const float g = (1.0f - vel + vel * v.vel) * 0.45f;
+                const float panU = (lp[0].pan + 1) * 0.5f, panL = (lp[1].pan + 1) * 0.5f;
+                b.addSample (0, i, g * (out[0] * (1 - panU) + out[1] * (1 - panL) + mono * 0.5f));
+                b.addSample (1, i, g * (out[0] * panU + out[1] * panL + mono * 0.5f));
+            }
+        }
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        chorus.process (b, n, sr, param ("ensemble") * 0.01f, 0.8f, 0.5f);
+        const double d = beatsToSec (syncBeats ((int) param ("dlytime")));
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, d, d * 1.5, param ("dlyfb") * 0.01f, true, 4000.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f, 0.5f);
+    }
+};
+
+// =============================================================================
+//  NIGHTSHIFT
+// =============================================================================
+class NightshiftFx : public CharacterSynth
+{
+public:
+    NightshiftFx() : CharacterSynth ("nightshift", "Nightshift", layout()) {}
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        for (int k = 1; k <= 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k), N = "Osc " + juce::String (k);
+            l.add (choiceP (p + "wave", N + " Wave", waveNames(), k == 3 ? 3 : 2));
+            l.add (floatParam (p + "oct", N + " Octave", Range (-3, 3, 1), k == 2 ? 1 : k == 3 ? -1 : 0, ""));
+            l.add (floatParam (p + "semi", N + " Semi", Range (-12, 12, 1), 0, "st"));
+            l.add (floatParam (p + "fine", N + " Fine", Range (-100, 100), k == 2 ? 7 : 0, "ct"));
+            l.add (floatParam (p + "level", N + " Level", Range (0, 100), k == 1 ? 80 : k == 2 ? 45 : 30, "%"));
+        }
+        l.add (floatParam ("unison", "Unison", Range (1, 7, 1), 3, ""));
+        l.add (floatParam ("detune", "Detune", Range (0, 100), 25, "%"));
+        l.add (floatParam ("width", "Width", Range (0, 100), 70, "%"));
+        l.add (choiceP ("ftype", "Filter", { "Low 24", "Low 12", "Band", "High" }, 0));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (40, 20000, 1500), 2200, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 35, "%"));
+        l.add (floatParam ("key", "Key Track", Range (0, 100), 40, "%"));
+        l.add (floatParam ("fenv", "Filter Env", Range (-100, 100), 40, "%"));
+        addAdsr (l, "f", "Filter", 1, 250, 20, 200);
+        addAdsr (l, "a", "Amp", 1, 300, 70, 220);
+        l.add (choiceP ("lfowave", "LFO Wave", lfoWaveNames(), 0));
+        l.add (choiceP ("lfosync", "LFO Rate", syncNames(), 8));
+        l.add (floatParam ("lfodepth", "LFO > Cutoff", Range (0, 100), 0, "%"));
+        l.add (choiceP ("arp", "Arpeggio", { "Off", "Up", "Down", "Up-Down", "Random", "As played" }, 1));
+        l.add (choiceP ("arprate", "Arp Rate", { "1/8", "1/16", "1/16 triplet", "1/32" }, 1));
+        l.add (floatParam ("arpoct", "Arp Octaves", Range (1, 4, 1), 2, ""));
+        l.add (floatParam ("arpgate", "Arp Gate", Range (5, 100), 55, "%"));
+        l.add (floatParam ("swing", "Swing", Range (0, 60), 0, "%"));
+        l.add (floatParam ("seqdepth", "Step Filter", Range (0, 100), 50, "%"));
+        const float defSteps[16] { 90, 30, 60, 20, 80, 40, 55, 15, 95, 35, 65, 25, 75, 45, 50, 10 };
+        for (int s = 1; s <= 16; ++s) l.add (floatParam ("st" + juce::String (s), "Step " + juce::String (s), Range (0, 100), defSteps[s - 1], "%"));
+        l.add (floatParam ("decibits", "Decimator Bits", Range (1, 16), 16, ""));
+        l.add (floatParam ("decimix", "Decimator", Range (0, 100), 0, "%"));
+        l.add (floatParam ("chorus", "Chorus", Range (0, 100), 20, "%"));
+        l.add (floatParam ("phaser", "Phaser", Range (0, 100), 0, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 30, "%"));
+        l.add (choiceP ("dlytime", "Delay Time", syncNames(), 7));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 90), 40, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 20, "%"));
+        l.add (floatParam ("revsize", "Reverb Size", Range (0, 100), 70, "%"));
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 40, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -10, "dB"));
+        return l;
+    }
+
+    std::atomic<int> liveStep { -1 };
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        for (auto& v : voices) v = {};
+        chorus.prepare (sr); delay.prepare (sr); room.prepare (sr);
+        held.clear(); arpIndex = 0; stepClock = 0; lastStepInt = -1;
+    }
+
+private:
+    struct Voice
+    {
+        int note = -1; double freq = 440; float vel = 1; juce::int64 age = 0;
+        std::array<std::array<Osc, 7>, 3> osc; Svf f1, f2, f1r, f2r; Adsr amp, fenv;
+        int gateLeft = -1;   // arp notes end by themselves
+    };
+    std::array<Voice, 16> voices;
+    std::vector<int> held;          // keys down, in the order played
+    std::vector<int> order;         // the arp's current note order
+    int arpIndex = 0, lastStepInt = -1, arpDir = 1;
+    double stepClock = 0;
+    Lfo lfo;
+    Chorus chorus; Phaser phaser; Delay delay; Room room; Crusher crusher;
+    juce::Random rnd;
+    float seqOct = 0;
+
+    void startVoice (int note, float vel, int gateSamples)
+    {
+        auto& v = allocateVoice (voices, note, ageCounter, 16);
+        v.note = note; v.freq = midiHz (note); v.vel = vel;
+        v.amp.on(); v.fenv.on();
+        v.gateLeft = gateSamples;
+    }
+    void stopVoice (Voice& v) { v.amp.off(); v.fenv.off(); }
+
+    bool arpOn() const { return param ("arp") > 0.5f; }
+
+    void noteOn (int note, float vel) override
+    {
+        held.erase (std::remove (held.begin(), held.end(), note), held.end());
+        held.push_back (note);
+        lastVel = vel;
+        if (! arpOn()) startVoice (note, vel, -1);
+    }
+    void noteOff (int note) override
+    {
+        held.erase (std::remove (held.begin(), held.end(), note), held.end());
+        if (! arpOn()) for (auto& v : voices) if (v.note == note && v.amp.active() && v.gateLeft < 0) stopVoice (v);
+    }
+    float lastVel = 0.8f;
+
+    void buildOrder()
+    {
+        order.clear();
+        const int mode = (int) param ("arp");
+        std::vector<int> base = held;
+        if (mode != 5) std::sort (base.begin(), base.end());
+        const int octs = (int) param ("arpoct");
+        for (int o = 0; o < octs; ++o) for (int n : base) if (n + 12 * o < 128) order.push_back (n + 12 * o);
+        if (mode == 2) std::reverse (order.begin(), order.end());
+    }
+
+    double stepBeats() const { static const double r[] { 0.5, 0.25, 1.0 / 6.0, 0.125 }; return r[juce::jlimit (0, 3, (int) param ("arprate"))]; }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        // ---- the clock: steps in time with the song (or free when stopped) ----
+        const double beatsPerSample = getBpm() / 60.0 / sr;
+        const double sb = stepBeats();
+        if (auto ppq = getPpq(); ppq && from == 0) stepClock = *ppq / sb;
+        const float swing = param ("swing") * 0.01f;
+        const bool arp = arpOn();
+        const int unison = (int) param ("unison");
+        const float det = param ("detune") * 0.01f, width = param ("width") * 0.01f;
+        const int ftype = (int) param ("ftype");
+        const float cutoff = param ("cutoff"), reso = param ("reso") * 0.01f, key = param ("key") * 0.01f, fenvAmt = param ("fenv") * 0.01f;
+        const float fa = param ("fa"), fd = param ("fd"), fs = param ("fs") * 0.01f, fr = param ("fr");
+        const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
+        const float lfoDepth = param ("lfodepth") * 0.01f;
+        const double lfoHz = getBpm() / 60.0 / syncBeats ((int) param ("lfosync"));
+        const int lfoWave = (int) param ("lfowave");
+        const float seqDepth = param ("seqdepth") * 0.01f;
+        const float velAmt = param ("velocity") * 0.01f;
+        int wave[3]; float mult[3], lev[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k + 1);
+            wave[k] = (int) param ((p + "wave").toRawUTF8());
+            mult[k] = std::pow (2.0f, param ((p + "oct").toRawUTF8()) + param ((p + "semi").toRawUTF8()) / 12.0f + param ((p + "fine").toRawUTF8()) / 1200.0f);
+            lev[k] = param ((p + "level").toRawUTF8()) * 0.01f;
+        }
+        const int gateSamples = (int) (sb * 60.0 / getBpm() * sr * param ("arpgate") * 0.01f);
+
+        for (int i = from; i < to; ++i)
+        {
+            stepClock += beatsPerSample / sb;
+            // swing pushes every second step later
+            const double s = stepClock - ((((int) std::floor (stepClock)) & 1) ? swing * 0.5 : 0.0);
+            const int stepInt = (int) std::floor (s);
+            if (stepInt != lastStepInt)
+            {
+                lastStepInt = stepInt;
+                const int st = ((stepInt % 16) + 16) % 16;
+                liveStep = st;
+                seqOct = seqDepth * 5.0f * (param (("st" + juce::String (st + 1)).toRawUTF8()) * 0.01f - 0.5f);
+                if (arp && ! held.empty())
+                {
+                    buildOrder();
+                    const int mode = (int) param ("arp");
+                    int idx;
+                    if (mode == 4) idx = rnd.nextInt ((int) order.size());
+                    else if (mode == 3)
+                    {
+                        if (order.size() > 1) { arpIndex += arpDir; if (arpIndex >= (int) order.size() - 1 || arpIndex <= 0) arpDir = -arpDir; }
+                        idx = juce::jlimit (0, (int) order.size() - 1, arpIndex);
+                    }
+                    else idx = arpIndex++ % (int) order.size();
+                    startVoice (order[(size_t) idx], lastVel, juce::jmax (1, gateSamples));
+                }
+            }
+            const float lfoV = lfo.next (lfoWave, lfoHz, sr);
+            float L = 0, R = 0;
+            for (auto& v : voices)
+            {
+                if (! v.amp.active()) continue;
+                if (v.gateLeft > 0 && --v.gateLeft == 0) stopVoice (v);
+                const float ae = v.amp.next (aa, ad, as, ar, sr), fe = v.fenv.next (fa, fd, fs, fr, sr);
+                float sl = 0, sr2 = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    if (lev[k] <= 0.001f) continue;
+                    for (int u = 0; u < unison; ++u)
+                    {
+                        const float pos = unison == 1 ? 0.0f : (float) u / (unison - 1) - 0.5f;
+                        const double f = v.freq * mult[k] * std::pow (2.0, det * 0.5 * pos / 12.0 * 1.2);
+                        const float x = v.osc[(size_t) k][(size_t) u].next (wave[k], f, sr) * lev[k];
+                        const float pan = 0.5f + width * pos;
+                        sl += x * (1 - pan); sr2 += x * pan;
+                    }
+                }
+                const float norm = 1.0f / std::sqrt ((float) unison);
+                if ((i & 15) == 0 || i == from)
+                {
+                    const float fc = cutoff * std::pow ((float) (v.freq / 261.63), key) * std::pow (2.0f, fenvAmt * 6.0f * fe + lfoDepth * 3.0f * lfoV + seqOct);
+                    v.f1.set (fc, reso, sr); v.f2.set (fc, reso * 0.5f, sr); v.f1r.set (fc, reso, sr); v.f2r.set (fc, reso * 0.5f, sr);
+                }
+                const int mode = ftype == 2 ? 1 : ftype == 3 ? 2 : 0;
+                float yl = v.f1.process (sl * norm, mode), yr = v.f1r.process (sr2 * norm, mode);
+                if (ftype == 0) { yl = v.f2.process (yl, 0); yr = v.f2r.process (yr, 0); }
+                const float g = ae * (1.0f - velAmt + velAmt * v.vel) * 0.5f;
+                L += yl * g; R += yr * g;
+            }
+            b.addSample (0, i, L);
+            b.addSample (1, i, R);
+        }
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        crusher.process (b, n, sr, param ("decimix") * 0.01f, param ("decibits"), (float) sr * 0.5f);
+        chorus.process (b, n, sr, param ("chorus") * 0.01f);
+        phaser.process (b, n, sr, param ("phaser") * 0.01f, 0.3f, 0.8f, 0.6f);
+        const double d = beatsToSec (syncBeats ((int) param ("dlytime")));
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, d, d, param ("dlyfb") * 0.01f, true, 5000.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f);
+    }
+};
+
+// =============================================================================
+//  SKETCH
+// =============================================================================
+namespace
+{
+    const WaveBank& sketchBank()
+    {
+        static const WaveBank bank = []
+        {
+            WaveBank b;
+            std::vector<std::vector<std::pair<float, float>>> shapes;
+            auto make = [] (std::function<std::pair<float, float> (int)> fn) { std::vector<std::pair<float, float>> h; for (int k = 1; k <= 512; ++k) h.push_back (fn (k)); return h; };
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { k == 1 ? 1.0f : 0.0f, 0.0f }; }));                                    // Sine
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { k % 2 ? 1.0f / (k * k) * (((k / 2) % 2) ? -1.0f : 1.0f) : 0.0f, 0.0f }; }));   // Round (triangle)
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { 1.0f / k, 0.0f }; }));                                                // Saw
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { k % 2 ? 1.0f / k : 0.0f, 0.0f }; }));                                // Square
+            shapes.push_back (make ([] (int k) { const float a[] { 1, 0.5f, 0.7f, 0.1f, 0.35f, 0.25f, 0.05f, 0.2f }; return std::pair<float, float> { k <= 8 ? a[k - 1] : 0.15f / k, k * 0.137f }; }));   // Scribble
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { k % 2 ? 1.0f / std::sqrt ((float) k) * (k > 1 ? 0.6f : 1.0f) : 0.0f, k % 4 == 3 ? 0.5f : 0.0f }; }));   // Hollow
+            shapes.push_back (make ([] (int k) { const float a[] { 1, 0, 0.6f, 0, 0.4f, 0.5f, 0, 0.3f }; return std::pair<float, float> { k <= 8 ? a[k - 1] : 0.0f, 0.25f }; }));   // Bumps
+            shapes.push_back (make ([] (int k) { return std::pair<float, float> { 1.0f / std::sqrt ((float) k), 0.0f }; }));                           // Buzz
+            b.build (shapes);
+            return b;
+        }();
+        return bank;
+    }
+    const juce::StringArray sketchShapeNames { "Sine", "Round", "Saw", "Square", "Scribble", "Hollow", "Bumps", "Buzz" };
+}
+
+class SketchFx : public CharacterSynth
+{
+public:
+    SketchFx() : CharacterSynth ("sketch", "Sketch", layout()) { sketchBank(); }
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        for (int k = 1; k <= 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k), N = "Osc " + juce::String (k);
+            l.add (floatParam (p + "shape", N + " Shape", Range (0, 7), k == 1 ? 2 : k == 2 ? 4 : 3, ""));
+            l.add (floatParam (p + "oct", N + " Octave", Range (-3, 3, 1), k == 3 ? -1 : 0, ""));
+            l.add (floatParam (p + "det", N + " Detune", Range (-50, 50), k == 2 ? 8 : 0, "ct"));
+            l.add (floatParam (p + "vol", N + " Volume", Range (0, 100), k == 1 ? 80 : k == 2 ? 50 : 35, "%"));
+            l.add (floatParam (p + "cut", N + " Tone", skewed (200, 20000, 3000), 20000, "Hz"));
+            l.add (floatParam (p + "bits", N + " Bits", Range (1, 16), 16, ""));
+            l.add (floatParam (p + "crush", N + " Crush", Range (0, 100), 0, "%"));
+        }
+        l.add (choiceP ("ftype", "Filter", { "Low-pass", "High-pass", "Band-pass", "Peak" }, 0));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (40, 20000, 1500), 3500, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 25, "%"));
+        l.add (floatParam ("trk", "Key Track", Range (0, 100), 50, "%"));
+        l.add (floatParam ("fenv", "Filter Env", Range (-100, 100), 30, "%"));
+        addAdsr (l, "f", "Filter", 5, 400, 40, 400);
+        addAdsr (l, "a", "Amp", 3, 400, 80, 350);
+        for (int k = 1; k <= 2; ++k)
+        {
+            const juce::String p = "l" + juce::String (k), N = "LFO " + juce::String (k);
+            l.add (choiceP (p + "wave", N + " Wave", lfoWaveNames(), 0));
+            l.add (floatParam (p + "rate", N + " Speed", skewed (0.05f, 20, 2), k == 1 ? 5 : 0.4f, "Hz"));
+            l.add (floatParam (p + "depth", N + " Depth", Range (0, 100), 0, "%"));
+            l.add (choiceP (p + "dest", N + " To", { "Pitch", "Filter", "Shape", "Volume", "Pan" }, k == 1 ? 0 : 2));
+        }
+        l.add (floatParam ("glide", "Glide", skewed (0, 1500, 150), 0, "ms"));
+        l.add (floatParam ("voices", "Voices", Range (1, 16, 1), 9, ""));
+        l.add (floatParam ("enhance", "Enhance", Range (0, 100), 40, "%"));
+        l.add (choiceP ("dlytime", "Delay Time", syncNames(), 7));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 90), 35, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 0, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 15, "%"));
+        l.add (floatParam ("revsize", "Room", Range (0, 100), 55, "%"));
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 50, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -10, "dB"));
+        return l;
+    }
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        for (auto& v : voices) v = {};
+        delay.prepare (sr); room.prepare (sr);
+        haas.assign ((size_t) (sr * 0.03) + 4, 0.0f); hpos = 0;
+    }
+
+private:
+    struct Voice
+    {
+        int note = -1; double freq = 440, target = 440; float vel = 1; juce::int64 age = 0;
+        double ph[3] {}; float tone[3] {}, held[3] {}; double crushAcc[3] {};
+        Svf f; Adsr amp, fenv; Lfo l1, l2; float pan = 0.5f;
+    };
+    std::array<Voice, 16> voices;
+    Delay delay; Room room;
+    std::vector<float> haas; int hpos = 0;
+
+    void noteOn (int note, float vel) override
+    {
+        auto& v = allocateVoice (voices, note, ageCounter, (int) param ("voices"));
+        const double f = midiHz (note);
+        v.freq = param ("glide") >= 1 && lastFreq > 0 ? lastFreq : f;
+        v.target = f; lastFreq = f; v.note = note; v.vel = vel;
+        v.pan = 0.5f + (juce::Random::getSystemRandom().nextFloat() - 0.5f) * param ("enhance") * 0.006f;
+        v.amp.on(); v.fenv.on();
+    }
+    void noteOff (int note) override { for (auto& v : voices) if (v.note == note && v.amp.active()) { v.amp.off(); v.fenv.off(); } }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        const auto& bank = sketchBank();
+        float shape[3], mult[3], vol[3], toneK[3], bitsQ[3], crush[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k + 1);
+            shape[k] = param ((p + "shape").toRawUTF8());
+            mult[k] = std::pow (2.0f, param ((p + "oct").toRawUTF8()) + param ((p + "det").toRawUTF8()) / 1200.0f);
+            vol[k] = param ((p + "vol").toRawUTF8()) * 0.01f;
+            toneK[k] = onePoleK (param ((p + "cut").toRawUTF8()), sr);
+            const float bits = param ((p + "bits").toRawUTF8());
+            bitsQ[k] = bits >= 15.9f ? 0.0f : std::pow (2.0f, bits - 1.0f);
+            crush[k] = param ((p + "crush").toRawUTF8()) * 0.01f;
+        }
+        const int ftype = (int) param ("ftype");
+        const float cutoff = param ("cutoff"), reso = param ("reso") * 0.01f, trk = param ("trk") * 0.01f, fenvAmt = param ("fenv") * 0.01f;
+        const float fa = param ("fa"), fd = param ("fd"), fs = param ("fs") * 0.01f, fr = param ("fr");
+        const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
+        int lw[2], ldst[2]; float lrate[2], ldep[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            const juce::String p = "l" + juce::String (k + 1);
+            lw[k] = (int) param ((p + "wave").toRawUTF8()); lrate[k] = param ((p + "rate").toRawUTF8());
+            ldep[k] = param ((p + "depth").toRawUTF8()) * 0.01f; ldst[k] = (int) param ((p + "dest").toRawUTF8());
+        }
+        const float gk = glideK (param ("glide")), velAmt = param ("velocity") * 0.01f;
+        for (auto& v : voices)
+        {
+            if (! v.amp.active()) continue;
+            for (int i = from; i < to; ++i)
+            {
+                v.freq += gk * (v.target - v.freq);
+                float mod[5] {};   // pitch, filter, shape, volume, pan
+                mod[ldst[0]] += ldep[0] * v.l1.next (lw[0], lrate[0], sr);
+                mod[ldst[1]] += ldep[1] * v.l2.next (lw[1], lrate[1], sr);
+                const float ae = v.amp.next (aa, ad, as, ar, sr), fe = v.fenv.next (fa, fd, fs, fr, sr);
+                const double base = v.freq * std::pow (2.0, mod[0] * 0.5);   // up to half an octave of wobble
+                float x = 0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    if (vol[k] <= 0.001f) continue;
+                    const double f = base * mult[k];
+                    v.ph[k] += f / sr; if (v.ph[k] >= 1) v.ph[k] -= std::floor (v.ph[k]);
+                    float s = bank.morph (juce::jlimit (0.0f, 7.0f, shape[k] + mod[2] * 3.0f), f, v.ph[k]);
+                    v.tone[k] += toneK[k] * (s - v.tone[k]);
+                    s = v.tone[k];
+                    if (bitsQ[k] > 0) s = std::round (s * bitsQ[k]) / bitsQ[k];
+                    if (crush[k] > 0.001f)
+                    {
+                        v.crushAcc[k] += std::pow (0.02, (double) crush[k]);
+                        if (v.crushAcc[k] >= 1.0) { v.crushAcc[k] -= 1.0; v.held[k] = s; }
+                        s = v.held[k];
+                    }
+                    x += s * vol[k];
+                }
+                if ((i & 15) == 0 || i == from)
+                    v.f.set (cutoff * std::pow ((float) (v.freq / 261.63), trk) * std::pow (2.0f, fenvAmt * 6.0f * fe + mod[1] * 3.0f), reso, sr);
+                const int mode = ftype == 0 ? 0 : ftype == 1 ? 2 : 1;
+                float y = v.f.process (x, mode);
+                if (ftype == 3) y = x + y;   // peak: the band boosted on top of the full sound
+                const float g = ae * (1.0f - velAmt + velAmt * v.vel) * (1.0f + mod[3]) * 0.4f;
+                const float pan = juce::jlimit (0.0f, 1.0f, v.pan + mod[4] * 0.5f);
+                b.addSample (0, i, y * g * (1 - pan) * 1.4f);
+                b.addSample (1, i, y * g * pan * 1.4f);
+            }
+        }
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        // enhance: a touch of time between the sides
+        const float enh = param ("enhance") * 0.01f;
+        if (enh > 0.01f && ! haas.empty())
+        {
+            const int size = (int) haas.size(), d = juce::jlimit (1, size - 1, (int) (enh * 0.012 * sr));
+            for (int i = 0; i < n; ++i)
+            {
+                haas[(size_t) hpos] = b.getSample (1, i);
+                b.setSample (1, i, haas[(size_t) ((hpos - d + size) % size)]);
+                hpos = (hpos + 1) % size;
+            }
+        }
+        const double d = beatsToSec (syncBeats ((int) param ("dlytime")));
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, d, d, param ("dlyfb") * 0.01f, false, 6000.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f);
+    }
+};
+
+// =============================================================================
+//  RAVE
+// =============================================================================
+class RaveFx : public CharacterSynth
+{
+public:
+    RaveFx() : CharacterSynth ("rave", "Rave", layout()) {}
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        for (int k = 1; k <= 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k), N = "Osc " + juce::String (k);
+            l.add (choiceP (p + "wave", N + " Wave", { "Sine", "Saw", "Square", "Triangle", "Supersaw" }, k == 3 ? 2 : 4));
+            l.add (floatParam (p + "oct", N + " Octave", Range (-3, 3, 1), k == 2 ? 1 : k == 3 ? -2 : 0, ""));
+            l.add (floatParam (p + "semi", N + " Semi", Range (-12, 12, 1), 0, "st"));
+            l.add (floatParam (p + "fine", N + " Fine", Range (-100, 100), 0, "ct"));
+            l.add (floatParam (p + "level", N + " Level", Range (0, 100), k == 1 ? 80 : 45, "%"));
+        }
+        l.add (floatParam ("fm", "FM 2 > 1", Range (0, 100), 0, "%"));
+        l.add (floatParam ("unison", "Supersaw Voices", Range (1, 9, 1), 7, ""));
+        l.add (floatParam ("detune", "Detune", Range (0, 100), 35, "%"));
+        l.add (floatParam ("width", "Width", Range (0, 100), 85, "%"));
+        l.add (choiceP ("ftype", "Filter", { "Low 24", "Low 12", "High", "Band" }, 0));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (40, 20000, 1500), 6000, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 15, "%"));
+        l.add (floatParam ("key", "Key Track", Range (0, 100), 30, "%"));
+        l.add (floatParam ("fenv", "Mod Env", Range (-100, 100), 20, "%"));
+        addAdsr (l, "m", "Mod", 1, 300, 50, 300);
+        addAdsr (l, "a", "Amp", 3, 300, 85, 350);
+        l.add (choiceP ("lfosync", "LFO Rate", syncNames(), 5));
+        l.add (floatParam ("lfodepth", "LFO Depth", Range (0, 100), 0, "%"));
+        l.add (choiceP ("lfodest", "LFO To", { "Cutoff", "Pitch", "Volume", "Detune" }, 0));
+        l.add (floatParam ("gate", "Gater", Range (0, 100), 0, "%"));
+        l.add (choiceP ("gaterate", "Gate Rate", { "1/8", "1/16", "1/32" }, 1));
+        l.add (choiceP ("gatepat", "Gate Pattern", { "Straight", "Offbeat", "Trance 1", "Trance 2", "Stutter" }, 2));
+        l.add (floatParam ("chorus", "Chorus", Range (0, 100), 0, "%"));
+        l.add (floatParam ("phaser", "Phaser", Range (0, 100), 0, "%"));
+        l.add (floatParam ("flanger", "Flanger", Range (0, 100), 0, "%"));
+        l.add (floatParam ("drive", "Drive", Range (0, 100), 0, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 30, "%"));
+        l.add (choiceP ("dlyl", "Delay Left", syncNames(), 5));
+        l.add (choiceP ("dlyr", "Delay Right", syncNames(), 7));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 90), 40, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 25, "%"));
+        l.add (floatParam ("revsize", "Reverb Size", Range (0, 100), 85, "%"));
+        l.add (floatParam ("revdamp", "Reverb Damp", Range (0, 100), 40, "%"));
+        l.add (floatParam ("eqlow", "EQ Low", Range (-12, 12), 0, "dB"));
+        l.add (floatParam ("eqhigh", "EQ High", Range (-12, 12), 0, "dB"));
+        l.add (floatParam ("glide", "Glide", skewed (0, 1500, 150), 0, "ms"));
+        l.add (floatParam ("voices", "Voices", Range (1, 16, 1), 12, ""));
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 30, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -12, "dB"));
+        return l;
+    }
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        for (auto& v : voices) { v = {}; for (auto& o : v.saws) for (auto& s : o) s.phase = juce::Random::getSystemRandom().nextDouble(); }
+        chorus.prepare (sr); flanger.prepare (sr); delay.prepare (sr); room.prepare (sr);
+        gatePhase = 0;
+    }
+
+private:
+    struct Voice
+    {
+        int note = -1; double freq = 440, target = 440; float vel = 1; juce::int64 age = 0;
+        std::array<Osc, 3> osc; std::array<std::array<Osc, 9>, 3> saws; Svf fl[2], fl2[2]; Adsr amp, menv;
+    };
+    std::array<Voice, 16> voices;
+    Lfo lfo;
+    Chorus chorus; Phaser phaser; Flanger flanger; Delay delay; Room room; Gater gater; Eq3 eq;
+    double gatePhase = 0;
+
+    void noteOn (int note, float vel) override
+    {
+        auto& v = allocateVoice (voices, note, ageCounter, (int) param ("voices"));
+        const double f = midiHz (note);
+        v.freq = param ("glide") >= 1 && lastFreq > 0 ? lastFreq : f;
+        v.target = f; lastFreq = f; v.note = note; v.vel = vel;
+        v.amp.on(); v.menv.on();
+    }
+    void noteOff (int note) override { for (auto& v : voices) if (v.note == note && v.amp.active()) { v.amp.off(); v.menv.off(); } }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        int wave[3]; float mult[3], lev[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const juce::String p = "o" + juce::String (k + 1);
+            wave[k] = (int) param ((p + "wave").toRawUTF8());
+            mult[k] = std::pow (2.0f, param ((p + "oct").toRawUTF8()) + param ((p + "semi").toRawUTF8()) / 12.0f + param ((p + "fine").toRawUTF8()) / 1200.0f);
+            lev[k] = param ((p + "level").toRawUTF8()) * 0.01f;
+        }
+        const float fm = param ("fm") * 0.01f;
+        const int uni = (int) param ("unison");
+        const float det = param ("detune") * 0.01f, width = param ("width") * 0.01f;
+        const int ftype = (int) param ("ftype");
+        const float cutoff = param ("cutoff"), reso = param ("reso") * 0.01f, key = param ("key") * 0.01f, menvAmt = param ("fenv") * 0.01f;
+        const float ma = param ("ma"), md = param ("md"), ms = param ("ms") * 0.01f, mr = param ("mr");
+        const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
+        const double lfoHz = getBpm() / 60.0 / syncBeats ((int) param ("lfosync"));
+        const float lfoDepth = param ("lfodepth") * 0.01f; const int lfoDest = (int) param ("lfodest");
+        const float gk = glideK (param ("glide")), velAmt = param ("velocity") * 0.01f;
+        // the classic supersaw spread: uneven offsets, the middle one strongest
+        static const float spread[9] { 0.0f, -0.11f, 0.11f, -0.06f, 0.06f, -0.03f, 0.03f, -0.015f, 0.015f };
+        for (int i = from; i < to; ++i)
+        {
+            const float lv = lfo.next (LTriangle, lfoHz, sr) * lfoDepth;
+            float L = 0, R = 0;
+            for (auto& v : voices)
+            {
+                if (! v.amp.active()) continue;
+                v.freq += gk * (v.target - v.freq);
+                const float ae = v.amp.next (aa, ad, as, ar, sr), me = v.menv.next (ma, md, ms, mr, sr);
+                const double base = v.freq * (lfoDest == 1 ? std::pow (2.0, lv * 0.25) : 1.0);
+                float sl = 0, srr = 0;
+                // osc 2 first: it can frequency-modulate osc 1
+                float o2 = 0;
+                for (int k : { 1, 0, 2 })
+                {
+                    if (lev[k] <= 0.001f && ! (k == 1 && fm > 0)) continue;
+                    const double f = base * mult[k];
+                    if (wave[k] == 4)
+                    {
+                        const float d = det * (lfoDest == 3 ? juce::jlimit (0.0f, 1.0f, 1.0f + lv) : 1.0f);
+                        float xl = 0, xr = 0;
+                        for (int u = 0; u < uni; ++u)
+                        {
+                            const float x = v.saws[(size_t) k][(size_t) u].next (Saw, f * (1.0 + spread[u] * d), sr) * (u == 0 ? 1.0f : 0.8f);
+                            const float pan = 0.5f + width * (u == 0 ? 0.0f : (u % 2 ? -0.5f : 0.5f) * (1.0f - (float) (u - 1) / 9.0f));
+                            xl += x * (1 - pan); xr += x * pan;
+                        }
+                        const float norm = 1.6f / std::sqrt ((float) uni);
+                        if (k == 1) o2 = (xl + xr) * 0.5f * norm;
+                        sl += xl * norm * lev[k]; srr += xr * norm * lev[k];
+                    }
+                    else
+                    {
+                        static const int map[] { Sine, Saw, Square, Triangle };
+                        double ff = f;
+                        if (k == 0 && fm > 0) ff = f * (1.0 + fm * 2.0 * o2);
+                        const float x = v.osc[(size_t) k].next (map[wave[k]], ff, sr);
+                        if (k == 1) o2 = x;
+                        sl += x * lev[k] * 0.7f; srr += x * lev[k] * 0.7f;
+                    }
+                }
+                if ((i & 15) == 0 || i == from)
+                {
+                    const float fc = cutoff * std::pow ((float) (v.freq / 261.63), key) * std::pow (2.0f, menvAmt * 6.0f * me + (lfoDest == 0 ? lv * 3.0f : 0.0f));
+                    for (int c = 0; c < 2; ++c) { v.fl[c].set (fc, reso, sr); v.fl2[c].set (fc, reso * 0.4f, sr); }
+                }
+                const int mode = ftype == 2 ? 2 : ftype == 3 ? 1 : 0;
+                float yl = v.fl[0].process (sl, mode), yr = v.fl[1].process (srr, mode);
+                if (ftype == 0) { yl = v.fl2[0].process (yl, 0); yr = v.fl2[1].process (yr, 0); }
+                const float g = ae * (1.0f - velAmt + velAmt * v.vel) * (lfoDest == 2 ? 1.0f + lv * 0.5f : 1.0f) * 0.35f;
+                L += yl * g; R += yr * g;
+            }
+            b.addSample (0, i, L);
+            b.addSample (1, i, R);
+        }
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        static const juce::uint32 patterns[] { 0xffff, 0xaaaa, 0xb6db, 0xdb6d, 0x0f0f };
+        static const double rates[] { 0.5, 0.25, 0.125 };
+        gater.process (b, n, sr, param ("gate") * 0.01f, rates[(int) param ("gaterate")], getBpm(), getPpq(), gatePhase, patterns[(int) param ("gatepat")], 0.6f);
+        chorus.process (b, n, sr, param ("chorus") * 0.01f);
+        phaser.process (b, n, sr, param ("phaser") * 0.01f);
+        flanger.process (b, n, sr, param ("flanger") * 0.01f);
+        const float drive = param ("drive") * 0.01f;
+        if (drive > 0.001f)
+        {
+            const float gIn = 1.0f + drive * 8.0f, gOut = 1.0f / std::sqrt (gIn);
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < n; ++i) b.setSample (c, i, fastTanh (b.getSample (c, i) * gIn) * gOut);
+        }
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, beatsToSec (syncBeats ((int) param ("dlyl"))), beatsToSec (syncBeats ((int) param ("dlyr"))),
+                       param ("dlyfb") * 0.01f, false, 6000.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f, param ("revdamp") * 0.01f);
+        eq.process (b, n, sr, param ("eqlow"), param ("eqhigh"));
+    }
+};
+
+// =============================================================================
+//  PATCHBAY
+// =============================================================================
+namespace
+{
+    const juce::StringArray patchSources { "Off", "LFO", "Sample & Hold", "Env 1", "Env 2", "VCO 2", "Noise", "Velocity", "Mod wheel", "Key" };
+    const juce::StringArray patchDests { "VCO 1 pitch", "VCO 2 pitch", "Pulse width", "Cutoff", "Resonance", "VCA", "LFO rate", "Pan" };
+    const juce::StringArray footage { "32'", "16'", "8'", "4'", "2'" };
+}
+
+class PatchbayFx : public CharacterSynth
+{
+public:
+    static constexpr int numCables = 6;
+    PatchbayFx() : CharacterSynth ("patchbay", "Patchbay", layout()) {}
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        l.add (choiceP ("v1wave", "VCO 1 Wave", { "Saw", "Square", "Triangle", "Sine" }, 1));
+        l.add (choiceP ("v1range", "VCO 1 Range", footage, 1));
+        l.add (floatParam ("v1pw", "VCO 1 Pulse Width", Range (5, 95), 50, "%"));
+        l.add (choiceP ("v2wave", "VCO 2 Wave", { "Saw", "Square", "Triangle", "Sine" }, 0));
+        l.add (choiceP ("v2range", "VCO 2 Range", footage, 2));
+        l.add (floatParam ("v2det", "VCO 2 Detune", Range (-100, 100), 7, "ct"));
+        l.add (choiceP ("v2sync", "VCO 2 Sync", { "Free", "Sync to 1" }, 0));
+        l.add (floatParam ("mix1", "Mix VCO 1", Range (0, 100), 80, "%"));
+        l.add (floatParam ("mix2", "Mix VCO 2", Range (0, 100), 50, "%"));
+        l.add (floatParam ("mixnoise", "Mix Noise", Range (0, 100), 0, "%"));
+        l.add (choiceP ("vcftype", "VCF", { "Low", "Band", "High" }, 0));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (30, 18000, 1000), 900, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 40, "%"));
+        l.add (floatParam ("drive", "Drive", Range (0, 100), 30, "%"));
+        addAdsr (l, "e1", "Env 1", 2, 350, 30, 300);
+        l.add (floatParam ("e1amt", "Env 1 > Cutoff", Range (-100, 100), 50, "%"));
+        addAdsr (l, "e2", "Env 2", 2, 400, 90, 200);
+        l.add (choiceP ("lfowave", "LFO Wave", lfoWaveNames(), 1));
+        l.add (floatParam ("lforate", "LFO Rate", skewed (0.05f, 30, 3), 2, "Hz"));
+        for (int c = 1; c <= numCables; ++c)
+        {
+            const juce::String p = "c" + juce::String (c), N = "Cable " + juce::String (c);
+            l.add (choiceP (p + "src", N + " From", patchSources, c == 1 ? 1 : c == 2 ? 7 : 0));
+            l.add (choiceP (p + "dst", N + " To", patchDests, c == 1 ? 2 : c == 2 ? 3 : 0));
+            l.add (floatParam (p + "amt", N + " Amount", Range (-100, 100), c == 1 ? 30 : c == 2 ? 25 : 0, "%"));
+        }
+        l.add (floatParam ("glide", "Glide", skewed (0, 1500, 150), 0, "ms"));
+        l.add (floatParam ("voices", "Voices", Range (1, 10, 1), 10, ""));
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 40, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -8, "dB"));
+        return l;
+    }
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        for (auto& v : voices) v = {};
+    }
+
+private:
+    struct Voice
+    {
+        int note = -1; double freq = 440, target = 440; float vel = 1; juce::int64 age = 0;
+        Osc v1, v2, noise; Svf f; Adsr amp, e1; Lfo lfo; float sh = 0;
+        float noteLevel() const { return amp.level; }
+    };
+    std::array<Voice, 10> voices;
+
+    void noteOn (int note, float vel) override
+    {
+        auto& v = allocateVoice (voices, note, ageCounter, (int) param ("voices"));
+        const double f = midiHz (note);
+        v.freq = param ("glide") >= 1 && lastFreq > 0 ? lastFreq : f;
+        v.target = f; lastFreq = f; v.note = note; v.vel = vel;
+        v.amp.on(); v.e1.on();
+    }
+    void noteOff (int note) override { for (auto& v : voices) if (v.note == note && v.amp.active()) { v.amp.off(); v.e1.off(); } }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        static const int wmap[] { Saw, Square, Triangle, Sine };
+        const int w1 = wmap[(int) param ("v1wave")], w2 = wmap[(int) param ("v2wave")];
+        const float r1 = std::pow (2.0f, (float) ((int) param ("v1range") - 2)), r2 = std::pow (2.0f, (float) ((int) param ("v2range") - 2) + param ("v2det") / 1200.0f);
+        const bool sync = param ("v2sync") > 0.5f;
+        const float pw = param ("v1pw") * 0.01f, m1 = param ("mix1") * 0.01f, m2 = param ("mix2") * 0.01f, mn = param ("mixnoise") * 0.01f;
+        const int vtype = (int) param ("vcftype");
+        const float cutoff = param ("cutoff"), reso = param ("reso") * 0.01f, drive = param ("drive") * 0.01f, e1amt = param ("e1amt") * 0.01f;
+        const float e1a = param ("e1a"), e1d = param ("e1d"), e1s = param ("e1s") * 0.01f, e1r = param ("e1r");
+        const float e2a = param ("e2a"), e2d = param ("e2d"), e2s = param ("e2s") * 0.01f, e2r = param ("e2r");
+        const int lw = (int) param ("lfowave"); const float lrate = param ("lforate");
+        int src[numCables], dst[numCables]; float amt[numCables];
+        for (int c = 0; c < numCables; ++c)
+        {
+            const juce::String p = "c" + juce::String (c + 1);
+            src[c] = (int) param ((p + "src").toRawUTF8()); dst[c] = (int) param ((p + "dst").toRawUTF8()); amt[c] = param ((p + "amt").toRawUTF8()) * 0.01f;
+        }
+        const float gk = glideK (param ("glide")), velAmt = param ("velocity") * 0.01f;
+        for (auto& v : voices)
+        {
+            if (! v.amp.active()) continue;
+            for (int i = from; i < to; ++i)
+            {
+                v.freq += gk * (v.target - v.freq);
+                const float e2 = v.amp.next (e2a, e2d, e2s, e2r, sr), e1 = v.e1.next (e1a, e1d, e1s, e1r, sr);
+                // the patch: what each cable carries, summed at each destination
+                float in[8] {};
+                float lfoRateMod = 0;
+                for (int c = 0; c < numCables; ++c) if (src[c] > 0 && dst[c] == 6) lfoRateMod += amt[c];
+                const float lfoV = v.lfo.next (lw, lrate * std::pow (4.0f, lfoRateMod), sr);
+                v.sh = v.lfo.held;   // sample & hold: a new random value each LFO cycle
+                const float noiseV = v.noise.next (Noise, 1, sr);
+                const float vco2Now = v.v2.phase < 0.5 ? 1.0f : -1.0f;   // the patchable VCO 2 output, as a square
+                for (int c = 0; c < numCables; ++c)
+                {
+                    float s = 0;
+                    switch (src[c])
+                    {
+                        case 1: s = lfoV; break;
+                        case 2: s = v.sh; break;
+                        case 3: s = e1; break;
+                        case 4: s = e2; break;
+                        case 5: s = vco2Now; break;
+                        case 6: s = noiseV; break;
+                        case 7: s = v.vel; break;
+                        case 8: s = modWheel; break;
+                        case 9: s = (float) ((v.freq / 261.63) - 1.0); break;
+                        default: continue;
+                    }
+                    in[dst[c]] += s * amt[c];
+                }
+                const double f1 = v.freq * r1 * std::pow (2.0, in[0]), f2 = v.freq * r2 * std::pow (2.0, in[1]);
+                const double before = v.v1.phase;
+                const float a = v.v1.next (w1, f1, sr, juce::jlimit (0.05f, 0.95f, pw + in[2] * 0.45f));
+                if (sync && v.v1.phase < before) v.v2.phase = 0;   // osc 1 wrapped: restart osc 2
+                const float bb = v.v2.next (w2, f2, sr, 0.5f);
+                float x = a * m1 + bb * m2 + noiseV * mn;
+                if ((i & 15) == 0 || i == from)
+                    v.f.set (cutoff * std::pow (2.0f, e1amt * 6.0f * e1 + in[3] * 4.0f), juce::jlimit (0.0f, 1.0f, reso + in[4]), sr);
+                x = v.f.process (fastTanh (x * (1.0f + drive * 3.0f)) / (1.0f + drive), vtype == 0 ? 0 : vtype == 1 ? 1 : 2);
+                const float g = juce::jmax (0.0f, e2 * (1.0f + in[5])) * (1.0f - velAmt + velAmt * v.vel) * 0.9f;
+                const float pan = juce::jlimit (0.0f, 1.0f, 0.5f + in[7] * 0.5f);
+                b.addSample (0, i, x * g * (1 - pan) * 1.4f);
+                b.addSample (1, i, x * g * pan * 1.4f);
+            }
+        }
+    }
+};
+
+// =============================================================================
+//  Faceplates
+// =============================================================================
+namespace
+{
+    juce::Rectangle<float> G (float x, float y, float w, float h) { return { x, y, w, h }; }
+
+    juce::AudioProcessorEditor* twinFace (BuiltinFx& fx)
+    {
+        auto layer = [] (const char* p, const char* title, float y)
+        {
+            const juce::String P (p);
+            auto id = [&] (const char* s) { return internId (P + s); };
+                        return FaceSection { title, G (0, y, 24, 4),
+                { { id ("saw"), "SAW" }, { id ("sqr"), "PULSE" }, { id ("pw"), "PW" }, { id ("pwm"), "PWM" }, { id ("noise"), "NOISE" },
+                  { id ("oct"), "OCT" }, { id ("det"), "DETUNE" }, { id ("hpf"), "HPF" }, { id ("lpf"), "LPF" }, { id ("res"), "RES" },
+                  { id ("fenv"), "ENV" }, { id ("key"), "KEY" }, { id ("fa"), "F-A" }, { id ("fd"), "F-D" }, { id ("fs"), "F-S" }, { id ("fr"), "F-R" },
+                  { id ("va"), "A" }, { id ("vd"), "D" }, { id ("vs"), "S" }, { id ("vr"), "R" }, { id ("level"), "LEVEL" }, { id ("pan"), "PAN" } },
+                { id ("on") }, {}, 2 };
+        };
+        std::vector<FaceSection> s {
+            layer ("u", "UPPER LAYER", 4),
+            layer ("l", "LOWER LAYER", 8),
+            { "VOICE", G (0, 12, 9, 4), { { "ring", "RING" }, { "sub", "SUB" }, { "lforate", "LFO" }, { "vib", "VIBRATO" }, { "drift", "DRIFT" }, { "glide", "GLIDE" },
+                                         { "velocity", "VEL" }, { "voices", "VOICES" } }, {}, {}, 2 },
+            { "ENSEMBLE  /  DELAY  /  REVERB", G (9, 12, 11, 4), { { "ensemble", "ENSEMBLE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "SIZE" } },
+                                         {}, { "dlytime" }, 1 },
+            { "OUTPUT", G (20, 12, 4, 4), { { "volume", "VOLUME" } }, {}, {}, 1 } };
+        auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+        {
+            // the two layers' waves, warm amber over smoked glass
+            auto half = r.removeFromLeft (r.getWidth() * 0.72f);
+            for (int k = 0; k < 2; ++k)
+            {
+                const char* p = k == 0 ? "u" : "l";
+                auto P = [&] (const char* s) { return f.param ((juce::String (p) + s).toRawUTF8()); };
+                const float saw = P ("saw") * 0.01f, sqr = P ("sqr") * 0.01f, pw = P ("pw") * 0.01f;
+                const bool on = P ("on") > 0.5f;
+                auto lane = half.removeFromTop (half.getHeight() / (2 - k)).reduced (0, 3);
+                g.setColour (juce::Colour (0xffffc07a).withAlpha (0.5f)); g.setFont (theme::font (10.0f, true));
+                g.drawText (k == 0 ? "UPPER" : "LOWER", lane.removeFromLeft (54), juce::Justification::centredLeft);
+                drawWave (g, lane, [=] (float t) { const float ph = std::fmod (t * 2.0f, 1.0f); return on ? (saw * (2 * ph - 1) + sqr * (ph < pw ? 1.0f : -1.0f)) * 0.8f : 0.0f; },
+                          k == 0 ? juce::Colour (0xffffa94d) : juce::Colour (0xffff6f3c));
+            }
+            // a vintage VU
+            const float lvl = juce::jlimit (0.0f, 1.0f, std::sqrt (dynamic_cast<CharacterSynth&> (f).liveLevel.load()) * 1.3f);
+            auto vu = r.reduced (10, 4);
+            g.setColour (juce::Colour (0xfff2e3c6)); g.fillRoundedRectangle (vu, 6.0f);
+            const auto c = juce::Point<float> (vu.getCentreX(), vu.getBottom() - 6);
+            const float ang = juce::MathConstants<float>::pi * (1.25f + 0.5f * lvl);
+            g.setColour (juce::Colour (0xff2a2622));
+            g.drawLine (juce::Line<float> (c, c + juce::Point<float> (std::cos (ang), std::sin (ang)) * vu.getHeight() * 0.85f), 1.6f);
+            g.setFont (theme::font (9.0f, true)); g.drawText ("VU", vu.removeFromTop (16), juce::Justification::centred);
+        };
+        return new SynthFace (fx, "twin", s, G (0, 0, 24, 4), paint, 1240, 720);
+    }
+
+    juce::AudioProcessorEditor* nightshiftFace (NightshiftFx& fx)
+    {
+        auto osc = [] (int k, float x)
+        {
+            const juce::String p = "o" + juce::String (k);
+            auto id = [&] (const char* s) { return internId (p + s); };
+            return FaceSection { "OSC " + juce::String (k), G (x, 5, 5, 4), { { id ("oct"), "OCT" }, { id ("semi"), "SEMI" }, { id ("fine"), "FINE" }, { id ("level"), "LEVEL" } },
+                                 {}, { id ("wave") }, 1 };
+        };
+        std::vector<FaceSection> s {
+            osc (1, 0), osc (2, 5), osc (3, 10),
+            { "UNISON", G (15, 5, 4, 4), { { "unison", "VOICES" }, { "detune", "DETUNE" }, { "width", "WIDTH" } }, {}, {}, 1 },
+            { "LFO", G (19, 5, 5, 4), { { "lfodepth", "TO CUTOFF" } }, {}, { "lfowave", "lfosync" }, 1 },
+            { "FILTER", G (0, 9, 12, 3.5f), { { "cutoff", "CUT" }, { "reso", "RES" }, { "key", "KEY" }, { "fenv", "ENV" }, { "fa", "A" }, { "fd", "D" }, { "fs", "S" }, { "fr", "R" } },
+                                 { "ftype" }, {}, 1 },
+            { "AMP", G (12, 9, 6, 3.5f), { { "aa", "A" }, { "ad", "D" }, { "as", "S" }, { "ar", "R" } }, {}, {}, 1 },
+            { "ARPEGGIO", G (18, 9, 6, 3.5f), { { "arpoct", "OCTAVES" }, { "arpgate", "GATE" }, { "swing", "SWING" } }, {}, { "arp", "arprate" }, 1 },
+            { "STEP FILTER  /  FX", G (0, 12.5f, 24, 3.5f), { { "seqdepth", "STEPS" }, { "decibits", "BITS" }, { "decimix", "DECIMATE" }, { "chorus", "CHORUS" }, { "phaser", "PHASER" },
+                                 { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "SIZE" }, { "velocity", "VEL" }, { "volume", "VOLUME" } },
+                                 {}, { "dlytime" }, 1 } };
+        auto* raw = &fx;
+        auto paint = [raw] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+        {
+            // sixteen glowing steps: the filter sequence, the playing one lit
+            const int live = raw->liveStep.load();
+            const float w = r.getWidth() / 16.0f;
+            for (int s = 0; s < 16; ++s)
+            {
+                auto col = juce::Rectangle<float> (r.getX() + s * w, r.getY(), w, r.getHeight()).reduced (3, 2);
+                const float v = f.param (("st" + juce::String (s + 1)).toRawUTF8()) * 0.01f;
+                g.setColour (juce::Colour (0xff12204a)); g.fillRoundedRectangle (col, 3.0f);
+                auto bar = col.withTop (col.getBottom() - col.getHeight() * v);
+                const bool on = s == live;
+                g.setColour (on ? juce::Colour (0xff9fd0ff) : juce::Colour (0xff3d7bff).withAlpha (0.75f));
+                g.fillRoundedRectangle (bar, 3.0f);
+                if (on) { g.setColour (juce::Colour (0xff9fd0ff).withAlpha (0.3f)); g.fillRoundedRectangle (bar.expanded (3), 5.0f); }
+            }
+            g.setColour (juce::Colour (0xffbcd6ff).withAlpha (0.8f)); g.setFont (theme::font (10.0f, true));
+            g.drawText ("STEP FILTER  -  DRAW THE STEPS WITH THE MOUSE", r.removeFromTop (12), juce::Justification::topLeft);
+        };
+        auto* face = new SynthFace (fx, "nightshift", s, G (0, 0, 24, 5), paint, 1240, 720);
+        face->onScreenDrag = [] (BuiltinFx& f, juce::Point<float> at)
+        {
+            const int step = juce::jlimit (0, 15, (int) (at.x * 16.0f));
+            if (auto* q = f.state.getParameter (internId ("st" + juce::String (step + 1)))) q->setValueNotifyingHost (1.0f - at.y);
+        };
+        return face;
+    }
+
+    juce::AudioProcessorEditor* sketchFace (BuiltinFx& fx)
+    {
+        auto osc = [] (int k, float x)
+        {
+            const juce::String p = "o" + juce::String (k);
+            auto id = [&] (const char* s) { return internId (p + s); };
+            return FaceSection { "OSCILLATOR " + juce::String (k), G (x, 5, 8, 4), { { id ("shape"), "SHAPE" }, { id ("oct"), "OCT" }, { id ("det"), "DET" }, { id ("vol"), "VOL" },
+                                 { id ("cut"), "TONE" }, { id ("bits"), "BITS" }, { id ("crush"), "CRUSH" } }, {}, {}, 1 };
+        };
+        auto lfo = [] (int k, float x)
+        {
+            const juce::String p = "l" + juce::String (k);
+            auto id = [&] (const char* s) { return internId (p + s); };
+            return FaceSection { "LFO " + juce::String (k), G (x, 12.5f, 5, 3.5f), { { id ("rate"), "SPEED" }, { id ("depth"), "DEPTH" } }, {}, { id ("wave"), id ("dest") }, 1 };
+        };
+        std::vector<FaceSection> s {
+            osc (1, 0), osc (2, 8), osc (3, 16),
+            { "FILTER", G (0, 9, 13, 3.5f), { { "cutoff", "CUT" }, { "reso", "RES" }, { "trk", "TRK" }, { "fenv", "ENV" }, { "fa", "ATK" }, { "fd", "DEC" }, { "fs", "SUS" }, { "fr", "REL" } },
+                                 { "ftype" }, {}, 1 },
+            { "MAIN ENVELOPE", G (13, 9, 6, 3.5f), { { "aa", "ATK" }, { "ad", "DEC" }, { "as", "SUS" }, { "ar", "REL" } }, {}, {}, 1 },
+            { "PLAY", G (19, 9, 5, 3.5f), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" } }, {}, {}, 1 },
+            lfo (1, 0), lfo (2, 5),
+            { "STEREO  /  DELAY  /  REVERB", G (10, 12.5f, 14, 3.5f), { { "enhance", "ENHANCE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEED" }, { "revmix", "REVERB" }, { "revsize", "ROOM" },
+                                 { "volume", "VOLUME" } }, {}, { "dlytime" }, 1 } };
+        auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+        {
+            // three hand-drawn waves on paper, in pencil
+            g.setColour (juce::Colour (0xfff4efe2)); g.fillRect (r.expanded (10, 8));
+            g.setColour (juce::Colour (0xff9fb8d8).withAlpha (0.35f));
+            for (float y = r.getY(); y < r.getBottom(); y += 9) g.drawHorizontalLine ((int) y, r.getX() - 10, r.getRight() + 10);
+            const auto& bank = sketchBank();
+            const float w = r.getWidth() / 3.0f;
+            const juce::Colour ink[] { juce::Colour (0xff2f6bff), juce::Colour (0xffe0482a), juce::Colour (0xff2a8a4a) };
+            for (int k = 0; k < 3; ++k)
+            {
+                const float shape = f.param (("o" + juce::String (k + 1) + "shape").toRawUTF8());
+                auto box = juce::Rectangle<float> (r.getX() + k * w, r.getY(), w, r.getHeight()).reduced (12, 10);
+                juce::Path p;
+                juce::Random jit (k * 31 + 7);
+                for (int i = 0; i <= 160; ++i)
+                {
+                    const float t = i / 160.0f;
+                    const float y = box.getCentreY() - bank.morph (shape, 100.0, t) * box.getHeight() * 0.4f + (jit.nextFloat() - 0.5f) * 1.2f;
+                    const float x = box.getX() + t * box.getWidth();
+                    if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                }
+                g.setColour (ink[k]); g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::italic)));
+                const int si = juce::jlimit (0, 7, (int) std::round (shape));
+                g.drawText (juce::String (k + 1) + "  " + sketchShapeNames[si], box.removeFromTop (14), juce::Justification::topLeft);
+            }
+        };
+        return new SynthFace (fx, "sketch", s, G (0, 0, 24, 5), paint, 1240, 700);
+    }
+
+    juce::AudioProcessorEditor* raveFace (BuiltinFx& fx)
+    {
+        auto osc = [] (int k, float x)
+        {
+            const juce::String p = "o" + juce::String (k);
+            auto id = [&] (const char* s) { return internId (p + s); };
+            return FaceSection { "OSC " + juce::String (k), G (x, 4, 5, 4), { { id ("oct"), "OCT" }, { id ("semi"), "SEMI" }, { id ("fine"), "FINE" }, { id ("level"), "LEVEL" } },
+                                 {}, { id ("wave") }, 1 };
+        };
+        std::vector<FaceSection> s {
+            osc (1, 0), osc (2, 5), osc (3, 10),
+            { "SUPERSAW  /  FM", G (15, 4, 9, 4), { { "unison", "VOICES" }, { "detune", "DETUNE" }, { "width", "WIDTH" }, { "fm", "FM 2>1" }, { "glide", "GLIDE" } }, {}, {}, 1 },
+            { "FILTER", G (0, 8, 9, 4), { { "cutoff", "CUTOFF" }, { "reso", "RES" }, { "key", "KEY" }, { "fenv", "MOD ENV" } }, { "ftype" }, {}, 1 },
+            { "MOD ENV", G (9, 8, 5, 4), { { "ma", "A" }, { "md", "D" }, { "ms", "S" }, { "mr", "R" } }, {}, {}, 1 },
+            { "AMP ENV", G (14, 8, 5, 4), { { "aa", "A" }, { "ad", "D" }, { "as", "S" }, { "ar", "R" } }, {}, {}, 1 },
+            { "LFO", G (19, 8, 5, 4), { { "lfodepth", "DEPTH" } }, {}, { "lfosync", "lfodest" }, 1 },
+            { "GATER", G (0, 12, 5, 4), { { "gate", "DEPTH" } }, {}, { "gaterate", "gatepat" }, 1 },
+            { "FX RACK", G (5, 12, 19, 4), { { "chorus", "CHORUS" }, { "phaser", "PHASER" }, { "flanger", "FLANGER" }, { "drive", "DRIVE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" },
+                                 { "revmix", "REVERB" }, { "revsize", "SIZE" }, { "revdamp", "DAMP" }, { "eqlow", "LOW" }, { "eqhigh", "HIGH" }, { "volume", "VOLUME" } },
+                                 {}, { "dlyl", "dlyr" }, 1 } };
+        auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+        {
+            // the supersaw spread, and the FX chain lighting up
+            auto left = r.removeFromLeft (r.getWidth() * 0.45f);
+            const int uni = (int) f.param ("unison");
+            const float det = f.param ("detune") * 0.01f;
+            static const float spread[9] { 0.0f, -0.11f, 0.11f, -0.06f, 0.06f, -0.03f, 0.03f, -0.015f, 0.015f };
+            for (int u = 0; u < uni; ++u)
+            {
+                const float x = left.getCentreX() + spread[u] * det * left.getWidth() * 3.5f;
+                g.setColour (juce::Colour (0xff2f8cff).withAlpha (u == 0 ? 0.95f : 0.55f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (4.0f, left.getHeight() * (u == 0 ? 0.9f : 0.7f)).withCentre ({ x, left.getCentreY() }), 2.0f);
+            }
+            g.setColour (juce::Colour (0xff9fc8ff)); g.setFont (theme::font (10.0f, true));
+            g.drawText ("SUPERSAW x" + juce::String (uni), left.removeFromTop (12), juce::Justification::topLeft);
+            const char* names[] { "GATE", "CHORUS", "PHASER", "FLANGER", "DRIVE", "DELAY", "REVERB", "EQ" };
+            const float vals[] { f.param ("gate"), f.param ("chorus"), f.param ("phaser"), f.param ("flanger"), f.param ("drive"), f.param ("dlymix"), f.param ("revmix"),
+                                 std::abs (f.param ("eqlow")) + std::abs (f.param ("eqhigh")) };
+            const float bw = r.getWidth() / 4.0f, bh = r.getHeight() / 2.0f;
+            for (int k = 0; k < 8; ++k)
+            {
+                auto box = juce::Rectangle<float> (r.getX() + (k % 4) * bw, r.getY() + (k / 4) * bh, bw, bh).reduced (4);
+                const bool on = vals[k] > 0.5f;
+                g.setColour (on ? juce::Colour (0xff2f8cff) : juce::Colour (0xff1a2638));
+                g.fillRoundedRectangle (box, 4.0f);
+                g.setColour (on ? juce::Colours::white : juce::Colour (0xff5a6b84));
+                g.drawText (names[k], box, juce::Justification::centred);
+            }
+        };
+        return new SynthFace (fx, "rave", s, G (0, 0, 24, 4), paint, 1240, 720);
+    }
+
+    juce::AudioProcessorEditor* patchbayFace (BuiltinFx& fx)
+    {
+        std::vector<FaceSection> s {
+            { "VCO 1", G (0, 5, 5, 3), { { "v1pw", "PULSE W" } }, {}, { "v1wave", "v1range" }, 1 },
+            { "VCO 2", G (5, 5, 7, 3), { { "v2det", "DETUNE" } }, {}, { "v2wave", "v2range", "v2sync" }, 1 },
+            { "MIXER", G (12, 5, 5, 3), { { "mix1", "VCO 1" }, { "mix2", "VCO 2" }, { "mixnoise", "NOISE" } }, {}, {}, 1 },
+            { "VCF", G (17, 5, 7, 3), { { "cutoff", "CUTOFF" }, { "reso", "RES" }, { "drive", "DRIVE" } }, { "vcftype" }, {}, 1 },
+            { "ENV 1  (VCF)", G (0, 8, 8, 3), { { "e1a", "A" }, { "e1d", "D" }, { "e1s", "S" }, { "e1r", "R" }, { "e1amt", "AMOUNT" } }, {}, {}, 1 },
+            { "ENV 2  (VCA)", G (8, 8, 6, 3), { { "e2a", "A" }, { "e2d", "D" }, { "e2s", "S" }, { "e2r", "R" } }, {}, {}, 1 },
+            { "LFO  /  S&H", G (14, 8, 4, 3), { { "lforate", "RATE" } }, {}, { "lfowave" }, 1 },
+            { "PLAY", G (18, 8, 6, 3), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" }, { "volume", "VOLUME" } }, {}, {}, 1 } };
+        for (int c = 1; c <= PatchbayFx::numCables; ++c)
+        {
+            const juce::String p = "c" + juce::String (c);
+            auto id = [&] (const char* x) { return internId (p + x); };
+            const float x = (float) ((c - 1) % 3) * 8.0f, y = 11.0f + (float) ((c - 1) / 3) * 2.5f;
+            s.push_back ({ "CABLE " + juce::String (c), G (x, y, 8, 2.5f), { { id ("amt"), "AMOUNT" } }, {}, { id ("src"), id ("dst") }, 1 });
+        }
+        auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+        {
+            // the panel's jacks, and the cables you've patched hanging between them
+            g.setColour (juce::Colour (0xff2b2b2b)); g.fillRect (r.expanded (10, 8));
+            const int nSrc = patchSources.size() - 1, nDst = patchDests.size();
+            auto srcRow = r.removeFromTop (r.getHeight() * 0.3f), dstRow = r.removeFromBottom (r.getHeight() * 0.43f);
+            auto jack = [&] (juce::Rectangle<float> row, int i, int count) { return juce::Point<float> (row.getX() + row.getWidth() * (i + 0.5f) / count, row.getCentreY()); };
+            g.setFont (theme::font (9.0f, true));
+            for (int i = 0; i < nSrc; ++i)
+            {
+                const auto p = jack (srcRow, i, nSrc);
+                g.setColour (juce::Colour (0xff111111)); g.fillEllipse (juce::Rectangle<float> (14, 14).withCentre (p));
+                g.setColour (juce::Colour (0xffc9ccd0)); g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (p), 2.0f);
+                g.drawText (patchSources[i + 1].toUpperCase(), juce::Rectangle<float> (90, 10).withCentre (p.translated (0, -13)), juce::Justification::centred);
+            }
+            for (int i = 0; i < nDst; ++i)
+            {
+                const auto p = jack (dstRow, i, nDst);
+                g.setColour (juce::Colour (0xff111111)); g.fillEllipse (juce::Rectangle<float> (14, 14).withCentre (p));
+                g.setColour (juce::Colour (0xffc9ccd0)); g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (p), 2.0f);
+                g.drawText (patchDests[i].toUpperCase(), juce::Rectangle<float> (110, 10).withCentre (p.translated (0, 13)), juce::Justification::centred);
+            }
+            const juce::Colour cable[] { juce::Colour (0xffff4f3a), juce::Colour (0xff3ad1ff), juce::Colour (0xffffd23a), juce::Colour (0xff59e36b), juce::Colour (0xffc77bff), juce::Colour (0xffff8ad8) };
+            for (int c = 0; c < PatchbayFx::numCables; ++c)
+            {
+                const juce::String p = "c" + juce::String (c + 1);
+                const int s = (int) f.param ((p + "src").toRawUTF8()), d = (int) f.param ((p + "dst").toRawUTF8());
+                const float a = f.param ((p + "amt").toRawUTF8()) * 0.01f;
+                if (s <= 0) continue;
+                const auto p0 = jack (srcRow, s - 1, nSrc), p1 = jack (dstRow, d, nDst);
+                juce::Path path;
+                path.startNewSubPath (p0);
+                const float sag = 30.0f + 25.0f * (float) c;
+                path.cubicTo (p0.translated (0, sag), p1.translated (0, sag * 0.6f), p1);
+                g.setColour (juce::Colours::black.withAlpha (0.4f)); g.strokePath (path, juce::PathStrokeType (5.0f + 3.0f * std::abs (a)), juce::AffineTransform::translation (2, 3));
+                g.setColour (cable[c].withAlpha (0.35f + 0.65f * std::abs (a)));
+                g.strokePath (path, juce::PathStrokeType (3.0f + 3.0f * std::abs (a), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.fillEllipse (juce::Rectangle<float> (10, 10).withCentre (p0)); g.fillEllipse (juce::Rectangle<float> (10, 10).withCentre (p1));
+            }
+        };
+        return new SynthFace (fx, "patchbay", s, G (0, 0, 24, 5), paint, 1240, 820);
+    }
+}
+
+// =============================================================================
+std::unique_ptr<BuiltinFx> createTwin()       { return std::make_unique<TwinFx>(); }
+std::unique_ptr<BuiltinFx> createNightshift() { return std::make_unique<NightshiftFx>(); }
+std::unique_ptr<BuiltinFx> createSketch()     { return std::make_unique<SketchFx>(); }
+std::unique_ptr<BuiltinFx> createRave()       { return std::make_unique<RaveFx>(); }
+std::unique_ptr<BuiltinFx> createPatchbay()   { return std::make_unique<PatchbayFx>(); }
+
+juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx& fx)
+{
+    if (dynamic_cast<TwinFx*> (&fx)) return twinFace (fx);
+    if (auto* n = dynamic_cast<NightshiftFx*> (&fx)) return nightshiftFace (*n);
+    if (dynamic_cast<SketchFx*> (&fx)) return sketchFace (fx);
+    if (dynamic_cast<RaveFx*> (&fx)) return raveFace (fx);
+    if (dynamic_cast<PatchbayFx*> (&fx)) return patchbayFace (fx);
+    return nullptr;
+}
+
+} // namespace rs

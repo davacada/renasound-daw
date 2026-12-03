@@ -106,6 +106,9 @@ struct AppContext
     // a highlighted stretch of time (drag on empty lanes); L loops it
     double rangeStart = -1, rangeEnd = -1;
     bool hasRange() const { return rangeEnd > rangeStart && rangeStart >= 0; }
+    // a part of the clips on some tracks (drag in the lower half of a clip): Delete cuts just that part out
+    std::vector<int> rangeTracks;
+    bool hasPartSelection() const { return hasRange() && ! rangeTracks.empty(); }
 
     // snap to grid (the Snap button next to the piano button): gridBeats 0 = follows the zoom
     bool snapOn = true;

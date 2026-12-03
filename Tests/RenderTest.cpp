@@ -241,6 +241,68 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 3 && juce::String (argv[1]) == "--chanauto")
+    {
+        // the track's automated filters and pitch, rendered: noise through a closing low-pass, a tone shifted up an octave
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        project.bpm = 120;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs-chanauto");
+        dir.createDirectory();
+        const double sr = 44100; const int n = (int) (sr * 4);
+        auto write = [&] (const juce::String& name, std::function<float (int)> fn)
+        {
+            auto f = dir.getChildFile (name); f.deleteFile();
+            juce::AudioBuffer<float> b (2, n);
+            for (int i = 0; i < n; ++i) { const float v = fn (i); b.setSample (0, i, v); b.setSample (1, i, v); }
+            juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, n);
+            return f;
+        };
+        juce::Random rnd (3);
+        auto noise = write ("noise.wav", [&] (int) { return 0.2f * (rnd.nextFloat() * 2 - 1); });
+        auto tone = write ("tone.wav", [&] (int i) { return 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr); });
+        auto t1 = project.addTrack (rs::Track::Type::Audio);
+        project.addAudioClip (t1->id, noise, 0);
+        rs::AutomationLane lp = rs::AutomationLane::fromId ("lpcut");
+        lp.points = { { 0.0, 1.0f }, { 4.0, 1.0f }, { 4.01, 0.2f }, { 8.0, 0.2f } };   // open for 2 s, then ~80 Hz
+        t1->automation.push_back (lp);
+        auto t2 = project.addTrack (rs::Track::Type::Audio);
+        project.addAudioClip (t2->id, tone, 0);
+        rs::AutomationLane pl = rs::AutomationLane::fromId ("pitch");
+        pl.points = { { 0.0, 0.5f }, { 4.0, 0.5f }, { 4.01, 1.0f }, { 8.0, 1.0f } };     // +12 after 2 s
+        t2->automation.push_back (pl);
+        auto out = dir.getChildFile ("out.wav");
+        t2->mute = true;   // first the noise alone
+        juce::String err;
+        engine.renderToFile (out, err);
+        auto readBack = [&] (juce::AudioBuffer<float>& b, double& rate)
+        {
+            std::unique_ptr<juce::AudioFormatReader> rd (cache.formats.createReaderFor (out));
+            b.setSize (2, (int) rd->lengthInSamples); rate = rd->sampleRate;
+            rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+        };
+        juce::AudioBuffer<float> b; double rate = 44100;
+        readBack (b, rate);
+        const float early = juce::Decibels::gainToDecibels (b.getRMSLevel (0, (int) (0.5 * rate), (int) rate));
+        const float late = juce::Decibels::gainToDecibels (b.getRMSLevel (0, (int) (2.5 * rate), (int) rate));
+        std::cout << "low-pass: noise " << early << " dB open, " << late << " dB at ~80 Hz\n";
+        t2->mute = false; t1->mute = true;
+        engine.renderToFile (out, err);
+        readBack (b, rate);
+        auto freqAt = [&] (double t0)
+        {
+            int cross = 0; const int a = (int) (t0 * rate), z = a + (int) (0.5 * rate);
+            for (int i = a + 1; i < z; ++i) if (b.getSample (0, i - 1) < 0 && b.getSample (0, i) >= 0) ++cross;
+            return cross / 0.5;
+        };
+        std::cout << "pitch: " << freqAt (0.5) << " Hz before, " << freqAt (3.0) << " Hz after (want 220 / 440)\n";
+        const bool ok = late < early - 15 && std::abs (freqAt (0.5) - 220) < 6 && std::abs (freqAt (3.0) - 440) < 12;
+        std::cout << (ok ? "OK" : "FAILED") << "\n";
+        return ok ? 0 : 1;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--clipedits")
     {
         // stretch, erase / remove a part, noise reduction, a new clip from a part
@@ -517,12 +579,97 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 4 && juce::String (argv[1]) == "--inst")
+    {
+        // every factory preset of an instrument: a chord, then a low note; levels and a WAV to listen to
+        juce::ScopedJuceInitialiser_GUI gui;
+        const juce::String instId (argv[2]);
+        const double sr = 48000; const int len = (int) (sr * 2.5);
+        auto list = rs::factoryPresets (instId);
+        if (list.empty()) list.push_back ({ "Default", {} });
+        juce::AudioBuffer<float> all (2, len * (int) list.size());
+        all.clear();
+        bool ok = true;
+        for (size_t pi = 0; pi < list.size(); ++pi)
+        {
+            auto fx = rs::createBuiltinFx (instId);
+            fx->setPlayConfigDetails (2, 2, sr, 512);
+            fx->prepareToPlay (sr, 512);
+            rs::applyFactoryPreset (*fx, list[pi]);
+            juce::AudioBuffer<float> b (2, len);
+            for (int pos = 0; pos < len; pos += 512)
+            {
+                const int n = juce::jmin (512, len - pos);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+                juce::MidiBuffer m;
+                if (pos == 0) for (int note : { 60, 64, 67 }) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                const int offAt = (int) (sr * 1.0), lowAt = (int) (sr * 1.3), lowOff = (int) (sr * 2.0);
+                if (offAt >= pos && offAt < pos + n) for (int note : { 60, 64, 67 }) m.addEvent (juce::MidiMessage::noteOff (1, note), offAt - pos);
+                if (lowAt >= pos && lowAt < pos + n) m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), lowAt - pos);
+                if (lowOff >= pos && lowOff < pos + n) m.addEvent (juce::MidiMessage::noteOff (1, 36), lowOff - pos);
+                fx->processBlock (view, m);
+            }
+            bool finite = true;
+            for (int c = 0; c < 2; ++c) for (int k = 0; k < len; ++k) finite = finite && std::isfinite (b.getSample (c, k));
+            const float peak = b.getMagnitude (0, len);
+            std::cout << list[pi].name << ": peak " << juce::String (juce::Decibels::gainToDecibels (peak), 1) << " dB, held "
+                      << juce::String (juce::Decibels::gainToDecibels (b.getRMSLevel (0, (int) (sr * 0.3), (int) (sr * 0.5))), 1) << " dB rms" << (finite ? "" : " NOT FINITE") << "\n";
+            ok &= finite && peak < 2.0f && peak > 0.01f;
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, (int) pi * len, b, c, 0, len);
+        }
+        juce::WavAudioFormat wav;
+        juce::File f (argv[3]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        if (w) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        return ok ? 0 : 1;
+    }
+    if (argc >= 3 && juce::String (argv[1]) == "--prism")
+    {
+        // every Prism preset: a chord, then a low note; levels and a WAV to listen to
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int len = (int) (sr * 2.5);
+        const auto& list = rs::factoryPresets ("prism");
+        juce::AudioBuffer<float> all (2, len * (int) list.size());
+        all.clear();
+        bool ok = true;
+        for (size_t pi = 0; pi < list.size(); ++pi)
+        {
+            auto fx = rs::createBuiltinFx ("prism");
+            fx->setPlayConfigDetails (2, 2, sr, 512);
+            fx->prepareToPlay (sr, 512);
+            rs::applyFactoryPreset (*fx, list[pi]);
+            juce::AudioBuffer<float> b (2, len);
+            for (int pos = 0; pos < len; pos += 512)
+            {
+                const int n = juce::jmin (512, len - pos);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+                juce::MidiBuffer m;
+                if (pos == 0) for (int note : { 60, 64, 67 }) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                const int offAt = (int) (sr * 1.0), lowAt = (int) (sr * 1.3), lowOff = (int) (sr * 2.0);
+                if (offAt >= pos && offAt < pos + n) for (int note : { 60, 64, 67 }) m.addEvent (juce::MidiMessage::noteOff (1, note), offAt - pos);
+                if (lowAt >= pos && lowAt < pos + n) m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), lowAt - pos);
+                if (lowOff >= pos && lowOff < pos + n) m.addEvent (juce::MidiMessage::noteOff (1, 36), lowOff - pos);
+                fx->processBlock (view, m);
+            }
+            bool finite = true;
+            for (int c = 0; c < 2; ++c) for (int k = 0; k < len; ++k) finite = finite && std::isfinite (b.getSample (c, k));
+            const float peak = b.getMagnitude (0, len);
+            std::cout << list[pi].name << ": peak " << juce::Decibels::gainToDecibels (peak) << " dB, held " << juce::Decibels::gainToDecibels (b.getRMSLevel (0, (int) (sr * 0.3), (int) (sr * 0.5))) << " dB rms" << (finite ? "" : " NOT FINITE") << "\n";
+            ok &= finite && peak < 2.0f && peak > 0.01f;
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, (int) pi * len, b, c, 0, len);
+        }
+        juce::WavAudioFormat wav;
+        juce::File f (argv[2]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        if (w) w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        return ok ? 0 : 1;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--checkpresets")
     {
         juce::ScopedJuceInitialiser_GUI gui;
         juce::StringArray ids;
         for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
-        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay" }) ids.add (id);
         int bad = 0, total = 0, none = 0;
         for (auto& id : ids)
         {
@@ -551,7 +698,7 @@ int main (int argc, char** argv)
         juce::ScopedJuceInitialiser_GUI gui;
         juce::StringArray ids;
         for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
-        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay" }) ids.add (id);
         for (auto& id : ids)
         {
             auto fx = rs::createBuiltinFx (id);
@@ -1293,7 +1440,7 @@ int main (int argc, char** argv)
         juce::File out (argv[2]); out.createDirectory();
         juce::StringArray ids;
         for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
-        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay" }) ids.add (id);
         auto shoot = [&] (juce::AudioProcessor& p, const juce::String& name)
         {
             p.setPlayConfigDetails (2, 2, 48000, 512);

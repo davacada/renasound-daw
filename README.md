@@ -6,6 +6,24 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.31: six new character synths
+
+Six new instruments in the instrument menu, each with its own sound engine, its own panel and its own presets:
+
+- **Prism**: design a wave from four partials (A to D): how loud each is, which harmonic it sits on (or between, for bells) and its phase; the screen draws the wave as you turn the knobs. Shape, stack, a filter with its own envelope, pitch envelope, three LFOs, chorus, delay and reverb. 10 presets (Torch Bass, Glass Pad, Bell Choir...).
+- **Twin 80**: two full analog layers on every note, upper and lower, each with saw, pulse with PWM, noise, high-pass and low-pass filters and its own envelopes; ring mod, sub oscillator, vintage drift (every voice wanders a little), ensemble chorus, delay and reverb, and a VU meter. 8 presets (Deep Pulse Pad, Brass Section 80, PWM Choir, Funky Clav...).
+- **Nightshift**: three oscillators with unison, a 24 dB filter, an arpeggiator and a 16-step filter sequencer that run in time with the song (draw the steps with the mouse), swing, decimator, chorus, phaser, delay and reverb. 8 presets (Night Drive Arp, Filter Sequence, Trance Runner, Lo-Fi Arp...).
+- **Sketch**: three oscillators that morph through eight drawn waves (Sine, Round, Saw, Square, Scribble, Hollow, Bumps, Buzz), each with its own tone, bits and crush; two LFOs that can move pitch, filter, shape, volume or pan; stereo enhance, delay and reverb. Drawn in pencil on paper. 7 presets (Drafted Lead, Cloud Chords, Crushed Pad...).
+- **Rave**: three oscillators with a 9-voice supersaw and FM, a 24 dB filter with a mod envelope, a synced LFO, and an FX rack that lights up: gater with trance patterns, chorus, phaser, flanger, drive, a delay with separate left and right times, reverb and EQ. 8 presets (Overtone Lead, Hands Up, Gated Anthem Pad...).
+- **Patchbay**: a semi-modular voice: two VCOs from 32' to 2' (with sync), noise, a driven VCF, two envelopes, LFO and sample & hold, and six patch cables you route from any source (LFO, S&H, envelopes, VCO 2, noise, velocity, mod wheel, key) to any destination; the cables hang across the screen. 7 presets (Heavy Bass, 32' Square Bass, S&H Bleeps, Drone Patch...).
+
+## What's new in 0.30: edit parts of clips in the timeline, smarter multi-note editing, filter and pitch automation
+
+- **Select part of a clip in the timeline**: drag in the lower half of a clip (the cursor becomes a text cursor) to select a part of it; drag up or down to take in more tracks. Press Delete to cut just that part out. Right-click it for Delete, Split at its edges, or Loop. Drag the upper half (or the name) to move a clip as before.
+- **Editing many notes at once** in the piano roll: moving or stretching a group, every note does what the one in your hand does and lands on its own nearest grid line, long notes too.
+- **New automation lanes on every track**: Low-pass cutoff and resonance, High-pass cutoff and resonance, and Pitch (up or down an octave). They do nothing until you add points, so you can sweep a filter in, or bend a track's pitch, in any song.
+- Cleaner pitch shifting: the Pitch Shifter pedal, the Acoustic 12-string and the new pitch automation line up their grains, so tones stay clean instead of wobbling.
+
 ## What's new in 0.29: warp, noise reduction, editing parts of a clip, triplets
 
 - **Warp by dragging**: hold Shift and drag either edge of an audio clip to stretch it to a new length (a new tempo), keeping its pitch. A frame shows where it will end and by how much.

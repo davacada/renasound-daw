@@ -320,7 +320,8 @@ namespace
             { "Wind", "FX",               { { "o1wave", 4 }, { "o1level", 70 }, { "o2level", 0 }, { "ftype", 3 }, { "cutoff", 800 }, { "reso", 60 }, { "lfowave", 0 },
                                             { "lforate", 0.15f }, { "lfodepth", 70 }, { "lfotarget", 1 }, { "aa", 1000 }, { "as", 100 }, { "ar", 2000 }, { "volume", -8 } } },
             { "Drop Boom", "FX",          { { "o1wave", 0 }, { "o1oct", -1 }, { "o2level", 0 }, { "m1src", SrcAmpEnv }, { "m1dst", DstPitch }, { "m1amt", 100 }, { "drive", 30 },
-                                            { "aa", 1 }, { "ad", 1500 }, { "as", 0 }, { "ar", 800 }, { "volume", -4 } } } };
+                                            { "aa", 1 }, { "ad", 1500 }, { "as", 0 }, { "ar", 800 }, { "volume", -4 } } }
+ };
         return list;
     }
 }

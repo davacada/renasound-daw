@@ -408,6 +408,124 @@ namespace
         { "Chipmunk",            { { "formant", 7 }, { "tone", 50 }, { "ensemble", 20 } } },
         { "Whisper",             { { "noise", 80 }, { "tone", 40 }, { "sibilance", 80 } } } };
 
+    // ---- Prism: partials a..d (gain %, harmonic, phase), shape, stack, filter, envelopes, LFOs, fx ----
+    const std::vector<P> prism {
+        { "Torch Bass",       { { "again", 100 }, { "aratio", 1 }, { "bgain", 60 }, { "bratio", 2 }, { "cgain", 35 }, { "cratio", 3 }, { "dgain", 20 }, { "dratio", 4 },
+                                { "shape", 35 }, { "octave", -1 }, { "cutoff", 900 }, { "reso", 30 }, { "fenv", 45 }, { "fd", 250 }, { "fs", 10 },
+                                { "aa", 2 }, { "ad", 400 }, { "as", 80 }, { "ar", 150 }, { "chorus", 15 }, { "revmix", 5 }, { "volume", -6 } } },
+        { "Glass Pad",        { { "again", 100 }, { "aratio", 1 }, { "bgain", 40 }, { "bratio", 2.01f }, { "cgain", 30 }, { "cratio", 4.02f }, { "dgain", 20 }, { "dratio", 6 },
+                                { "stack", 3 }, { "spread", 14 }, { "width", 90 }, { "cutoff", 6000 }, { "aa", 800 }, { "ad", 1000 }, { "as", 85 }, { "ar", 2000 },
+                                { "wobrate", 0.2f }, { "wobdepth", 20 }, { "chorus", 50 }, { "dlymix", 20 }, { "dlytime", 4 }, { "revmix", 45 }, { "revsize", 85 }, { "volume", -10 } } },
+        { "Bell Choir",       { { "again", 100 }, { "aratio", 1 }, { "bgain", 55 }, { "bratio", 2.76f }, { "cgain", 40 }, { "cratio", 5.4f }, { "dgain", 25 }, { "dratio", 8.93f },
+                                { "aa", 1 }, { "ad", 2200 }, { "as", 0 }, { "ar", 1800 }, { "revmix", 40 }, { "revsize", 75 }, { "volume", -9 } } },
+        { "Hollow Lead",      { { "again", 100 }, { "aratio", 1 }, { "bgain", 50 }, { "bratio", 3 }, { "cgain", 30 }, { "cratio", 5 }, { "dgain", 18 }, { "dratio", 7 },
+                                { "shape", 20 }, { "glide", 70 }, { "cutoff", 5000 }, { "aa", 4 }, { "as", 90 }, { "ar", 250 }, { "vibrate", 5.5f }, { "vibdepth", 15 },
+                                { "dlymix", 25 }, { "dlytime", 2 }, { "revmix", 20 }, { "volume", -10 } } },
+        { "Partial Organ",    { { "again", 100 }, { "aratio", 1 }, { "bgain", 80 }, { "bratio", 2 }, { "cgain", 60 }, { "cratio", 3 }, { "dgain", 45 }, { "dratio", 4 },
+                                { "aa", 3 }, { "ad", 100 }, { "as", 100 }, { "ar", 60 }, { "tremrate", 6.5f }, { "tremdepth", 20 }, { "chorus", 40 }, { "volume", -11 } } },
+        { "Plucked Glass",    { { "again", 100 }, { "aratio", 1 }, { "bgain", 45 }, { "bratio", 3 }, { "cgain", 35 }, { "cratio", 6.02f }, { "dgain", 25 }, { "dratio", 10 },
+                                { "cutoff", 1500 }, { "fenv", 70 }, { "fa", 0.5f }, { "fd", 300 }, { "fs", 0 }, { "aa", 1 }, { "ad", 700 }, { "as", 0 }, { "ar", 600 },
+                                { "dlymix", 30 }, { "dlytime", 2 }, { "dlyfb", 45 }, { "revmix", 25 }, { "volume", -8 } } },
+        { "Sine Sub Bass",    { { "again", 100 }, { "aratio", 1 }, { "bgain", 12 }, { "bratio", 2 }, { "cgain", 0 }, { "dgain", 0 }, { "octave", -1 }, { "shape", 10 },
+                                { "aa", 2 }, { "ad", 200 }, { "as", 100 }, { "ar", 120 }, { "chorus", 0 }, { "revmix", 0 }, { "volume", -4 } } },
+        { "Odd Square Lead",  { { "again", 100 }, { "aratio", 1 }, { "bgain", 33 }, { "bratio", 3 }, { "cgain", 20 }, { "cratio", 5 }, { "dgain", 14 }, { "dratio", 7 },
+                                { "stack", 2 }, { "spread", 12 }, { "cutoff", 4000 }, { "reso", 25 }, { "glide", 40 }, { "aa", 3 }, { "as", 85 }, { "ar", 200 },
+                                { "dlymix", 20 }, { "dlytime", 2 }, { "volume", -10 } } },
+        { "Brassy Partials",  { { "again", 100 }, { "aratio", 1 }, { "bgain", 50 }, { "bratio", 2 }, { "cgain", 33 }, { "cratio", 3 }, { "dgain", 25 }, { "dratio", 4 },
+                                { "shape", 25 }, { "stack", 3 }, { "spread", 10 }, { "cutoff", 800 }, { "fenv", 55 }, { "fa", 60 }, { "fd", 500 }, { "fs", 40 },
+                                { "aa", 30 }, { "as", 85 }, { "ar", 300 }, { "revmix", 15 }, { "volume", -10 } } },
+        { "Laser Drop",       { { "again", 100 }, { "aratio", 1 }, { "bgain", 60 }, { "bratio", 1.5f }, { "cgain", 30 }, { "cratio", 3.5f }, { "dgain", 0 },
+                                { "penv", 24 }, { "pdecay", 400 }, { "shape", 40 }, { "aa", 1 }, { "ad", 900 }, { "as", 0 }, { "ar", 400 }, { "dlymix", 30 }, { "volume", -8 } } } };
+
+    // ---- Twin 80: u* upper layer, l* lower layer (saw, sqr, pw, pwm, noise, oct, det, hpf, lpf, res, fenv, key, fa..fr, va..vr, level, pan) ----
+    const std::vector<P> twin {
+        { "Deep Pulse Pad",   { { "usaw", 70 }, { "usqr", 0 }, { "ulpf", 1600 }, { "ures", 25 }, { "ufenv", 25 }, { "ufa", 700 }, { "ufd", 1500 }, { "ufs", 50 }, { "uva", 600 }, { "uvs", 90 }, { "uvr", 1600 },
+                                { "lsaw", 0 }, { "lsqr", 80 }, { "lpwm", 55 }, { "loct", -1 }, { "llpf", 1100 }, { "lres", 30 }, { "lfenv", 20 }, { "lva", 400 }, { "lvs", 90 }, { "lvr", 1600 },
+                                { "lforate", 0.5f }, { "drift", 35 }, { "ensemble", 60 }, { "dlymix", 22 }, { "dlytime", 5 }, { "revmix", 35 }, { "revsize", 80 } } },
+        { "Brass Section 80", { { "usaw", 90 }, { "ulpf", 700 }, { "ures", 15 }, { "ufenv", 55 }, { "ufa", 60 }, { "ufd", 450 }, { "ufs", 35 }, { "uva", 30 }, { "uvs", 85 }, { "uvr", 300 },
+                                { "lsaw", 70 }, { "lsqr", 0 }, { "ldet", -9 }, { "llpf", 900 }, { "lfenv", 45 }, { "lfa", 90 }, { "lva", 40 }, { "lvr", 300 }, { "ensemble", 30 }, { "revmix", 15 } } },
+        { "Analog Strings",   { { "usaw", 80 }, { "uhpf", 250 }, { "ulpf", 4000 }, { "ufenv", 0 }, { "uva", 350 }, { "uvs", 95 }, { "uvr", 1200 }, { "udet", 9 },
+                                { "lsaw", 60 }, { "lsqr", 40 }, { "lpwm", 40 }, { "ldet", -9 }, { "llpf", 2500 }, { "lfenv", 0 }, { "lva", 450 }, { "lvs", 95 }, { "lvr", 1400 },
+                                { "lforate", 0.6f }, { "ensemble", 85 }, { "revmix", 30 } } },
+        { "PWM Choir",        { { "usaw", 0 }, { "usqr", 80 }, { "upwm", 70 }, { "ulpf", 1400 }, { "ures", 35 }, { "uva", 500 }, { "uvs", 90 }, { "uvr", 1500 },
+                                { "lsaw", 0 }, { "lsqr", 70 }, { "lpwm", 60 }, { "loct", 1 }, { "lhpf", 600 }, { "llpf", 2200 }, { "lva", 700 }, { "lvr", 1800 },
+                                { "lforate", 0.4f }, { "ensemble", 70 }, { "revmix", 40 }, { "revsize", 85 } } },
+        { "Funky Clav",       { { "usaw", 0 }, { "usqr", 90 }, { "upw", 20 }, { "uhpf", 400 }, { "ulpf", 1500 }, { "ures", 45 }, { "ufenv", 60 }, { "ufd", 160 }, { "ufs", 0 },
+                                { "uva", 1 }, { "uvd", 350 }, { "uvs", 0 }, { "uvr", 120 }, { "lon", 0 }, { "ensemble", 0 }, { "revmix", 8 } } },
+        { "Ring Bells",       { { "usaw", 0 }, { "usqr", 60 }, { "uvd", 1200 }, { "uvs", 10 }, { "uvr", 900 }, { "ulpf", 6000 }, { "lsaw", 0 }, { "lsqr", 60 }, { "loct", 1 }, { "ldet", 12 },
+                                { "lvd", 1200 }, { "lvs", 10 }, { "lvr", 900 }, { "llpf", 6000 }, { "ring", 70 }, { "dlymix", 30 }, { "dlytime", 7 }, { "revmix", 30 } } },
+        { "Sub Bass Duo",     { { "usaw", 80 }, { "ulpf", 600 }, { "ures", 30 }, { "ufenv", 40 }, { "ufd", 250 }, { "ufs", 15 }, { "uva", 2 }, { "uvs", 80 }, { "uvr", 120 },
+                                { "lon", 0 }, { "sub", 70 }, { "ensemble", 0 }, { "revmix", 0 }, { "voices", 1 }, { "glide", 60 }, { "volume", 2 } } },
+        { "Lush Lead",        { { "usaw", 90 }, { "ulpf", 3000 }, { "ures", 25 }, { "ufenv", 30 }, { "uva", 5 }, { "uvs", 90 }, { "uvr", 300 }, { "udet", 8 },
+                                { "lsaw", 80 }, { "ldet", -8 }, { "llpf", 3000 }, { "lva", 5 }, { "lvr", 300 }, { "vib", 12 }, { "lforate", 5.5f }, { "glide", 80 }, { "voices", 1 },
+                                { "dlymix", 25 }, { "dlytime", 7 }, { "revmix", 20 }, { "volume", -5 } } } };
+    // ---- Nightshift ----
+    const std::vector<P> nightshift {
+        { "Night Drive Arp",  { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", 1 }, { "unison", 3 }, { "cutoff", 1600 }, { "reso", 40 }, { "fenv", 45 }, { "arp", 1 }, { "arprate", 1 }, { "arpoct", 2 }, { "seqdepth", 50 } } },
+        { "Filter Sequence",  { { "o1wave", 2 }, { "o2wave", 2 }, { "o2oct", -1 }, { "o3level", 0 }, { "cutoff", 700 }, { "reso", 65 }, { "fenv", 20 }, { "arp", 3 }, { "arprate", 1 }, { "arpoct", 1 },
+                                { "arpgate", 75 }, { "seqdepth", 90 } } },
+        { "90s Dance",        { { "o1wave", 3 }, { "o2wave", 2 }, { "o2oct", 1 }, { "unison", 1 }, { "cutoff", 3200 }, { "reso", 25 }, { "fenv", 30 }, { "arp", 1 }, { "arprate", 1 }, { "arpoct", 2 },
+                                { "arpgate", 45 }, { "seqdepth", 20 }, { "chorus", 35 }, { "dlymix", 22 } } },
+        { "Trance Runner",    { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 12 }, { "unison", 7 }, { "detune", 45 }, { "width", 95 }, { "cutoff", 4000 }, { "fenv", 30 }, { "fd", 180 },
+                                { "arp", 3 }, { "arprate", 1 }, { "arpoct", 3 }, { "seqdepth", 30 }, { "dlymix", 35 }, { "dlyfb", 55 }, { "revmix", 30 } } },
+        { "Wobble Steps",     { { "o1wave", 2 }, { "o2wave", 3 }, { "o2oct", -1 }, { "cutoff", 400 }, { "reso", 60 }, { "lfodepth", 70 }, { "lfosync", 5 }, { "arp", 5 }, { "arprate", 0 },
+                                { "arpgate", 95 }, { "seqdepth", 0 }, { "decimix", 25 }, { "decibits", 8 } } },
+        { "Phase Arp",        { { "o1wave", 3 }, { "o2wave", 2 }, { "o2fine", 30 }, { "cutoff", 2600 }, { "arp", 4 }, { "arprate", 2 }, { "arpoct", 2 }, { "phaser", 70 }, { "seqdepth", 40 },
+                                { "dlymix", 25 } } },
+        { "Night Pad",        { { "o1wave", 2 }, { "o2wave", 2 }, { "o2fine", 9 }, { "unison", 5 }, { "detune", 35 }, { "cutoff", 1400 }, { "aa", 700 }, { "as", 90 }, { "ar", 1800 }, { "fa", 900 },
+                                { "fd", 2000 }, { "arp", 0 }, { "seqdepth", 35 }, { "chorus", 50 }, { "revmix", 45 } } },
+        { "Lo-Fi Arp",        { { "o1wave", 1 }, { "o2wave", 3 }, { "o2oct", 1 }, { "cutoff", 2400 }, { "arp", 2 }, { "arprate", 1 }, { "arpoct", 2 }, { "decimix", 70 }, { "decibits", 6 }, { "swing", 30 },
+                                { "seqdepth", 25 } } } };
+    // ---- Sketch: shape 0 Sine 1 Round 2 Saw 3 Square 4 Scribble 5 Hollow 6 Bumps 7 Buzz ----
+    const std::vector<P> sketch {
+        { "Drafted Lead",     { { "o1shape", 2 }, { "o2shape", 4 }, { "o2det", 8 }, { "o3shape", 3 }, { "o3oct", -1 }, { "cutoff", 2400 }, { "reso", 35 }, { "fenv", 35 }, { "glide", 60 }, { "voices", 1 },
+                                { "dlymix", 22 } } },
+        { "Cloud Chords",     { { "o1shape", 0 }, { "o2shape", 3 }, { "o2oct", 1 }, { "o2vol", 40 }, { "o2bits", 6 }, { "o3shape", 3 }, { "o3crush", 30 }, { "cutoff", 2000 }, { "fenv", 25 }, { "fd", 700 },
+                                { "aa", 15 }, { "ad", 700 }, { "as", 70 }, { "ar", 700 }, { "dlymix", 25 }, { "revmix", 30 } } },
+        { "Crushed Pad",      { { "o1shape", 5 }, { "o1bits", 5 }, { "o2shape", 6 }, { "o2crush", 45 }, { "o3vol", 0 }, { "cutoff", 1800 }, { "aa", 800 }, { "as", 90 }, { "ar", 1500 },
+                                { "l2depth", 50 }, { "l2rate", 0.15f }, { "revmix", 45 }, { "revsize", 80 } } },
+        { "Scribble Bass",    { { "o1shape", 4 }, { "o1oct", -1 }, { "o2shape", 3 }, { "o2oct", -2 }, { "o2vol", 60 }, { "o3vol", 0 }, { "cutoff", 700 }, { "reso", 35 }, { "fenv", 40 },
+                                { "fd", 220 }, { "fs", 10 }, { "voices", 1 }, { "glide", 30 }, { "enhance", 0 } } },
+        { "Hollow Glide",     { { "o1shape", 5 }, { "o2shape", 5 }, { "o2det", -12 }, { "o3vol", 0 }, { "glide", 180 }, { "voices", 1 }, { "l1depth", 12 }, { "l1rate", 5.5f }, { "dlymix", 20 }, { "volume", -4 } } },
+        { "Morphing Keys",    { { "o1shape", 1 }, { "o2shape", 6 }, { "o2oct", 1 }, { "o3vol", 0 }, { "l2dest", 2 }, { "l2depth", 60 }, { "l2rate", 0.3f }, { "aa", 3 }, { "ad", 900 }, { "as", 40 },
+                                { "ar", 500 }, { "revmix", 25 } } },
+        { "8-Bit Buzz",       { { "o1shape", 7 }, { "o1bits", 4 }, { "o1crush", 55 }, { "o2vol", 0 }, { "o3vol", 0 }, { "cutoff", 8000 }, { "voices", 1 }, { "aa", 1 }, { "as", 100 }, { "ar", 60 },
+                                { "enhance", 0 }, { "volume", -5 } } } };
+    // ---- Rave: o*wave 0 Sine 1 Saw 2 Square 3 Triangle 4 Supersaw ----
+    const std::vector<P> rave {
+        { "Overtone Lead",    { { "o1wave", 4 }, { "o2wave", 4 }, { "o2oct", 1 }, { "o2level", 55 }, { "o3wave", 2 }, { "o3oct", -2 }, { "o3level", 40 }, { "cutoff", 5000 }, { "fenv", 20 },
+                                { "dlymix", 30 }, { "revmix", 30 } } },
+        { "Hands Up",         { { "o1wave", 4 }, { "o2wave", 4 }, { "o2fine", 15 }, { "o3level", 0 }, { "unison", 9 }, { "detune", 50 }, { "cutoff", 7000 }, { "dlymix", 25 }, { "revmix", 25 },
+                                { "eqhigh", 3 } } },
+        { "Trance Pluck",     { { "o1wave", 4 }, { "o2wave", 1 }, { "o2oct", 1 }, { "o2level", 35 }, { "o3level", 0 }, { "cutoff", 900 }, { "reso", 25 }, { "fenv", 70 }, { "ma", 0.5f }, { "md", 180 }, { "ms", 0 },
+                                { "ad", 280 }, { "as", 0 }, { "ar", 250 }, { "dlymix", 40 }, { "dlyfb", 50 }, { "revmix", 30 }, { "volume", -8 } } },
+        { "Gated Anthem Pad", { { "o1wave", 4 }, { "o2wave", 4 }, { "o2oct", 1 }, { "o2level", 40 }, { "o3level", 0 }, { "cutoff", 3500 }, { "aa", 60 }, { "as", 100 }, { "ar", 500 }, { "gate", 90 },
+                                { "gaterate", 1 }, { "gatepat", 2 }, { "chorus", 30 }, { "revmix", 35 } } },
+        { "Rolling Bass",     { { "o1wave", 1 }, { "o2wave", 2 }, { "o2oct", -1 }, { "o2level", 50 }, { "o3level", 0 }, { "cutoff", 500 }, { "reso", 35 }, { "fenv", 40 }, { "md", 120 }, { "ms", 10 },
+                                { "ad", 150 }, { "as", 40 }, { "ar", 60 }, { "gate", 70 }, { "gatepat", 1 }, { "dlymix", 0 }, { "revmix", 0 }, { "voices", 1 }, { "volume", 0 } } },
+        { "FM Stab",          { { "o1wave", 0 }, { "o2wave", 0 }, { "o2oct", 1 }, { "o2level", 0 }, { "fm", 65 }, { "o3level", 0 }, { "cutoff", 8000 }, { "ad", 400 }, { "as", 0 }, { "ar", 300 },
+                                { "drive", 35 }, { "dlymix", 30 }, { "revmix", 25 }, { "volume", -8 } } },
+        { "Flanged Sweep",    { { "o1wave", 4 }, { "o2level", 0 }, { "o3level", 0 }, { "cutoff", 2000 }, { "lfodepth", 60 }, { "lfosync", 11 }, { "aa", 400 }, { "as", 100 }, { "ar", 1500 },
+                                { "flanger", 70 }, { "revmix", 40 } } },
+        { "Driven Supersaw",  { { "o1wave", 4 }, { "o2wave", 4 }, { "o2oct", -1 }, { "o2level", 50 }, { "o3level", 0 }, { "cutoff", 4500 }, { "reso", 20 }, { "drive", 55 }, { "eqlow", 3 },
+                                { "dlymix", 20 }, { "revmix", 20 } } } };
+    // ---- Patchbay: c*src 0 Off 1 LFO 2 S&H 3 Env1 4 Env2 5 VCO2 6 Noise 7 Velocity 8 Mod wheel 9 Key;
+    //                c*dst 0 VCO1 pitch 1 VCO2 pitch 2 PW 3 Cutoff 4 Reso 5 VCA 6 LFO rate 7 Pan; ranges 0 32' .. 4 2' ----
+    const std::vector<P> patchbay {
+        { "Heavy Bass",       { { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 0 }, { "v2range", 1 }, { "v2det", 6 }, { "mix2", 55 }, { "cutoff", 450 }, { "reso", 45 }, { "drive", 60 },
+                                { "e1amt", 45 }, { "e1d", 300 }, { "e1s", 20 }, { "voices", 1 }, { "c1src", 0 }, { "c2src", 7 }, { "c2dst", 3 }, { "c2amt", 30 } } },
+        { "32' Square Bass",  { { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 40 }, { "cutoff", 800 }, { "reso", 20 }, { "e1amt", 20 }, { "voices", 1 }, { "c1src", 0 } } },
+        { "Sync Lead",        { { "v1wave", 0 }, { "v1range", 2 }, { "v2wave", 0 }, { "v2range", 3 }, { "v2sync", 1 }, { "mix1", 30 }, { "mix2", 80 }, { "cutoff", 3000 }, { "glide", 60 }, { "voices", 1 },
+                                { "c1src", 3 }, { "c1dst", 1 }, { "c1amt", 40 }, { "c2src", 8 }, { "c2dst", 0 }, { "c2amt", 5 } } },
+        { "S&H Bleeps",       { { "v1wave", 3 }, { "v1range", 3 }, { "mix2", 0 }, { "cutoff", 1500 }, { "reso", 70 }, { "lforate", 8 }, { "e2d", 150 }, { "e2s", 0 },
+                                { "c1src", 2 }, { "c1dst", 3 }, { "c1amt", 70 }, { "c2src", 2 }, { "c2dst", 0 }, { "c2amt", 20 } } },
+        { "Modular Perc",     { { "v1wave", 3 }, { "v1range", 2 }, { "mix2", 0 }, { "mixnoise", 30 }, { "vcftype", 1 }, { "cutoff", 1200 }, { "reso", 70 }, { "e1amt", 80 }, { "e1d", 90 }, { "e1s", 0 },
+                                { "e2a", 0.5f }, { "e2d", 140 }, { "e2s", 0 }, { "e2r", 90 }, { "c1src", 2 }, { "c1dst", 3 }, { "c1amt", 30 } } },
+        { "Drone Patch",      { { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 0 }, { "v2range", 2 }, { "v2det", 702 / 100.0f }, { "cutoff", 700 }, { "reso", 55 }, { "e2a", 1500 }, { "e2r", 2500 },
+                                { "lforate", 0.08f }, { "c1src", 1 }, { "c1dst", 3 }, { "c1amt", 50 }, { "c2src", 1 }, { "c2dst", 7 }, { "c2amt", 60 } } },
+        { "Wobble Patch",     { { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 60 }, { "cutoff", 300 }, { "reso", 55 }, { "drive", 45 }, { "lforate", 4 }, { "voices", 1 },
+                                { "c1src", 1 }, { "c1dst", 3 }, { "c1amt", 80 }, { "c2src", 8 }, { "c2dst", 6 }, { "c2amt", 60 } } } };
+
     // ---- Organ: drawbars db1..db9 (16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5' 1 1/3' 1'), 0..8; model 0 tonewheel 1 combo F 2 combo V;
     //      vibrato 0 off 1-3 V1-V3 4-6 C1-C3; rotary 0 off 1 slow 2 fast ----
     std::vector<std::pair<const char*, float>> bars (std::initializer_list<int> d, std::vector<std::pair<const char*, float>> rest)
@@ -472,6 +590,12 @@ const std::vector<FactoryPreset>& factoryPresets (const juce::String& id)
     if (id == "analogdelay") return analogdelay;
     if (id == "swell") return swell;
     if (id == "guitareq") return guitareq;
+    if (id == "prism") return prism;
+    if (id == "twin") return twin;
+    if (id == "nightshift") return nightshift;
+    if (id == "sketch") return sketch;
+    if (id == "rave") return rave;
+    if (id == "patchbay") return patchbay;
     if (id == "eq") return eq;
     if (id == "dyneq") return dyneq;
     if (id == "tubeeq") return tubeeq;

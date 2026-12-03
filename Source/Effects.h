@@ -125,5 +125,14 @@ std::unique_ptr<BuiltinFx> createBassDriver();
 std::unique_ptr<BuiltinFx> createAnalogDelay();
 std::unique_ptr<BuiltinFx> createSwell();
 std::unique_ptr<BuiltinFx> createGuitarEq();
+std::unique_ptr<BuiltinFx> createPrism();                          // Prism.cpp: wave-designer synth
+juce::AudioProcessorEditor* createFaceplatePrism (BuiltinFx&);
+// Characters.cpp: Twin 80, Nightshift, Sketch, Rave, Patchbay
+std::unique_ptr<BuiltinFx> createTwin();
+std::unique_ptr<BuiltinFx> createNightshift();
+std::unique_ptr<BuiltinFx> createSketch();
+std::unique_ptr<BuiltinFx> createRave();
+std::unique_ptr<BuiltinFx> createPatchbay();
+juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx&);
 
 } // namespace rs

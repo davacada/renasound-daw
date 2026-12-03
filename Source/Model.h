@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include "DspHelpers.h"
 #include <map>
 #include "Synth.h"
 #include "Effects.h"
@@ -160,7 +161,15 @@ struct AutomationPoint
 
 struct AutomationLane
 {
-    enum class Kind { Volume, Pan, Effect, Instrument };
+    enum class Kind { Volume, Pan, Effect, Instrument, Channel };
+    // Channel: the track's own filters and pitch (paramIndex)
+    enum ChannelParam { LowPassCutoff = 0, LowPassResonance, HighPassCutoff, HighPassResonance, Pitch, numChannelParams };
+    static const char* channelId (int i)   { static const char* ids[] { "lpcut", "lpres", "hpcut", "hpres", "pitch" }; return ids[juce::jlimit (0, 4, i)]; }
+    static const char* channelName (int i) { static const char* n[] { "Low-pass cutoff", "Low-pass resonance", "High-pass cutoff", "High-pass resonance", "Pitch" }; return n[juce::jlimit (0, 4, i)]; }
+    // where a channel lane sits when it's doing nothing (filters open, pitch unchanged)
+    static float channelDefault (int i)    { return i == LowPassCutoff ? 1.0f : i == Pitch ? 0.5f : 0.0f; }
+    static float valueToHz (float v)       { return 20.0f * std::pow (1000.0f, juce::jlimit (0.0f, 1.0f, v)); }
+    static float valueToSemitones (float v) { return (v - 0.5f) * 24.0f; }
 
     Kind kind = Kind::Volume;
     int fxUid = 0;            // Effect: which slot
@@ -258,6 +267,15 @@ struct Track
     std::atomic<bool> monitor { false }, tunerOn { false };
     std::shared_ptr<juce::AudioProcessor> tuner;   // a RENASOUND Tuner, made when the tuner is first switched on
     juce::AudioBuffer<float> inScratch;            // (audio thread) this block's input
+
+    // (audio thread) the track's own low-pass / high-pass filters and pitch shifter, for automation
+    struct ChannelState
+    {
+        float lp[2][2] {}, hp[2][2] {};
+        float lpHz = 20000, hpHz = 20;
+        GrainShifter shifter;
+        float shMix = 0, semis = 0;
+    } chan;
     juce::MidiBuffer midiScratch;
     juce::AudioBuffer<float> sidechainOut;   // this track's audio, kept when another track listens to it
 };

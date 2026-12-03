@@ -150,7 +150,12 @@ struct AutomationTarget { juce::String id, label; };
 static std::vector<AutomationTarget> automationTargets (const Track& t)
 {
     std::vector<AutomationTarget> out { { "volume", "Volume" } };
-    if (! t.isMaster) out.push_back ({ "pan", "Pan" });
+    if (! t.isMaster)
+    {
+        out.push_back ({ "pan", "Pan" });
+        for (int i = 0; i < AutomationLane::numChannelParams; ++i)
+            out.push_back ({ AutomationLane::channelId (i), AutomationLane::channelName (i) });
+    }
     auto addProcessor = [&out] (juce::AudioProcessor* proc, const juce::String& prefix, const juce::String& owner)
     {
         if (proc == nullptr) return;
@@ -178,6 +183,24 @@ static juce::String automationValueText (const Track& t, const AutomationLane& l
         {
             const int p = juce::roundToInt (std::abs (AutomationLane::valueToPan (v)) * 100.0f);
             return p == 0 ? juce::String ("Centre") : juce::String (p) + (v < 0.5f ? " L" : " R");
+        }
+        case AutomationLane::Kind::Channel:
+        {
+            switch (lane.paramIndex)
+            {
+                case AutomationLane::LowPassCutoff:
+                case AutomationLane::HighPassCutoff:
+                {
+                    const float hz = AutomationLane::valueToHz (v);
+                    return hz >= 1000.0f ? juce::String (hz / 1000.0f, 2) + " kHz" : juce::String (juce::roundToInt (hz)) + " Hz";
+                }
+                case AutomationLane::Pitch:
+                {
+                    const float st = AutomationLane::valueToSemitones (v);
+                    return (st > 0.005f ? "+" : "") + juce::String (st, 2) + " st";
+                }
+                default: return juce::String (juce::roundToInt (v * 100.0f)) + "%";
+            }
         }
         case AutomationLane::Kind::Effect:
         case AutomationLane::Kind::Instrument:
@@ -213,7 +236,9 @@ static void showAddLaneMenu (AppContext& ctx, TrackPtr track, juce::Component* t
             }
             ctx.project.changed();
         };
-        if (t.id == "volume" || t.id == "pan") menu.addItem (t.label, ! exists, false, add);
+        const bool channel = AutomationLane::fromId (t.id).kind == AutomationLane::Kind::Channel;
+        if (channel && t.id == AutomationLane::channelId (0)) menu.addSeparator();
+        if (t.id == "volume" || t.id == "pan" || channel) menu.addItem (t.label, ! exists, false, add);
         else more.addItem (t.label, ! exists, false, add);
     }
     if (more.getNumItems() > 0) menu.addSubMenu ("Effects & instrument", more);
@@ -1177,7 +1202,22 @@ public:
         }
 
         // the highlighted area (drag on an empty part of the lanes) and the selection box
-        if (owner.ctx.hasRange())
+        if (owner.ctx.hasPartSelection())
+        {
+            // a part of the clips on these tracks
+            const float rx0 = owner.beatToX (owner.ctx.rangeStart), rx1 = owner.beatToX (owner.ctx.rangeEnd);
+            for (int i = 0; i < (int) p.tracks.size(); ++i)
+            {
+                const auto& t = p.tracks[(size_t) i];
+                if (std::find (owner.ctx.rangeTracks.begin(), owner.ctx.rangeTracks.end(), t->id) == owner.ctx.rangeTracks.end()) continue;
+                auto r = juce::Rectangle<float> (rx0, (float) (owner.trackTop (i) - owner.scrollY), rx1 - rx0, (float) owner.clipRowHeight (i));
+                g.setColour (juce::Colours::white.withAlpha (0.16f));
+                g.fillRect (r);
+                g.setColour (theme::accent);
+                g.drawRect (r, 1.5f);
+            }
+        }
+        else if (owner.ctx.hasRange())
         {
             const float rx0 = owner.beatToX (owner.ctx.rangeStart), rx1 = owner.beatToX (owner.ctx.rangeEnd);
             g.setColour (theme::accent.withAlpha (0.10f));
@@ -1270,6 +1310,7 @@ public:
                 float v = 0.5f;
                 if (lane.kind == AutomationLane::Kind::Volume) v = AutomationLane::volumeToValue (t.volume);
                 else if (lane.kind == AutomationLane::Kind::Pan) v = AutomationLane::panToValue (t.pan);
+                else if (lane.kind == AutomationLane::Kind::Channel) v = AutomationLane::channelDefault (lane.paramIndex);
                 else if (auto* param = t.getAutomationParameter (lane)) v = param->getValue();
                 const float ly = laneValueToY (top, v);
                 juce::Path line;
@@ -1602,6 +1643,7 @@ public:
         if (h.clip == nullptr)          setMouseCursor (juce::MouseCursor::NormalCursor);
         else if (h.clip->locked)        setMouseCursor (juce::MouseCursor::NormalCursor);
         else if (h.edge != Edge::None)  setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        else if (! e.mods.isAnyModifierKeyDown() && inLowerHalf (h, e.getPosition())) setMouseCursor (juce::MouseCursor::IBeamCursor);   // select a part
         else if (e.mods.isAltDown())    setMouseCursor (juce::MouseCursor::CopyingCursor);   // Option-drag makes a copy
         else                            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     }
@@ -1620,6 +1662,42 @@ public:
         auto& ctx = owner.ctx;
         auto& p = ctx.project;
         auto h = hitTestClip (e.getPosition());
+        // right-click inside the selected part: what to do with it
+        if (e.mods.isPopupMenu() && ctx.hasPartSelection() && h.track != nullptr
+            && std::find (ctx.rangeTracks.begin(), ctx.rangeTracks.end(), h.track->id) != ctx.rangeTracks.end())
+        {
+            const double at = owner.xToBeat ((float) e.x);
+            if (at >= ctx.rangeStart && at <= ctx.rangeEnd)
+            {
+                juce::Component::SafePointer<TimelineView> tv (&owner);
+                juce::PopupMenu m;
+                m.addSectionHeader ("Selected part");
+                m.addItem ("Delete this part", [tv] { if (tv) tv->deletePart(); });
+                m.addItem ("Split at its edges", [tv]
+                {
+                    if (! tv) return;
+                    auto& c = tv->ctx;
+                    c.project.beginEdit();
+                    for (int tid : c.rangeTracks)
+                        if (auto t = c.project.findTrack (tid))
+                        {
+                            std::vector<ClipPtr> clips;
+                            { const juce::ScopedLock sl (c.project.lock); clips = t->clips; }
+                            for (auto& cl : clips)
+                                for (double cut : { c.rangeEnd, c.rangeStart })   // the end first, so the clip keeps the start
+                                    if (! cl->locked && cut > cl->startBeat + 1.0e-6 && cut < cl->getEndBeat (c.project.bpm) - 1.0e-6)
+                                        c.project.splitClip (cl->id, cut);
+                        }
+                    c.rangeStart = c.rangeEnd = -1;
+                    c.rangeTracks.clear();
+                    tv->repaint();
+                });
+                m.addItem ("Loop this part", [tv] { if (tv) tv->loopSelection(); });
+                m.showMenuAsync ({});
+                return;
+            }
+        }
+        ctx.rangeTracks.clear();
         downBeat = owner.xToBeat ((float) e.x);
         downRow = h.trackIndex;
         {
@@ -1652,6 +1730,19 @@ public:
             if (e.mods.isShiftDown() || e.mods.isCommandDown())
             {
                 ctx.toggleClipSelection (h.clip->id);
+                owner.repaint();
+                return;
+            }
+            // a plain drag in the lower half of a clip selects a part of it (the upper half moves the clip)
+            if (! e.mods.isAnyModifierKeyDown() && h.edge == Edge::None && inLowerHalf (h, e.getPosition()))
+            {
+                mode = Mode::Part;
+                anchor = h.clip;
+                const double b = juce::jmax (0.0, ctx.snapBeat (downBeat, owner.getSnap()));
+                partDownBeat = b;
+                ctx.clearClipSelection();
+                ctx.rangeStart = ctx.rangeEnd = b;
+                ctx.rangeTracks = { h.track->id };
                 owner.repaint();
                 return;
             }
@@ -1710,7 +1801,7 @@ public:
             if (e.getDistanceFromDragStart() < 3) return;
             dragging = true;
             selectOnlyOnUp = false;
-            if (mode != Mode::Marquee) owner.ctx.project.beginEdit();
+            if (mode != Mode::Marquee && mode != Mode::Part) owner.ctx.project.beginEdit();
             if (duplicateOnDrag) makeDragCopies();
         }
 
@@ -1720,6 +1811,20 @@ public:
         const double snap = e.mods.isCommandDown() || e.mods.isCtrlDown() ? 0.0 : owner.getSnap();
         const double raw = owner.xToBeat ((float) e.x) - downBeat;
 
+        if (mode == Mode::Part)
+        {
+            const double b = juce::jmax (0.0, ctx.snapBeat (owner.xToBeat ((float) e.x), snap));
+            ctx.rangeStart = juce::jmin (partDownBeat, b);
+            ctx.rangeEnd = juce::jmax (partDownBeat, b);
+            // across tracks too, if the drag goes up or down
+            const auto rh = owner.rowAt (e.y);
+            const int r1 = rh.track >= 0 ? rh.track : downRow;
+            ctx.rangeTracks.clear();
+            for (int i = juce::jmin (downRow, r1); i <= juce::jmax (downRow, r1); ++i)
+                if (i >= 0 && i < (int) p.tracks.size() && ! p.tracks[(size_t) i]->isSubmix) ctx.rangeTracks.push_back (p.tracks[(size_t) i]->id);
+            owner.repaint();
+            return;
+        }
         if (mode == Mode::StretchLeft || mode == Mode::StretchRight)
         {
             if (anchor == nullptr) return;
@@ -1840,6 +1945,23 @@ public:
         {
             dragLaneTrack = dragLane = dragPoint = -1;
             owner.ctx.project.changed();
+            return;
+        }
+        if (mode == Mode::Part)
+        {
+            auto& ctx = owner.ctx;
+            if (! dragging || ! ctx.hasRange())
+            {
+                // just a click: select the clip and put the playhead there
+                ctx.rangeStart = ctx.rangeEnd = -1;
+                ctx.rangeTracks.clear();
+                if (anchor != nullptr) ctx.selectClip (anchor->id);
+                ctx.engine.setPositionBeats (juce::jmax (0.0, ctx.snapBeat (downBeat, owner.getSnap())));
+            }
+            dragging = false;
+            mode = Mode::None;
+            anchor = nullptr;
+            owner.repaint();
             return;
         }
         if ((mode == Mode::StretchLeft || mode == Mode::StretchRight) && anchor != nullptr)
@@ -2107,7 +2229,13 @@ public:
     juce::Rectangle<float> marquee;
 
 private:
-    enum class Mode { None, Move, TrimLeft, TrimRight, Marquee, StretchLeft, StretchRight };
+    enum class Mode { None, Move, TrimLeft, TrimRight, Marquee, StretchLeft, StretchRight, Part };
+    double partDownBeat = 0;
+    bool inLowerHalf (const Hit& h, juce::Point<int> pos) const
+    {
+        const auto b = getClipBounds (h.trackIndex, *h.clip);
+        return (float) pos.y > b.getY() + b.getHeight() * 0.5f;
+    }
     double stretchStart = 0, stretchLen = 0;   // Shift-dragging an edge: the stretched clip, in beats
     int stretchTrack = -1;
     struct Orig { ClipPtr clip; double start, offset, lenSec, lenBeats; std::vector<MidiNote> notes; int trackIndex; int lane = 0; };
@@ -2421,8 +2549,44 @@ namespace
     }
 }
 
+void TimelineView::deletePart()
+{
+    auto& p = ctx.project;
+    const double a = ctx.rangeStart, b = ctx.rangeEnd;
+    p.beginEdit();
+    int changed = 0;
+    for (int tid : ctx.rangeTracks)
+    {
+        auto t = p.findTrack (tid);
+        if (t == nullptr) continue;
+        std::vector<ClipPtr> clips;
+        { const juce::ScopedLock sl (p.lock); clips = t->clips; }
+        for (auto& c : clips)
+        {
+            if (c->locked) continue;
+            const double s = c->startBeat, e = c->getEndBeat (p.bpm);
+            if (e <= a + 1.0e-9 || s >= b - 1.0e-9) continue;
+            ++changed;
+            if (a <= s && b >= e) { p.removeClip (c->id); continue; }      // all of it
+            if (a > s && b < e)                                             // the middle: split twice, drop the middle
+            {
+                if (auto mid = p.splitClip (c->id, a)) { p.splitClip (mid->id, b); p.removeClip (mid->id); }
+                continue;
+            }
+            if (a <= s) { p.splitClip (c->id, b); p.removeClip (c->id); continue; }   // the start
+            if (auto right = p.splitClip (c->id, a)) p.removeClip (right->id);       // the end
+        }
+    }
+    ctx.rangeStart = ctx.rangeEnd = -1;
+    ctx.rangeTracks.clear();
+    ctx.clearClipSelection();
+    if (ctx.notify) ctx.notify (changed > 0 ? juce::String ("Part deleted") : juce::String ("Nothing there to delete"));
+    repaint();
+}
+
 void TimelineView::deleteSelection()
 {
+    if (ctx.hasPartSelection()) { deletePart(); return; }
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
     if (ids.empty()) return;
     ctx.project.beginEdit();

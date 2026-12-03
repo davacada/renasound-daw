@@ -975,6 +975,9 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         const double beat1 = (startSec + numSamples / sampleRate) * project.bpm / 60.0;
         float vol0 = t.volume, vol1 = t.volume, pan0 = t.pan, pan1 = t.pan;
         bool volAuto = false, panAuto = false;
+        float chanV[AutomationLane::numChannelParams];
+        bool chanOn[AutomationLane::numChannelParams] {};
+        for (int k = 0; k < AutomationLane::numChannelParams; ++k) chanV[k] = AutomationLane::channelDefault (k);
         for (auto& lane : t.automation)
         {
             if (lane.points.empty()) continue;
@@ -983,6 +986,9 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
             {
                 case AutomationLane::Kind::Volume: vol0 = AutomationLane::valueToVolume (v0); vol1 = AutomationLane::valueToVolume (v1); volAuto = true; break;
                 case AutomationLane::Kind::Pan:    pan0 = AutomationLane::valueToPan (v0);    pan1 = AutomationLane::valueToPan (v1);    panAuto = true; break;
+                case AutomationLane::Kind::Channel:
+                    if (lane.paramIndex >= 0 && lane.paramIndex < AutomationLane::numChannelParams) { chanV[lane.paramIndex] = v1; chanOn[lane.paramIndex] = true; }
+                    break;
                 case AutomationLane::Kind::Effect:
                 case AutomationLane::Kind::Instrument:
                     if (auto* param = t.getAutomationParameter (lane); param != nullptr && std::abs (param->getValue() - v0) > 1.0e-4f)
@@ -997,6 +1003,7 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         if (t.isSubmix)
             for (int ch = 0; ch < 2; ++ch) t.scratch.addFrom (ch, 0, t.bus, ch, 0, numSamples);   // its tracks, mixed
         processChain (t.fx, t.scratch, numSamples);   // insert effects run even when stopped, so tails ring out
+        processChannel (t, numSamples, chanV, chanOn);   // the track's automated filters and pitch
         for (auto* u : users) u->sidechain = nullptr;
 
         if (std::find (neededSources.begin(), neededSources.end(), t.id) != neededSources.end())
@@ -1027,6 +1034,64 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
             for (int ch = 0; ch < 2; ++ch)
                 dest.addFrom (ch, 0, t.scratch, ch, 0, numSamples);
         }
+    }
+}
+
+// The track's own filters and pitch, driven by automation lanes. Off (and costing nothing) until a lane has points.
+void AudioEngine::processChannel (Track& t, int n, const float* v, const bool* on)
+{
+    using A = AutomationLane;
+    auto& st = t.chan;
+    auto& b = t.scratch;
+    const float sr = (float) sampleRate;
+
+    // ---- low-pass and high-pass: state-variable filters, the cutoff gliding across the block ----
+    for (int which = 0; which < 2; ++which)
+    {
+        const bool lowPass = which == 0;
+        const int cut = lowPass ? A::LowPassCutoff : A::HighPassCutoff, res = lowPass ? A::LowPassResonance : A::HighPassResonance;
+        if (! on[cut] && ! on[res]) { auto& z = lowPass ? st.lp : st.hp; z[0][0] = z[0][1] = z[1][0] = z[1][1] = 0; continue; }
+        const float target = juce::jlimit (20.0f, sr * 0.45f, A::valueToHz (v[cut]));
+        float& hz = lowPass ? st.lpHz : st.hpHz;
+        const float k = 1.4142f * (1.0f - 0.93f * juce::jlimit (0.0f, 1.0f, v[res]));   // 1/Q: resonance up to Q ~10
+        auto& z = lowPass ? st.lp : st.hp;
+        for (int i0 = 0; i0 < n; i0 += 16)
+        {
+            hz += 0.25f * (target - hz);   // smooth, no zipper noise
+            const float g = std::tan (juce::MathConstants<float>::pi * juce::jlimit (10.0f, sr * 0.45f, hz) / sr);
+            const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+            const int i1 = juce::jmin (n, i0 + 16);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* d = b.getWritePointer (ch);
+                float& ic1 = z[ch][0];
+                float& ic2 = z[ch][1];
+                for (int i = i0; i < i1; ++i)
+                {
+                    const float x = d[i];
+                    const float v3 = x - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;
+                    ic1 = 2.0f * v1 - ic1;
+                    ic2 = 2.0f * v2 - ic2;
+                    d[i] = lowPass ? v2 : x - k * v1 - v2;
+                }
+            }
+        }
+    }
+
+    // ---- pitch: a granular shifter, faded in only while the pitch is away from zero ----
+    const float semis = on[A::Pitch] ? A::valueToSemitones (v[A::Pitch]) : 0.0f;
+    const bool wanted = std::abs (semis) > 0.02f;
+    if (! wanted && st.shMix < 1.0e-4f) { st.shMix = 0; return; }
+    if (! st.shifter.isPrepared()) st.shifter.prepare (sampleRate);
+    for (int i = 0; i < n; ++i)
+    {
+        st.semis += 0.002f * (semis - st.semis);
+        st.shMix += 0.002f * ((wanted ? 1.0f : 0.0f) - st.shMix);
+        const float x0 = b.getSample (0, i), x1 = b.getSample (1, i);
+        float y0, y1;
+        st.shifter.tick (x0, x1, std::pow (2.0, st.semis / 12.0), y0, y1);
+        b.setSample (0, i, x0 + st.shMix * (y0 - x0));
+        b.setSample (1, i, x1 + st.shMix * (y1 - x1));
     }
 }
 

@@ -943,6 +943,8 @@ juce::AudioProcessorEditor* createFaceplate (BuiltinFx& fx)
     if (auto* e = createFaceplate4 (fx)) return e;
     if (auto* e = createFaceplate5 (fx)) return e;
     if (auto* e = createFaceplate6 (fx)) return e;
+    if (auto* e = createFaceplatePrism (fx)) return e;
+    if (auto* e = createFaceplateCharacters (fx)) return e;
     const auto id = fx.getFxId();
     if (id == "eq")         return new EqFace (fx);
     if (id == "tubeeq")     return new TubeEqFace (fx);

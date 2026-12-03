@@ -109,4 +109,89 @@ struct Biquad
     }
 };
 
+// A real-time pitch shifter for one or two channels (stereo stays in step): overlapping grains read the
+// recent past faster or slower, and each new grain starts where it lines up best with the one fading out
+// (a small search for the most similar waveform), so tones stay clean instead of beating.
+struct GrainShifter
+{
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        G = juce::jmax (64, (int) (0.04 * sr));
+        half = G / 2;
+        searchMax = (int) (0.012 * sr);
+        corrLen = (int) (0.006 * sr);
+        size = (int) (sr * 0.5);
+        for (auto& b : buf) b.assign ((size_t) size, 0.0f);
+        t = 0; untilNext = 0;
+        for (auto& g : grains) g = {};
+    }
+    bool isPrepared() const { return size > 0; }
+
+    // one sample in, one out (per channel); ratio 2 = an octave up
+    void tick (float inL, float inR, double ratio, float& outL, float& outR)
+    {
+        buf[0][(size_t) (t % size)] = inL;
+        buf[1][(size_t) (t % size)] = inR;
+        ++t;
+        if (--untilNext <= 0) { startGrain (ratio); untilNext = half; }
+        outL = outR = 0;
+        for (auto& g : grains)
+        {
+            if (! g.on) continue;
+            const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) g.age / (float) G);
+            outL += w * read (0, g.pos);
+            outR += w * read (1, g.pos);
+            g.pos += ratio;
+            if (++g.age >= G) g.on = false;
+        }
+    }
+
+private:
+    struct Grain { double pos = 0; int age = 0; bool on = false; };
+    double sr = 44100;
+    int G = 1764, half = 882, searchMax = 529, corrLen = 264, size = 0, untilNext = 0;
+    juce::int64 t = 0;                 // samples written so far
+    std::vector<float> buf[2];
+    Grain grains[2];
+
+    float read (int ch, double p) const
+    {
+        const double fl = std::floor (p);
+        const float f = (float) (p - fl);
+        const juce::int64 i = (juce::int64) fl;
+        const auto at = [&] (juce::int64 k) { const auto m = ((k % size) + size) % size; return buf[ch][(size_t) m]; };
+        return at (i) + f * (at (i + 1) - at (i));
+    }
+    float mono (double p) const { return read (0, p) + read (1, p); }
+
+    void startGrain (double ratio)
+    {
+        Grain* slot = ! grains[0].on ? &grains[0] : ! grains[1].on ? &grains[1] : (grains[0].age > grains[1].age ? &grains[0] : &grains[1]);
+        const Grain* other = slot == &grains[0] ? &grains[1] : &grains[0];
+        // far enough back that the grain never overtakes what's being written
+        const double d0 = (ratio > 1.0 ? (ratio - 1.0) * G : 0.0) + 4.0 + searchMax;
+        double best = (double) t - d0 + searchMax;
+        if (other->on && t > (juce::int64) (d0 + G))
+        {
+            double bestScore = -1.0e30;
+            for (int k = 0; k <= searchMax; k += 2)
+            {
+                const double s = (double) t - d0 + k;
+                double xy = 0, yy = 1.0e-9;
+                for (int j = 0; j < corrLen; j += 2)
+                {
+                    const float a = mono (other->pos + ratio * j), c = mono (s + ratio * j);
+                    xy += a * c; yy += c * c;
+                }
+                const double score = xy / std::sqrt (yy);
+                if (score > bestScore) { bestScore = score; best = s; }
+            }
+        }
+        slot->pos = best;
+        slot->age = 0;
+        slot->on = true;
+    }
+};
+
 } // namespace rs

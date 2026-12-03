@@ -72,6 +72,7 @@ juce::String AutomationLane::getId() const
         case Kind::Pan:        return "pan";
         case Kind::Effect:     return "fx:" + juce::String (fxUid) + ":" + juce::String (paramIndex);
         case Kind::Instrument: return "inst:" + juce::String (paramIndex);
+        case Kind::Channel:    return channelId (paramIndex);
     }
     return "volume";
 }
@@ -80,6 +81,8 @@ AutomationLane AutomationLane::fromId (const juce::String& id)
 {
     AutomationLane l;
     if (id == "pan") l.kind = Kind::Pan;
+    for (int i = 0; i < numChannelParams; ++i)
+        if (id == channelId (i)) { l.kind = Kind::Channel; l.paramIndex = i; }
     else if (id.startsWith ("fx:"))
     {
         l.kind = Kind::Effect;

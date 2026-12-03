@@ -1536,7 +1536,7 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdLock:          timeline.toggleLockSelection(); break;
         case cmdNudgeLeft:     timeline.nudgeSelection (-1); break;
         case cmdNudgeRight:    timeline.nudgeSelection (1); break;
-        case cmdDeselect:      ctx.clearClipSelection(); ctx.rangeStart = ctx.rangeEnd = -1; break;
+        case cmdDeselect:      ctx.clearClipSelection(); ctx.rangeStart = ctx.rangeEnd = -1; ctx.rangeTracks.clear(); timeline.repaint(); break;
         case cmdAddAudioTrack:      addTrack (Track::Type::Audio); break;
         case cmdAddInstrumentTrack: addTrack (Track::Type::Instrument); break;
         case cmdMakeInstrument:     chooseSoundForInstrument(); break;

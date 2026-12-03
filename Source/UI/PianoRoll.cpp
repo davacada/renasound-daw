@@ -352,7 +352,9 @@ public:
             for (size_t k = 0; k < selection.size(); ++k)
             {
                 auto& n = notes[(size_t) selection[k]];
-                n.start = juce::jlimit (0.0, owner.clip->lengthBeats - 0.01, originals[k].start + shiftBy);
+                // every note moves as the one in hand does, and lands on its own nearest grid line
+                const double to = selection[k] == anchor ? originals[k].start + shiftBy : owner.ctx.snapBeat (originals[k].start + shiftBy, s);
+                n.start = juce::jlimit (0.0, owner.clip->lengthBeats - 0.01, to);
                 const int np = juce::jlimit (0, 127, originals[k].pitch + dp);
                 if (selection[k] == anchor && np != n.pitch) audition (np);
                 n.pitch = np;
@@ -362,10 +364,14 @@ public:
         {
             const auto& a = originals[(size_t) (std::find (selection.begin(), selection.end(), anchor) - selection.begin())];
             const double minLen = s > 0 ? s : 0.03;
-            const double newEnd = owner.ctx.snapBeat (a.start + a.length + delta, s);
-            const double dl = juce::jmax (minLen, newEnd - a.start) - a.length;
+            // every note's end moves as the one in hand does, and snaps to its own nearest grid line
+            const double dl = owner.ctx.snapBeat (a.start + a.length + delta, s) - (a.start + a.length);
             for (size_t k = 0; k < selection.size(); ++k)
-                notes[(size_t) selection[k]].length = juce::jmax (minLen, originals[k].length + dl);
+            {
+                const auto& o = originals[k];
+                const double end = selection[k] == anchor ? o.start + o.length + dl : owner.ctx.snapBeat (o.start + o.length + dl, s);
+                notes[(size_t) selection[k]].length = juce::jmax (minLen, end - o.start);
+            }
             lastLength = notes[(size_t) anchor].length;
         }
         else if (drag == Drag::ResizeLeft)
@@ -376,7 +382,8 @@ public:
             {
                 const auto& o = originals[k];
                 const double minLen = s > 0 ? s : 0.03;
-                const double ns = juce::jlimit (0.0, o.start + o.length - minLen, o.start + shiftBy);
+                const double to = selection[k] == anchor ? o.start + shiftBy : owner.ctx.snapBeat (o.start + shiftBy, s);   // its own grid line
+                const double ns = juce::jlimit (0.0, o.start + o.length - minLen, to);
                 notes[(size_t) selection[k]].start = ns;
                 notes[(size_t) selection[k]].length = o.start + o.length - ns;
             }

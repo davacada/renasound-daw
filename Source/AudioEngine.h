@@ -208,6 +208,7 @@ private:
     const float* const* liveIn = nullptr;
     int liveNumIn = 0;
     const float* inputChannel (int hw) const;
+    void processChannel (Track&, int numSamples, const float* values, const bool* active);
 };
 
 } // namespace rs
