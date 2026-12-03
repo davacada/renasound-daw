@@ -449,6 +449,8 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     for (auto& t : project.tracks)
     {
         t->scratch.setSize (2, maxBlock);
+        t->inScratch.setSize (2, maxBlock);
+        if (t->tuner) prepareProcessor (*t->tuner);
         if (t->synth) t->synth->prepare (sampleRate);
         if (t->instrument && t->instrument->processor) prepareProcessor (*t->instrument->processor);
         for (auto& f : t->fx) if (f->processor) prepareProcessor (*f->processor);
@@ -759,6 +761,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 
     if (! run && wasPlaying) allNotesOff();
     wasPlaying = run;
+    liveIn = in; liveNumIn = numIn;
+    struct InputClear { AudioEngine& e; ~InputClear() { e.liveIn = nullptr; e.liveNumIn = 0; } } inputClear { *this };
 
     if (run)
     {
@@ -1026,11 +1030,39 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
     }
 }
 
+const float* AudioEngine::inputChannel (int hw) const
+{
+    const int p = hw >= 0 && hw < (int) inputPos.size() ? inputPos[(size_t) hw] : -1;
+    return liveIn != nullptr && p >= 0 && p < liveNumIn ? liveIn[p] : nullptr;
+}
+
 void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool transportRunning,
                                const juce::MidiBuffer& live, int liveOffset, bool includeLive)
 {
     if (t.scratch.getNumSamples() < numSamples) t.scratch.setSize (2, numSamples, false, false, true);
     t.scratch.clear();
+
+    // ---- live input: monitoring and the tuner ----
+    const bool mon = t.monitor.load(), tun = t.tunerOn.load() && t.tuner != nullptr;
+    if (includeLive && (mon || tun) && t.type == Track::Type::Audio && ! t.isSubmix && t.audioInput >= 0)
+    {
+        const float* l = inputChannel (t.audioInput);
+        const float* r = t.audioInputStereo ? inputChannel (t.audioInput + 1) : l;
+        if (r == nullptr) r = l;
+        if (l != nullptr)
+        {
+            if (t.inScratch.getNumSamples() < numSamples) t.inScratch.setSize (2, numSamples, false, false, true);
+            juce::AudioBuffer<float> inBuf (t.inScratch.getArrayOfWritePointers(), 2, 0, numSamples);
+            inBuf.copyFrom (0, 0, l + liveOffset, numSamples);
+            inBuf.copyFrom (1, 0, r + liveOffset, numSamples);
+            if (mon) for (int ch = 0; ch < 2; ++ch) t.scratch.addFrom (ch, 0, inBuf, ch, 0, numSamples);
+            if (tun)
+            {
+                juce::MidiBuffer none;
+                t.tuner->processBlock (inBuf, none);
+            }
+        }
+    }
 
     const double spb = 60.0 / project.bpm;   // seconds per beat
     const double endSec = startSec + numSamples / sampleRate;

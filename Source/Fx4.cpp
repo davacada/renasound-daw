@@ -532,6 +532,14 @@ private:
     }
 };
 
+bool tunerReading (juce::AudioProcessor* p, float& hz, float& clarity)
+{
+    auto* t = dynamic_cast<TunerFx*> (p);
+    if (t == nullptr) return false;
+    hz = t->hz.load(); clarity = t->clarity.load();
+    return true;
+}
+
 class TunerFace : public EffectFace
 {
 public:

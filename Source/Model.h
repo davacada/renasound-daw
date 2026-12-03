@@ -252,6 +252,12 @@ struct Track
 
     // Per-track scratch, owned by the audio thread
     juce::AudioBuffer<float> scratch;
+
+    // Audio tracks, live: hear the input through the track (its effects, volume and pan) while playing or
+    // stopped, and/or a tuner listening to it. Not saved: a project never opens with the mics live.
+    std::atomic<bool> monitor { false }, tunerOn { false };
+    std::shared_ptr<juce::AudioProcessor> tuner;   // a RENASOUND Tuner, made when the tuner is first switched on
+    juce::AudioBuffer<float> inScratch;            // (audio thread) this block's input
     juce::MidiBuffer midiScratch;
     juce::AudioBuffer<float> sidechainOut;   // this track's audio, kept when another track listens to it
 };

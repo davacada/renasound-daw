@@ -4,6 +4,7 @@
 #include "../MidiImport.h"
 #include "DeviceWindow.h"
 #include "InsertList.h"
+#include "../Effects.h"
 
 namespace rs
 {
@@ -392,6 +393,109 @@ private:
     juce::TextButton remove { juce::String::fromUTF8 ("\xc3\x97") };
 };
 
+// ---- a small toggle with a drawn icon (monitor: headphones, tuner: tuning fork) ----
+class IconToggle : public juce::TextButton
+{
+public:
+    enum class Icon { Headphones, Fork };
+    explicit IconToggle (Icon i) : juce::TextButton (""), icon (i) { setClickingTogglesState (true); }
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        getLookAndFeel().drawButtonBackground (g, *this, findColour (juce::TextButton::buttonColourId), over, down);
+        const bool on = getToggleState();
+        auto ink = on ? theme::inkOn (findColour (juce::TextButton::buttonOnColourId)) : theme::text.withAlpha (over ? 1.0f : 0.8f);
+        if (theme::style == theme::Style::Block) ink = juce::Colour (0xff111111);
+        auto r = getLocalBounds().toFloat().reduced (5.0f, 5.0f);
+        if (theme::style == theme::Style::Block || theme::style == theme::Style::Pixel) r = r.translated (-1.0f, -1.0f);
+        if (theme::style == theme::Style::Keycap) r = r.translated (0.0f, -2.0f);
+        const float d = juce::jmin (r.getWidth(), r.getHeight());
+        r = r.withSizeKeepingCentre (d, d);
+        g.setColour (ink);
+        if (icon == Icon::Headphones)
+        {
+            juce::Path band;
+            band.addCentredArc (r.getCentreX(), r.getCentreY() + d * 0.08f, d * 0.42f, d * 0.42f, 0.0f,
+                                -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+            g.strokePath (band, juce::PathStrokeType (1.4f));
+            const float cw = d * 0.24f, ch = d * 0.42f, cy = r.getCentreY() + d * 0.06f;
+            g.fillRoundedRectangle (r.getX() + d * 0.04f, cy, cw, ch, 1.5f);
+            g.fillRoundedRectangle (r.getRight() - d * 0.04f - cw, cy, cw, ch, 1.5f);
+        }
+        else
+        {
+            // a tuning fork: two tines and a stem
+            const float cx = r.getCentreX(), top = r.getY(), w = d * 0.36f;
+            juce::Path f;
+            f.startNewSubPath (cx - w * 0.5f, top);
+            f.lineTo (cx - w * 0.5f, top + d * 0.42f);
+            f.quadraticTo (cx - w * 0.5f, top + d * 0.62f, cx, top + d * 0.62f);
+            f.quadraticTo (cx + w * 0.5f, top + d * 0.62f, cx + w * 0.5f, top + d * 0.42f);
+            f.lineTo (cx + w * 0.5f, top);
+            f.startNewSubPath (cx, top + d * 0.62f);
+            f.lineTo (cx, r.getBottom());
+            g.strokePath (f, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
+private:
+    Icon icon;
+};
+
+// ---- the track's tuner, shown where the volume fader was: the note, and a needle that's green when in tune ----
+class TrackTunerStrip : public juce::Component, private juce::Timer
+{
+public:
+    explicit TrackTunerStrip (TrackPtr t) : track (std::move (t)) {}
+    void visibilityChanged() override { if (isVisible()) startTimerHz (30); else stopTimer(); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (theme::bg.withAlpha (0.85f));
+        g.fillRoundedRectangle (r, 4.0f);
+        float hz = 0, clarity = 0;
+        const bool ok = tunerReading (track->tuner.get(), hz, clarity) && hz > 20.0f && clarity > 0.5f;
+        if (ok) { held = hz; heldFor = 12; }
+        else if (heldFor > 0) --heldFor;
+        const bool have = heldFor > 0 && held > 20.0f;
+        auto noteArea = r.removeFromLeft (38.0f);
+        float cents = 0;
+        juce::String name = "--";
+        if (have)
+        {
+            const double m = 69.0 + 12.0 * std::log2 (held / 440.0);
+            const int note = (int) std::lround (m);
+            cents = (float) ((m - note) * 100.0);
+            name = juce::MidiMessage::getMidiNoteName (note, true, true, 4);
+        }
+        const bool inTune = have && std::abs (cents) < 5.0f;
+        const auto good = juce::Colour (0xff3ee07a), off = cents > 0 ? juce::Colour (0xffff9f3a) : juce::Colour (0xffff5a4a);
+        g.setColour (have ? (inTune ? good : theme::text) : theme::textDim);
+        g.setFont (theme::font (12.5f, true));
+        g.drawText (name, noteArea, juce::Justification::centred);
+        // the scale: -50 .. +50 cents
+        auto scale = r.reduced (4.0f, 3.0f);
+        g.setColour (theme::textDim.withAlpha (0.5f));
+        for (int c = -50; c <= 50; c += 10)
+        {
+            const float x = scale.getX() + scale.getWidth() * (c + 50) / 100.0f;
+            const float h = c == 0 ? scale.getHeight() : scale.getHeight() * 0.4f;
+            g.fillRect (x - 0.5f, scale.getCentreY() - h * 0.5f, c == 0 ? 1.5f : 1.0f, h);
+        }
+        if (have)
+        {
+            const float x = scale.getX() + scale.getWidth() * juce::jlimit (0.0f, 1.0f, (cents + 50.0f) / 100.0f);
+            g.setColour ((inTune ? good : off).withAlpha (0.3f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, scale.getHeight() + 2).withCentre ({ x, scale.getCentreY() }), 3.0f);
+            g.setColour (inTune ? good : off);
+            g.fillRoundedRectangle (juce::Rectangle<float> (3.0f, scale.getHeight() + 2).withCentre ({ x, scale.getCentreY() }), 1.5f);
+        }
+    }
+private:
+    TrackPtr track;
+    float held = 0;
+    int heldFor = 0;
+    void timerCallback() override { repaint(); }
+};
+
 class TimelineView::TrackHeader : public juce::Component
 {
 public:
@@ -457,6 +561,30 @@ public:
         arm.onClick  = [this] { const juce::ScopedLock sl (owner.ctx.project.lock); track->armed = arm.getToggleState(); };
         if (track->type == Track::Type::Audio && ! track->isSubmix)
         {
+            addAndMakeVisible (monitorButton);
+            addAndMakeVisible (tunerButton);
+            addChildComponent (tunerStrip);
+            monitorButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+            tunerButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3ee07a));
+            monitorButton.setTooltip ("Monitor: hear the input live through this track");
+            tunerButton.setTooltip ("Tuner: the volume bar shows the note you play");
+            monitorButton.onClick = [this] { track->monitor = monitorButton.getToggleState(); };
+            tunerButton.onClick = [this]
+            {
+                const bool on = tunerButton.getToggleState();
+                if (on && track->tuner == nullptr)
+                {
+                    std::shared_ptr<juce::AudioProcessor> t (createBuiltinFx ("tuner").release());
+                    if (t != nullptr)
+                    {
+                        owner.ctx.engine.prepareProcessor (*t);
+                        const juce::ScopedLock sl (owner.ctx.project.lock);
+                        track->tuner = t;
+                    }
+                }
+                track->tunerOn = on;
+                showTuner (on);
+            };
             addAndMakeVisible (armMenu);
             armMenu.setColour (juce::TextButton::textColourOffId, theme::text);
             armMenu.setConnectedEdges (juce::Button::ConnectedOnLeft);
@@ -501,6 +629,12 @@ public:
         mute.setToggleState (track->mute, juce::dontSendNotification);
         solo.setToggleState (track->solo, juce::dontSendNotification);
         arm.setToggleState (track->armed, juce::dontSendNotification);
+        monitorButton.setToggleState (track->monitor.load(), juce::dontSendNotification);
+        if (tunerButton.getToggleState() != track->tunerOn.load())
+        {
+            tunerButton.setToggleState (track->tunerOn.load(), juce::dontSendNotification);
+            showTuner (track->tunerOn.load());
+        }
         // when automation is driving them, the controls follow it
         const float av = track->autoVolume.load(), ap = track->autoPan.load();
         if (! volume.isMouseButtonDown())
@@ -550,12 +684,26 @@ public:
             autoButton.setBounds (row.removeFromRight (24)); row.removeFromRight (3);   // between S and R
         }
         solo.setBounds (row.removeFromRight (24)); row.removeFromRight (3);
-        mute.setBounds (row.removeFromRight (24)); row.removeFromRight (6);
+        mute.setBounds (row.removeFromRight (24)); row.removeFromRight (3);
+        if (track->type == Track::Type::Audio && ! track->isSubmix)
+        {
+            monitorButton.setBounds (row.removeFromRight (24)); row.removeFromRight (3);
+            tunerButton.setBounds (row.removeFromRight (24));
+        }
+        row.removeFromRight (3);
         if (track->type == Track::Type::Instrument)
             instrumentPicker.setBounds (row.reduced (0, 2));
         pan.setBounds (mixRow.removeFromRight (24).expanded (0, 3));
         mixRow.removeFromRight (6);
         volume.setBounds (mixRow);
+        tunerStrip.setBounds (mixRow.expanded (0, 1));
+    }
+
+    // the tuner takes the volume bar's place while it's on
+    void showTuner (bool on)
+    {
+        volume.setVisible (! on);
+        tunerStrip.setVisible (on);
     }
 
     void paint (juce::Graphics& g) override
@@ -802,6 +950,8 @@ public:
     TrackPtr track;
     juce::TextButton mute { "M" }, solo { "S" }, arm { "R" };
     juce::TextButton armMenu { juce::String::fromUTF8 ("\xe2\x96\xbe") };   // audio tracks: record in mono or stereo, from which input
+    IconToggle monitorButton { IconToggle::Icon::Headphones }, tunerButton { IconToggle::Icon::Fork };   // audio tracks: hear the input, tune
+    TrackTunerStrip tunerStrip { track };
 
     void showRecordMenu()
     {

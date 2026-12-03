@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Renasound VERSION 0.27.0 LANGUAGES C CXX)
+project(Renasound VERSION 0.28.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,12 +63,14 @@ juce_add_gui_app(Renasound
 juce_generate_juce_header(Renasound)
 
 if(APPLE)
-    target_sources(Renasound PRIVATE Resources/RenasoundDocument.icns)
+    enable_language(OBJCXX)
+    target_sources(Renasound PRIVATE Resources/RenasoundDocument.icns Source/MacWindowWatch.mm)
     set_source_files_properties(Resources/RenasoundDocument.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 
 target_sources(Renasound PRIVATE
     Source/Main.cpp
+    Source/MacWindowWatchOther.cpp
     Source/Model.cpp
     Source/Effects.cpp
     Source/StudioEq.cpp

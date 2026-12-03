@@ -172,7 +172,8 @@ private:
     juce::ScopedMessageBox messageBox;
 
     void timerCallback() override;
-    juce::uint32 lastTimerMs = 0;   // a long gap between ticks: the Mac slept or the window was napping
+    juce::uint32 lastTimerMs = 0;
+    int healTick = 0, healBand = 0;   // the window redrawn a band at a time, in case macOS lost some of it   // a long gap between ticks: the Mac slept or the window was napping
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateTitle();
     void record();

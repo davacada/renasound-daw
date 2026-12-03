@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.28: live monitoring and a tuner on every audio track
+
+- **Monitor** (the headphones next to M): hear what's coming into the track's input live, through its effects, volume and pan, whether the song is playing or not. Use headphones, or a mic will feed back through the speakers. Projects always open with monitoring off.
+- **Tuner** (the tuning fork next to it): the track's volume bar turns into a tuner while it's on: the note you play on the left, and a needle that turns green when you're in tune (orange when sharp, red when flat). Click it again for the volume bar.
+
+## The window always draws completely
+
+- Fixed: on Mac, after RENASOUND had been open for a while, parts of the window could go blank (the logo, transport, buttons, tabs and keyboard), coming back only where the mouse passed. RENASOUND now redraws the whole window whenever macOS may have dropped its picture (uncovered, another display or Space, waking up, coming back to the front), and quietly redraws it a band at a time in the background, so anything lost comes back within a few seconds on its own.
+
 ## What's new in 0.27: presets in every effect
 
 - Every RENASOUND effect and instrument now comes with ready-made presets in the preset bar above it ("RENASOUND PRESETS"): EQs, compressors (Vocal, Bass Guitar, Kick & Snare, Premastering...), Bus Compressor, Limiter (Master CD, Very Hot...), Multiband, Punch, Noise Gate, De-esser, Auto-Tune, Voice Cleaner, Vocal Remover, Reverb, Delays, Shimmer, Widener, Chorus, Phaser, Rotary, Ring Mod, Gater, Amp, Bit Crusher, Sub Bass, Acid Bass, Kick Synth and Vocoder: 358 presets in all.

@@ -535,8 +535,20 @@ void MainComponent::timerCallback()
     // ticks come every 50 ms; a gap of over a second means the Mac slept or macOS paused the window
     // (App Nap). Its picture may be gone by then, so draw all of it again rather than only what changed.
     const auto nowMs = juce::Time::getMillisecondCounter();
-    if (lastTimerMs != 0 && nowMs - lastTimerMs > 1000) repaintEverything();
+    if (lastTimerMs != 0 && nowMs - lastTimerMs > 400) repaintEverything();
     lastTimerMs = nowMs;
+
+    // a safety net: macOS sometimes drops parts of the window's picture without telling us, and then only
+    // what changes gets drawn again. So keep redrawing the window a thin band at a time, top to bottom
+    // (all of it every 4 seconds); anything lost comes back within moments, at almost no cost.
+    if (++healTick >= 5 && getHeight() > 0)
+    {
+        healTick = 0;
+        constexpr int bands = 16;
+        const int h = (getHeight() + bands - 1) / bands;
+        repaint (0, healBand * h, getWidth(), h + 2);
+        healBand = (healBand + 1) % bands;
+    }
 
     // instrument tracks take the name of the instrument chosen for them (until renamed by hand)
     bool renamed = false;

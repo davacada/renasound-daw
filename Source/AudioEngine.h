@@ -178,6 +178,7 @@ private:
     juce::SpinLock previewLock;
 public:
     std::atomic<int> missedBlocks { 0 };   // blocks skipped because the project was being edited (for diagnostics)
+    void prepareProcessor (juce::AudioProcessor&);   // ready a processor for this device's rate and block size
 private:
     float lastOut[2] {};                    // last output sample, to fade out cleanly if a block is skipped
     bool needsFadeIn = false;
@@ -195,7 +196,6 @@ private:
     void captureLiveNotes (const juce::MidiBuffer&, double blockStartSec, int numSamples);
     void finishRecording();
     void allNotesOff();
-    void prepareProcessor (juce::AudioProcessor&);
     void processFx (FxSlot&, juce::AudioBuffer<float>&, juce::MidiBuffer&, int numSamples);
     void processChain (std::vector<FxPtr>&, juce::AudioBuffer<float>&, int numSamples);
 
@@ -204,6 +204,10 @@ private:
     double playheadSeconds = 0;
     bool playheadRunning = false;
     int maxBlock = 1024;
+    // the hardware input of the block being rendered (for monitoring and the track tuners)
+    const float* const* liveIn = nullptr;
+    int liveNumIn = 0;
+    const float* inputChannel (int hw) const;
 };
 
 } // namespace rs

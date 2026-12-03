@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "MacWindowWatch.h"
 #if JUCE_WINDOWS
  #define NOMINMAX
  #include <windows.h>
@@ -106,10 +107,14 @@ public:
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
             content->grabKeyboardFocus();
+            // macOS can throw the window's picture away (covered by other windows, another Space, display
+            // sleep); whenever it might have, draw all of it again
+            rs::watchWindowForRedraws (*this, [this] { if (content != nullptr) content->repaintEverything(); });
         }
 
         ~MainWindow() override
         {
+            rs::stopWatchingWindow (*this);
            #if JUCE_MAC
             juce::MenuBarModel::setMacMainMenu (nullptr);
            #else

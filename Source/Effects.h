@@ -101,6 +101,8 @@ std::unique_ptr<BuiltinFx> createAcidBass();
 std::unique_ptr<BuiltinFx> createMultiband();
 std::unique_ptr<BuiltinFx> createShimmer();
 std::unique_ptr<BuiltinFx> createTuner();
+// what a RENASOUND Tuner hears now: frequency and how clear the note is (0..1); false if `p` isn't a Tuner
+bool tunerReading (juce::AudioProcessor* p, float& hz, float& clarity);
 std::unique_ptr<BuiltinFx> createAnalyzer();
 std::unique_ptr<BuiltinFx> createVocalRemover();
 juce::AudioProcessorEditor* createFaceplate4 (BuiltinFx&);
