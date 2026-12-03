@@ -1,5 +1,6 @@
 #include "ClipOps.h"
 #include "AudioEngine.h"
+#include "AudioFit.h"
 
 namespace rs::clipops
 {
@@ -24,6 +25,288 @@ namespace
     {
         return n.endsWith (suffix) ? n.dropLastCharacters (suffix.length()) : n + suffix;
     }
+}
+
+namespace
+{
+    // the part of a clip that plays (pitch edits included), as a buffer
+    bool playedAudio (const Clip& c, juce::AudioBuffer<float>& out, double& sr)
+    {
+        const AudioData* d = c.getPlaybackAudio();
+        if (d == nullptr) return false;
+        sr = d->sampleRate;
+        const auto& src = d->buffer;
+        const int s0 = juce::jlimit (0, src.getNumSamples(), (int) std::lround (c.offsetSeconds * sr));
+        const int n = juce::jlimit (0, src.getNumSamples() - s0, (int) std::lround (c.lengthSeconds * sr));
+        if (n <= 0) return false;
+        out.setSize (2, n);
+        for (int ch = 0; ch < 2; ++ch) out.copyFrom (ch, 0, src, juce::jmin (ch, src.getNumChannels() - 1), s0, n);
+        return true;
+    }
+
+    // puts new audio in a clip (the whole file, from its start); keeps fades that still fit
+    bool replaceAudio (Project& p, Clip& c, const juce::AudioBuffer<float>& b, double sr, const juce::String& name)
+    {
+        const auto file = writeWav (b, sr, name);
+        auto data = file.existsAsFile() ? p.audioCache.load (file) : nullptr;
+        if (data == nullptr) return false;
+        const juce::ScopedLock sl (p.lock);
+        c.audio = data;
+        c.offsetSeconds = 0;
+        c.lengthSeconds = b.getNumSamples() / sr;
+        c.fadeInSeconds = juce::jmin (c.fadeInSeconds, c.lengthSeconds * 0.5);
+        c.fadeOutSeconds = juce::jmin (c.fadeOutSeconds, c.lengthSeconds * 0.5);
+        c.pitch = {};
+        c.pitchRendered = nullptr;
+        c.name = name;
+        return true;
+    }
+
+    juce::String base (const juce::String& name)
+    {
+        for (auto suffix : { " (stretched)", " (edited)", " (clean)", " (part)" })
+            if (name.endsWith (suffix)) return name.dropLastCharacters ((int) std::strlen (suffix));
+        return name;
+    }
+}
+
+bool stretch (Project& p, int clipId, double newLen)
+{
+    auto c = p.findClip (clipId);
+    if (c == nullptr || c->locked || c->type != Clip::Type::Audio || newLen <= 0.01) return false;
+    juce::AudioBuffer<float> b;
+    double sr = 44100;
+    if (! playedAudio (*c, b, sr)) return false;
+    AudioData src;
+    src.buffer = std::move (b);
+    src.sampleRate = sr;
+    auto out = audiofit::render (src, newLen / src.getLengthSeconds(), 0.0);
+    if (out == nullptr) return false;
+    const bool ok = replaceAudio (p, *c, out->buffer, out->sampleRate, base (c->name) + " (stretched)");
+    if (ok) p.changed();
+    return ok;
+}
+
+bool eraseRange (Project& p, int clipId, double from, double to, bool removeAndClose)
+{
+    auto c = p.findClip (clipId);
+    if (c == nullptr || c->locked || c->type != Clip::Type::Audio) return false;
+    juce::AudioBuffer<float> b;
+    double sr = 44100;
+    if (! playedAudio (*c, b, sr)) return false;
+    const int n = b.getNumSamples();
+    const int a = juce::jlimit (0, n, (int) std::lround (from * sr)), z = juce::jlimit (0, n, (int) std::lround (to * sr));
+    if (z - a < 16) return false;
+    const int fade = juce::jmin ((int) (0.005 * sr), (z - a) / 4);
+    if (removeAndClose)
+    {
+        if (a == 0 && z == n) return false;   // nothing would be left
+        juce::AudioBuffer<float> out (2, n - (z - a));
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            out.copyFrom (ch, 0, b, ch, 0, a);
+            out.copyFrom (ch, a, b, ch, z, n - z);
+        }
+        // a short crossfade at the join
+        const int xf = juce::jmin (fade, a, n - z);
+        for (int ch = 0; ch < 2 && xf > 0; ++ch)
+            for (int i = 0; i < xf; ++i)
+            {
+                const float t = (float) (i + 1) / (float) (xf + 1);
+                const float before = b.getSample (ch, a + i), after = b.getSample (ch, z + i);
+                out.setSample (ch, a + i, before * (1.0f - t) + after * t);
+            }
+        if (! replaceAudio (p, *c, out, sr, base (c->name) + " (edited)")) return false;
+    }
+    else
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = a; i < z; ++i)
+            {
+                float g = 0.0f;
+                if (i - a < fade) g = 1.0f - (float) (i - a) / (float) fade;
+                else if (z - i < fade) g = 1.0f - (float) (z - i) / (float) fade;
+                b.setSample (ch, i, b.getSample (ch, i) * g);
+            }
+        if (! replaceAudio (p, *c, b, sr, base (c->name) + " (edited)")) return false;
+    }
+    p.changed();
+    return true;
+}
+
+bool reduceNoise (Project& p, int clipId, float strength, double noiseFrom, double noiseTo, double from, double to)
+{
+    auto c = p.findClip (clipId);
+    if (c == nullptr || c->locked || c->type != Clip::Type::Audio) return false;
+    juce::AudioBuffer<float> b;
+    double sr = 44100;
+    if (! playedAudio (*c, b, sr)) return false;
+    const int n = b.getNumSamples();
+
+    constexpr int order = 11, N = 1 << order, hop = N / 4, bins = N / 2 + 1;
+    juce::dsp::FFT fft (order);
+    std::vector<float> win (N);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) N));   // sqrt-Hann both ways
+    const int frames = (n + N) / hop + 1;
+    auto frameStart = [&] (int f) { return f * hop - N; };
+
+    // ---- the noise's spectrum ----
+    std::vector<float> noise ((size_t) bins, 0.0f);
+    {
+        std::vector<float> buf ((size_t) N * 2);
+        std::vector<std::pair<float, int>> energy;
+        std::vector<std::vector<float>> mags;
+        const int nf0 = noiseTo > noiseFrom ? juce::jmax (0, (int) (noiseFrom * sr) / hop) : 0;
+        const int nf1 = noiseTo > noiseFrom ? juce::jmin (frames, (int) (noiseTo * sr) / hop + 1) : frames;
+        for (int f = nf0; f < nf1; ++f)
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            for (int i = 0; i < N; ++i)
+            {
+                const int s = frameStart (f) + i;
+                if (s >= 0 && s < n) buf[(size_t) i] = 0.5f * (b.getSample (0, s) + b.getSample (1, s)) * win[(size_t) i];
+            }
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            float e = 0;
+            for (int k = 0; k < bins; ++k) e += buf[(size_t) k] * buf[(size_t) k];
+            energy.push_back ({ e, (int) mags.size() });
+            mags.emplace_back (buf.begin(), buf.begin() + bins);
+        }
+        if (mags.empty()) return false;
+        // from a chosen part: all of it. By itself: the quietest tenth (but not dead silence)
+        std::sort (energy.begin(), energy.end());
+        int first = 0, count = (int) energy.size();
+        if (! (noiseTo > noiseFrom))
+        {
+            while (first < count - 1 && energy[(size_t) first].first < 1.0e-12f) ++first;
+            count = juce::jmax (1, (count - first) / 10);
+        }
+        else first = 0;
+        for (int i = first; i < first + count && i < (int) energy.size(); ++i)
+            for (int k = 0; k < bins; ++k) noise[(size_t) k] += mags[(size_t) energy[(size_t) i].second][(size_t) k];
+        for (auto& v : noise) v /= (float) count;
+    }
+
+    // ---- take it out: a smoothed spectral gate per channel ----
+    const float over = 1.0f + 3.0f * strength;                                  // how far above the noise counts as signal
+    const float floorGain = juce::Decibels::decibelsToGain (-8.0f - 24.0f * strength);
+    const int r0 = from >= 0 && to > from ? juce::jlimit (0, n, (int) (from * sr)) : 0;
+    const int r1 = from >= 0 && to > from ? juce::jlimit (0, n, (int) (to * sr)) : n;
+    juce::AudioBuffer<float> out (2, n);
+    out.clear();
+    std::vector<float> buf ((size_t) N * 2), gain ((size_t) bins), prevGain ((size_t) bins, 1.0f), sm ((size_t) bins);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        std::fill (prevGain.begin(), prevGain.end(), 1.0f);
+        for (int f = 0; f < frames; ++f)
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            for (int i = 0; i < N; ++i)
+            {
+                const int s = frameStart (f) + i;
+                if (s >= 0 && s < n) buf[(size_t) i] = b.getSample (ch, s) * win[(size_t) i];
+            }
+            fft.performRealOnlyForwardTransform (buf.data());
+            for (int k = 0; k < bins; ++k)
+            {
+                const float re = buf[(size_t) (2 * k)], im = buf[(size_t) (2 * k + 1)];
+                const float mag = std::sqrt (re * re + im * im);
+                const float nz = noise[(size_t) k] * over;
+                const float g = mag > 1.0e-9f ? (mag * mag) / (mag * mag + nz * nz) : 0.0f;   // Wiener-like
+                gain[(size_t) k] = g;
+            }
+            // smooth across frequency (no "musical" twinkles), then over time: quick to open, slower to close
+            for (int k = 0; k < bins; ++k)
+            {
+                float acc = 0; int cnt = 0;
+                for (int d = -2; d <= 2; ++d) if (k + d >= 0 && k + d < bins) { acc += gain[(size_t) (k + d)]; ++cnt; }
+                sm[(size_t) k] = acc / (float) cnt;
+            }
+            for (int k = 0; k < bins; ++k)
+            {
+                float g = sm[(size_t) k];
+                g = g > prevGain[(size_t) k] ? g : prevGain[(size_t) k] * 0.6f + g * 0.4f;
+                prevGain[(size_t) k] = g;
+                g = juce::jmax (floorGain, g);
+                buf[(size_t) (2 * k)] *= g;
+                buf[(size_t) (2 * k + 1)] *= g;
+            }
+            fft.performRealOnlyInverseTransform (buf.data());
+            for (int i = 0; i < N; ++i)
+            {
+                const int s = frameStart (f) + i;
+                if (s >= 0 && s < n) out.addSample (ch, s, buf[(size_t) i] * win[(size_t) i] * 0.5f);   // sqrt-Hann^2 at 75% overlap sums to 2
+            }
+        }
+    }
+    // only the chosen part changes (with short crossfades at its edges)
+    if (r0 > 0 || r1 < n)
+    {
+        const int xf = juce::jmin ((int) (0.01 * sr), (r1 - r0) / 4);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+            {
+                float t = 0;
+                if (i >= r0 && i < r1)
+                {
+                    t = 1;
+                    if (i - r0 < xf) t = (float) (i - r0) / (float) xf;
+                    else if (r1 - i < xf) t = (float) (r1 - i) / (float) xf;
+                }
+                out.setSample (ch, i, b.getSample (ch, i) * (1.0f - t) + out.getSample (ch, i) * t);
+            }
+    }
+    if (! replaceAudio (p, *c, out, sr, base (c->name) + " (clean)")) return false;
+    p.changed();
+    return true;
+}
+
+int newClipFromRange (Project& p, int clipId, double from, double to)
+{
+    TrackPtr owner;
+    auto c = p.findClip (clipId, &owner);
+    if (c == nullptr || owner == nullptr || c->type != Clip::Type::Audio) return -1;
+    juce::AudioBuffer<float> b;
+    double sr = 44100;
+    if (! playedAudio (*c, b, sr)) return -1;
+    const int n = b.getNumSamples();
+    const int a = from >= 0 && to > from ? juce::jlimit (0, n, (int) std::lround (from * sr)) : 0;
+    const int z = from >= 0 && to > from ? juce::jlimit (0, n, (int) std::lround (to * sr)) : n;
+    if (z - a < 16) return -1;
+    juce::AudioBuffer<float> part (2, z - a);
+    for (int ch = 0; ch < 2; ++ch) part.copyFrom (ch, 0, b, ch, a, z - a);
+    // the clip's fades, as they sound
+    const double len = c->lengthSeconds;
+    for (int i = 0; i < z - a; ++i)
+    {
+        const double t = (a + i) / sr;
+        float g = 1.0f;
+        if (c->fadeInSeconds > 0 && t < c->fadeInSeconds) g *= (float) std::sin (juce::MathConstants<double>::halfPi * t / c->fadeInSeconds);
+        if (c->fadeOutSeconds > 0 && len - t < c->fadeOutSeconds) g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, len - t) / c->fadeOutSeconds);
+        if (g < 1.0f) for (int ch = 0; ch < 2; ++ch) part.setSample (ch, i, part.getSample (ch, i) * g);
+    }
+    const bool whole = a == 0 && z == n;
+    const auto name = base (c->name) + (whole ? " (rendered)" : " (part)");
+    const auto file = writeWav (part, sr, name);
+    if (! file.existsAsFile()) return -1;
+
+    int index = 0;
+    for (int i = 0; i < (int) p.tracks.size(); ++i) if (p.tracks[(size_t) i] == owner) index = i;
+    auto t = p.addTrack (Track::Type::Audio);
+    {
+        const juce::ScopedLock sl (p.lock);
+        t->name = owner->name + (whole ? " (rendered)" : " (part)");
+        t->colour = owner->colour;
+        t->submixId = owner->submixId;
+        t->audioInput = owner->audioInput;
+        t->audioInputStereo = owner->audioInputStereo;
+    }
+    p.moveTrack (t->id, index + 1);
+    const double startBeat = c->startBeat + (a / sr) * p.bpm / 60.0;
+    auto nc = p.addAudioClip (t->id, file, startBeat);
+    if (nc == nullptr) return -1;
+    { const juce::ScopedLock sl (p.lock); nc->name = name; }
+    return nc->id;
 }
 
 int reverse (Project& p, const std::vector<int>& ids)

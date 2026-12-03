@@ -38,15 +38,16 @@ MainComponent::MainComponent()
     snapButton.setTooltip ("Snap to grid: clips, the playhead and the loop land on the grid. Hold Alt while dragging to place freely");
     snapButton.onClick = [this] { ctx.snapOn = snapButton.getToggleState(); gridBox.setEnabled (ctx.snapOn); };
     {
-        const std::pair<const char*, double> grids[] { { "Auto", 0.0 }, { "1 bar", -1.0 }, { "1/2", 2.0 }, { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 } };
+        const std::pair<const char*, double> grids[] { { "Auto", 0.0 }, { "1 bar", -1.0 }, { "1/2", 2.0 }, { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 },
+                                                     { "1/4T", 2.0 / 3.0 }, { "1/8T", 1.0 / 3.0 }, { "1/16T", 1.0 / 6.0 } };
         int id = 1;
         for (auto& [name, beats] : grids) gridBox.addItem (name, id++);
         gridBox.setSelectedId (1, juce::dontSendNotification);
-        gridBox.setTooltip ("Grid size (Auto follows the zoom)");
+        gridBox.setTooltip ("Grid size (Auto follows the zoom). T = triplets: three in the space of two");
         gridBox.onChange = [this]
         {
-            const double values[] { 0.0, -1.0, 2.0, 1.0, 0.5, 0.25, 0.125 };
-            const double v = values[juce::jlimit (0, 6, gridBox.getSelectedId() - 1)];
+            const double values[] { 0.0, -1.0, 2.0, 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0 };
+            const double v = values[juce::jlimit (0, 9, gridBox.getSelectedId() - 1)];
             ctx.gridBeats = v < 0 ? (double) project.beatsPerBar : v;
             timeline.repaint();
         };

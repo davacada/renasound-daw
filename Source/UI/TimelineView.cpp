@@ -5,6 +5,7 @@
 #include "DeviceWindow.h"
 #include "InsertList.h"
 #include "../Effects.h"
+#include "AudioEditMenus.h"
 
 namespace rs
 {
@@ -1134,11 +1135,17 @@ public:
         // grid
         const double first = std::floor (owner.xToBeat (0)), last = owner.xToBeat ((float) getWidth()) + 1;
         const double snap = owner.getGridStep();
-        for (double b = juce::jmax (0.0, first); b <= last; b += juce::jmax (snap, 0.25))
+        double step = juce::jmax (snap, 1.0 / 64.0);
+        while (step * owner.pixelsPerBeat < 6.0) step *= 2.0;
+        auto on = [] (double v, double unit) { const double q = v / unit; return std::abs (q - std::round (q)) < 1.0e-6; };
+        const double b0 = std::ceil (juce::jmax (0.0, first) / step - 1.0e-9) * step;
+        for (int k = 0; ; ++k)
         {
+            const double b = b0 + k * step;   // counted, not added up, so triplet lines stay exact
+            if (b > last) break;
             const float x = owner.beatToX (b);
-            const bool bar = std::fmod (b, (double) p.beatsPerBar) < 1.0e-6;
-            const bool beat = std::fmod (b, 1.0) < 1.0e-6;
+            const bool bar = on (b, (double) p.beatsPerBar);
+            const bool beat = on (b, 1.0);
             if (! bar && ! beat && owner.pixelsPerBeat < 60) continue;
             g.setColour (bar ? theme::gridBar : beat ? theme::grid : theme::grid.withAlpha (0.45f));
             g.drawVerticalLine ((int) x, 0, (float) getHeight());
@@ -1178,6 +1185,20 @@ public:
             g.setColour (theme::accent.withAlpha (0.5f));
             g.drawVerticalLine ((int) rx0, 0, (float) getHeight());
             g.drawVerticalLine ((int) rx1, 0, (float) getHeight());
+        }
+        if ((mode == Mode::StretchLeft || mode == Mode::StretchRight) && anchor != nullptr && stretchTrack >= 0)
+        {
+            // where the stretched clip will end up, and by how much
+            auto cb = getClipBounds (stretchTrack, *anchor);
+            const float x0 = owner.beatToX (stretchStart), x1 = owner.beatToX (stretchStart + stretchLen);
+            auto ghost = juce::Rectangle<float> (x0, cb.getY(), x1 - x0, cb.getHeight());
+            g.setColour (theme::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (ghost, 4.0f);
+            g.setColour (theme::accent);
+            g.drawRoundedRectangle (ghost, 4.0f, 2.0f);
+            const double origLen = anchor->lengthSeconds * owner.ctx.project.bpm / 60.0;
+            g.setFont (theme::font (12.0f, true));
+            g.drawText ("STRETCH " + juce::String (juce::roundToInt (stretchLen / origLen * 100.0)) + "%", ghost.reduced (6, 2).removeFromBottom (16), juce::Justification::bottomRight);
         }
         if (! marquee.isEmpty())
         {
@@ -1615,6 +1636,19 @@ public:
                 showClipMenu (h.clip, downBeat);
                 return;
             }
+            // Shift + drag an audio clip's edge: stretch it (warp) to a new length, keeping its pitch
+            if (e.mods.isShiftDown() && h.edge != Edge::None && h.clip->type == Clip::Type::Audio && ! h.clip->locked)
+            {
+                ctx.selectClip (h.clip->id);
+                anchor = h.clip;
+                mode = h.edge == Edge::Left ? Mode::StretchLeft : Mode::StretchRight;
+                const double spb = 60.0 / p.bpm;
+                stretchStart = h.clip->startBeat;
+                stretchLen = h.clip->lengthSeconds / spb;
+                stretchTrack = h.trackIndex;
+                owner.repaint();
+                return;
+            }
             if (e.mods.isShiftDown() || e.mods.isCommandDown())
             {
                 ctx.toggleClipSelection (h.clip->id);
@@ -1686,6 +1720,25 @@ public:
         const double snap = e.mods.isCommandDown() || e.mods.isCtrlDown() ? 0.0 : owner.getSnap();
         const double raw = owner.xToBeat ((float) e.x) - downBeat;
 
+        if (mode == Mode::StretchLeft || mode == Mode::StretchRight)
+        {
+            if (anchor == nullptr) return;
+            const double spb = 60.0 / p.bpm, origLen = anchor->lengthSeconds / spb, minLen = 0.125;
+            if (mode == Mode::StretchRight)
+            {
+                stretchStart = anchor->startBeat;
+                stretchLen = juce::jlimit (juce::jmax (minLen, origLen * 0.25), origLen * 4.0, ctx.snapBeat (anchor->startBeat + origLen + raw, snap) - anchor->startBeat);
+            }
+            else
+            {
+                const double end = anchor->startBeat + origLen;
+                const double ns = juce::jlimit (juce::jmax (0.0, end - origLen * 4.0), end - juce::jmax (minLen, origLen * 0.25), ctx.snapBeat (anchor->startBeat + raw, snap));
+                stretchStart = ns;
+                stretchLen = end - ns;
+            }
+            owner.repaint();
+            return;
+        }
         if (mode == Mode::Marquee)
         {
             marquee = juce::Rectangle<int> (e.getMouseDownPosition(), e.getPosition()).toFloat();
@@ -1789,6 +1842,28 @@ public:
             owner.ctx.project.changed();
             return;
         }
+        if ((mode == Mode::StretchLeft || mode == Mode::StretchRight) && anchor != nullptr)
+        {
+            const double spb = 60.0 / owner.ctx.project.bpm;
+            const double newSec = stretchLen * spb;
+            if (dragging && std::abs (newSec - anchor->lengthSeconds) > 0.005)
+            {
+                juce::MouseCursor::showWaitCursor();
+                if (clipops::stretch (owner.ctx.project, anchor->id, newSec))
+                {
+                    { const juce::ScopedLock sl (owner.ctx.project.lock); anchor->startBeat = stretchStart; }
+                    owner.ctx.project.changed();
+                    if (owner.ctx.notify)
+                        owner.ctx.notify ("Stretched to " + juce::String (stretchLen, 2) + " beats (" + juce::String (newSec, 2) + " s), same pitch");
+                }
+                juce::MouseCursor::hideWaitCursor();
+            }
+            dragging = false;
+            mode = Mode::None;
+            anchor = nullptr;
+            owner.repaint();
+            return;
+        }
         if (dragging && mode != Mode::Marquee) owner.ctx.project.changed();
         // a plain click on a clip also puts the playhead there (a click on empty space already does)
         if (! dragging && mode != Mode::Marquee && mode != Mode::None && ! e.mods.isAnyModifierKeyDown())
@@ -1889,7 +1964,7 @@ public:
 
         juce::PopupMenu m;
         m.addSectionHeader (many ? juce::String ((int) sel.size()) + " clips" : clip->name);
-        m.addItem (clip->type == Clip::Type::Midi ? "Edit notes" : "Edit pitch", [tv, id] { if (tv && tv->ctx.openEditor) tv->ctx.openEditor (id); });
+        m.addItem (clip->type == Clip::Type::Midi ? "Edit notes" : "Edit (pitch, warp, noise, parts)", [tv, id] { if (tv && tv->ctx.openEditor) tv->ctx.openEditor (id); });
         m.addItem (juce::String::fromUTF8 ("\xe2\x96\xb6  Play this clip"), [tv, id] { if (tv) tv->ctx.engine.playClip (id); });
         m.addSeparator();
         juce::PopupMenu::Item cut ("Cut");        cut.shortcutKeyDescription = key ("X"); cut.isEnabled = anyUnlocked; cut.action = [tv] { if (tv) tv->cutSelection(); };
@@ -1920,6 +1995,19 @@ public:
                 if (! tv || ! tv->ctx.fitClipToSong) return;
                 if (const auto what = tv->ctx.fitClipToSong (id, false); what.isNotEmpty() && tv->ctx.notify) tv->ctx.notify (what);
             });
+        if (clip->type == Clip::Type::Audio && ! many)
+        {
+            m.addSubMenu ("Warp (stretch, same pitch)", audioedit::warpMenu (ctx, id), ! clip->locked);
+            m.addSubMenu ("Noise reduction", audioedit::noiseMenu (ctx, id, 0, 0), ! clip->locked);
+            m.addItem ("Render to a new clip", [tv, id]
+            {
+                if (! tv) return;
+                tv->ctx.project.beginEdit();
+                const int nid = clipops::newClipFromRange (tv->ctx.project, id, -1, -1);
+                if (nid >= 0) tv->ctx.selectClip (nid);
+                if (tv->ctx.notify) tv->ctx.notify (nid >= 0 ? "Rendered to a new track below" : "Couldn't render that clip");
+            });
+        }
         if (clip->type == Clip::Type::Audio)
             m.addItem ("Make an instrument from this sound...", ! many, false, [tv, id]
             {
@@ -2019,7 +2107,9 @@ public:
     juce::Rectangle<float> marquee;
 
 private:
-    enum class Mode { None, Move, TrimLeft, TrimRight, Marquee };
+    enum class Mode { None, Move, TrimLeft, TrimRight, Marquee, StretchLeft, StretchRight };
+    double stretchStart = 0, stretchLen = 0;   // Shift-dragging an edge: the stretched clip, in beats
+    int stretchTrack = -1;
     struct Orig { ClipPtr clip; double start, offset, lenSec, lenBeats; std::vector<MidiNote> notes; int trackIndex; int lane = 0; };
     TimelineView& owner;
     Mode mode = Mode::None;

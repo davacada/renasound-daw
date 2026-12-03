@@ -29,13 +29,22 @@ public:
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
     void zoomAround (double factor, float xInNotes);
     bool keyPressed (const juce::KeyPress&) override;
+    void paintOverChildren (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+
+    // a part of the clip chosen on the waveform (seconds into the file; selA < 0: none)
+    double selA = -1, selB = -1;
+    bool hasSelection() const { return clip != nullptr && selA >= 0 && selB - selA > 0.005; }
 
     // geometry shared with the inner views
     double pxPerSec = 120.0;
     double scrollX = 0;     // px from the clip's first visible sample
     int scrollY = 0;
     int noteH = 16;
-    static constexpr int keysWidth = 56, toolbarH = 40, waveH = 44, rulerH = 18;
+    static constexpr int keysWidth = 56, toolbarH = 40, editBarH = 34, waveH = 60, rulerH = 18;
 
     double viewStartSec() const { return clip != nullptr ? clip->offsetSeconds : 0.0; }
     float secToX (double sec) const  { return (float) ((sec - viewStartSec()) * pxPerSec - scrollX); }
@@ -67,6 +76,16 @@ private:
     EditorRuler ruler { ctx };
     IconButton playClip { "Play clip", IconButton::Icon::Play };
     bool sliderEditOpen = false;
+
+    // second row: warp, noise reduction, and what to do with the selected part
+    juce::TextButton warpButton { "Warp" }, noiseButton { "Noise reduction" }, silenceButton { "Silence" },
+                     removeButton { "Remove" }, newClipButton { "Render to new clip" }, clearSelButton { "Clear selection" };
+    juce::Label selLabel;
+    bool selecting = false;
+    double selDown = 0;
+    juce::Rectangle<int> waveArea() const;
+    void afterAudioEdit();        // the clip's audio changed: start over with the new sound
+    void updateSelectionControls();
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void scrollBarMoved (juce::ScrollBar*, double) override;

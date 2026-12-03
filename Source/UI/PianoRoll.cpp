@@ -124,9 +124,13 @@ public:
         const int bpb = owner.ctx.project.beatsPerBar;
         const double last = xToBeat ((float) getWidth()) + 1;
         const double step = owner.snap * std::pow (2.0, std::ceil (std::log2 (juce::jmax (1.0, 6.0 / (owner.snap * owner.pixelsPerBeat)))));
-        for (double b = juce::jmax (0.0, std::floor (xToBeat (0))); b <= last; b += step)
+        auto on = [] (double v, double unit) { const double q = v / unit; return std::abs (q - std::round (q)) < 1.0e-6; };
+        const double b0 = juce::jmax (0.0, std::floor (xToBeat (0)));
+        for (int k = 0; ; ++k)
         {
-            const bool bar = std::fmod (b, (double) bpb) < 1.0e-6, beat = std::fmod (b, 1.0) < 1.0e-6;
+            const double b = b0 + k * step;   // counted, not added up, so triplet lines stay exact
+            if (b > last) break;
+            const bool bar = on (b, (double) bpb), beat = on (b, 1.0);
             g.setColour (bar ? theme::gridBar.brighter (0.2f) : beat ? theme::gridBar : theme::grid);
             g.drawVerticalLine ((int) beatToX (b), 0, (float) getHeight());
         }
@@ -542,7 +546,8 @@ public:
 
         const juce::String scope = hasSel ? " selected" : " all";
         juce::PopupMenu q;
-        for (auto [name, grid] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 } })
+        for (auto [name, grid] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 },
+                                   { "1/4 triplets", 2.0 / 3.0 }, { "1/8 triplets", 1.0 / 3.0 }, { "1/16 triplets", 1.0 / 6.0 } })
             q.addItem (juce::String ("Starts to ") + name, hasNotes, false, act ([grid] (Grid& g) { g.quantize (grid, false); }));
         q.addSeparator();
         q.addItem ("Starts and lengths to the grid", hasNotes, false, act ([] (Grid& g) { g.quantize (g.owner.snap, true); }));
@@ -583,7 +588,8 @@ public:
         m.addSubMenu ("Tool", tools);
         juce::PopupMenu grid;
         int id = 1;
-        for (auto [name, val] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 } })
+        for (auto [name, val] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 },
+                                  { "1/4 triplets", 2.0 / 3.0 }, { "1/8 triplets", 1.0 / 3.0 }, { "1/16 triplets", 1.0 / 6.0 } })
         {
             const int boxId = id++;
             grid.addItem (name, true, juce::approximatelyEqual (owner.snap, val), act ([boxId] (Grid& g) { g.owner.snapBox.setSelectedId (boxId); }));
@@ -698,10 +704,13 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
     snapBox.addItem ("Grid 1/8", 2);
     snapBox.addItem ("Grid 1/16", 3);
     snapBox.addItem ("Grid 1/32", 4);
+    snapBox.addItem ("Grid 1/4 triplets", 5);
+    snapBox.addItem ("Grid 1/8 triplets", 6);
+    snapBox.addItem ("Grid 1/16 triplets", 7);
     snapBox.setSelectedId (3, juce::dontSendNotification);
     snapBox.onChange = [this]
     {
-        static const double values[] = { 1.0, 0.5, 0.25, 0.125 };
+        static const double values[] = { 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0 };
         snap = values[snapBox.getSelectedId() - 1];
         repaint();
     };

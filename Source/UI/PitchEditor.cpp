@@ -1,4 +1,5 @@
 #include "PitchEditor.h"
+#include "AudioEditMenus.h"
 
 namespace rs
 {
@@ -373,6 +374,51 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
     vScroll.addListener (this);
     hScroll.setAutoHide (false);
 
+    // ---- the edit row ----
+    for (auto* b : { &warpButton, &noiseButton, &silenceButton, &removeButton, &newClipButton, &clearSelButton })
+        addAndMakeVisible (b);
+    addAndMakeVisible (selLabel);
+    selLabel.setFont (theme::font (12.0f, true));
+    selLabel.setColour (juce::Label::textColourId, theme::textDim);
+    warpButton.setTooltip ("Stretch the clip to a tempo or a length, keeping its pitch (or Shift + drag a clip's edge in the timeline)");
+    noiseButton.setTooltip ("Take out hiss, hum and background noise. Select a part with only the noise first for the best result");
+    silenceButton.setTooltip ("Make the selected part silent");
+    removeButton.setTooltip ("Cut the selected part out; the rest closes up");
+    warpButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        audioedit::warpMenu (ctx, clip->id, [sp = juce::Component::SafePointer<PitchEditor> (this)] { if (sp) sp->afterAudioEdit(); })
+            .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&warpButton));
+    };
+    noiseButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        const double a = hasSelection() ? selA - clip->offsetSeconds : 0, b = hasSelection() ? selB - clip->offsetSeconds : 0;
+        audioedit::noiseMenu (ctx, clip->id, a, b, [sp = juce::Component::SafePointer<PitchEditor> (this)] { if (sp) sp->afterAudioEdit(); })
+            .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&noiseButton));
+    };
+    auto onPart = [this] (bool remove)
+    {
+        if (! hasSelection()) return;
+        const int id = clip->id;
+        const double a = selA - clip->offsetSeconds, b = selB - clip->offsetSeconds;
+        audioedit::run (ctx, [this, id, a, b, remove] { return clipops::eraseRange (ctx.project, id, a, b, remove); },
+                        remove ? "Part removed" : "Part silenced", [this] { selA = selB = -1; afterAudioEdit(); });
+    };
+    silenceButton.onClick = [onPart] { onPart (false); };
+    removeButton.onClick = [onPart] { onPart (true); };
+    newClipButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        const bool part = hasSelection();
+        const double a = part ? selA - clip->offsetSeconds : -1, b = part ? selB - clip->offsetSeconds : -1;
+        ctx.project.beginEdit();
+        const int nid = clipops::newClipFromRange (ctx.project, clip->id, a, b);
+        if (ctx.notify) ctx.notify (nid >= 0 ? juce::String (part ? "The selected part is" : "The clip is") + " on a new track below" : juce::String ("Couldn't render that"));
+    };
+    clearSelButton.onClick = [this] { selA = selB = -1; updateSelectionControls(); repaint(); };
+    updateSelectionControls();
+
     addAndMakeVisible (title);
     title.setFont (theme::font (14.0f, true));
     addAndMakeVisible (status);
@@ -495,7 +541,9 @@ void PitchEditor::showClip (int clipId)
             scrollY = juce::jmax (0, (int) (midiToY ((lo + hi) * 0.5f) + (float) scrollY) - notesView->getHeight() / 2);
         }
     }
+    if (! same) selA = selB = -1;
     refreshControls();
+    updateSelectionControls();
     updateScrollBars();
     repaint();
 }
@@ -594,6 +642,16 @@ void PitchEditor::resized()
 {
     auto r = getLocalBounds();
     auto bar = r.removeFromTop (toolbarH).reduced (8, 7);
+    {
+        auto row = r.removeFromTop (editBarH).reduced (8, 4);
+        warpButton.setBounds (row.removeFromLeft (70));         row.removeFromLeft (6);
+        noiseButton.setBounds (row.removeFromLeft (130));       row.removeFromLeft (18);
+        selLabel.setBounds (row.removeFromLeft (250));          row.removeFromLeft (6);
+        silenceButton.setBounds (row.removeFromLeft (76));      row.removeFromLeft (6);
+        removeButton.setBounds (row.removeFromLeft (76));       row.removeFromLeft (6);
+        newClipButton.setBounds (row.removeFromLeft (150));     row.removeFromLeft (6);
+        clearSelButton.setBounds (row.removeFromLeft (120));
+    }
     playClip.setBounds (bar.removeFromLeft (34));
     bar.removeFromLeft (8);
     abButton.setBounds (bar.removeFromRight (52));     bar.removeFromRight (6);
@@ -621,10 +679,14 @@ void PitchEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::panel);
 
-    // waveform overview along the bottom
-    auto wave = getLocalBounds().withTrimmedBottom (12).removeFromBottom (waveH).withTrimmedLeft (keysWidth).withTrimmedRight (12);
+    // waveform overview along the bottom (drag on it to select a part)
+    auto wave = waveArea();
     g.setColour (theme::bg);
     g.fillRect (wave);
+    g.setColour (theme::textDim.withAlpha (0.7f));
+    g.setFont (theme::font (10.0f, true));
+    g.drawFittedText ("DRAG TO\nSELECT", getLocalBounds().withTrimmedBottom (12).removeFromBottom (waveH).removeFromLeft (keysWidth).reduced (4, 0),
+                      juce::Justification::centred, 2);
     if (clip == nullptr || clip->audio == nullptr) return;
     const auto& peaks = clip->audio->peaks;
     const int numPeaks = (int) peaks.size() / 2;
@@ -733,6 +795,106 @@ void PitchEditor::timerCallback()
     }
     if (status.getText() != s) status.setText (s, juce::dontSendNotification);
     if (clip != nullptr && (ctx.engine.isPlaying() || s.isNotEmpty())) notesView->repaint();
+}
+
+// =============================================================================
+//  Selecting a part on the waveform
+// =============================================================================
+juce::Rectangle<int> PitchEditor::waveArea() const
+{
+    return getLocalBounds().withTrimmedBottom (12).removeFromBottom (waveH).withTrimmedLeft (keysWidth).withTrimmedRight (12);
+}
+
+void PitchEditor::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (waveArea().contains (e.getPosition()) && clip != nullptr ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::NormalCursor);
+}
+
+void PitchEditor::mouseDown (const juce::MouseEvent& e)
+{
+    selecting = false;
+    if (clip == nullptr || ! waveArea().contains (e.getPosition())) return;
+    const auto wave = waveArea();
+    const double s = juce::jlimit (clip->offsetSeconds, clip->offsetSeconds + clip->lengthSeconds, xToSec ((float) (e.x - wave.getX())));
+    if (e.mods.isShiftDown() && hasSelection())
+        selDown = std::abs (s - selA) < std::abs (s - selB) ? selB : selA;   // extend the selection
+    else
+        selDown = s;
+    selecting = true;
+    selA = juce::jmin (selDown, s);
+    selB = juce::jmax (selDown, s);
+    updateSelectionControls();
+    repaint();
+}
+
+void PitchEditor::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! selecting || clip == nullptr) return;
+    const auto wave = waveArea();
+    const double s = juce::jlimit (clip->offsetSeconds, clip->offsetSeconds + clip->lengthSeconds, xToSec ((float) (e.x - wave.getX())));
+    selA = juce::jmin (selDown, s);
+    selB = juce::jmax (selDown, s);
+    updateSelectionControls();
+    repaint();
+}
+
+void PitchEditor::mouseUp (const juce::MouseEvent& e)
+{
+    if (selecting && e.getDistanceFromDragStart() < 3 && ! e.mods.isShiftDown())
+    {
+        // a click: no selection, and the playhead goes there
+        selA = selB = -1;
+        if (clip != nullptr)
+        {
+            const double spb = 60.0 / ctx.project.bpm;
+            ctx.engine.setPositionBeats (clip->startBeat + (selDown - clip->offsetSeconds) / spb);
+        }
+        updateSelectionControls();
+        repaint();
+    }
+    selecting = false;
+}
+
+void PitchEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! hasSelection()) return;
+    // the selected part, over the notes and the waveform
+    const auto wave = waveArea();
+    const float x0 = (float) wave.getX() + secToX (selA), x1 = (float) wave.getX() + secToX (selB);
+    auto area = juce::Rectangle<float> (x0, (float) notesView->getY(), x1 - x0, (float) (wave.getBottom() - notesView->getY()))
+                    .getIntersection (juce::Rectangle<float> ((float) wave.getX(), 0, (float) wave.getWidth(), (float) getHeight()));
+    if (area.isEmpty()) return;
+    g.setColour (theme::accent.withAlpha (0.12f));
+    g.fillRect (area);
+    g.setColour (theme::accent.withAlpha (0.9f));
+    if (x0 >= area.getX()) g.drawVerticalLine ((int) x0, area.getY(), area.getBottom());
+    if (x1 <= area.getRight()) g.drawVerticalLine ((int) x1, area.getY(), area.getBottom());
+}
+
+void PitchEditor::updateSelectionControls()
+{
+    const bool sel = hasSelection();
+    silenceButton.setEnabled (sel);
+    removeButton.setEnabled (sel);
+    clearSelButton.setEnabled (sel);
+    const bool audio = clip != nullptr && ! clip->locked;
+    warpButton.setEnabled (audio);
+    noiseButton.setEnabled (audio);
+    newClipButton.setEnabled (clip != nullptr);
+    newClipButton.setButtonText (sel ? "Part to new clip" : "Render to new clip");
+    auto fmt = [] (double sec) { return juce::String ((int) (sec / 60)) + ":" + juce::String (std::fmod (sec, 60.0), 2).paddedLeft ('0', 5); };
+    selLabel.setText (sel ? "Selected  " + fmt (selA - clip->offsetSeconds) + " - " + fmt (selB - clip->offsetSeconds)
+                            + "  (" + juce::String (selB - selA, 2) + " s)"
+                          : juce::String ("Drag on the waveform to select a part"), juce::dontSendNotification);
+}
+
+void PitchEditor::afterAudioEdit()
+{
+    if (clip == nullptr) return;
+    const int id = clip->id;
+    clip = nullptr;          // a fresh look at the new sound
+    showClip (id);
+    updateSelectionControls();
 }
 
 } // namespace rs

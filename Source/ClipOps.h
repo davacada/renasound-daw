@@ -18,6 +18,25 @@ int reverse (Project&, const std::vector<int>& clipIds);
 // Returns the ids of the joined clips.
 std::vector<int> join (Project&, const std::vector<int>& clipIds);
 
+// ---- audio clip editing (each renders a new file next to the recordings; the original file is kept) ----
+
+// Time-stretches an audio clip to a new length in seconds, keeping its pitch (warp). Pitch edits are baked in.
+bool stretch (Project&, int clipId, double newLengthSeconds);
+
+// What happens to part of an audio clip. `from` / `to` are seconds from the clip's start.
+//   Silence: that part goes quiet (short fades so it doesn't click)
+//   Remove:  that part is cut out and the rest closes the gap
+bool eraseRange (Project&, int clipId, double from, double to, bool removeAndClose);
+
+// Noise reduction: learns the noise from `noiseFrom..noiseTo` (seconds from the clip's start; a part with
+// only the hiss or hum in it), or by itself from the quietest moments if that's empty; then takes it out of
+// the clip (or only out of `from..to` if given). strength: 0..1
+bool reduceNoise (Project&, int clipId, float strength, double noiseFrom, double noiseTo, double from = -1, double to = -1);
+
+// A new clip with part of a clip (or all of it), as it plays: pitch edits and fades included. It goes on a new
+// audio track right below, at the same place in the song. Returns the new clip's id (or -1).
+int newClipFromRange (Project&, int clipId, double from, double to);
+
 // Copies of clips with the track they came from, positioned relative to the earliest one
 struct Clipboard
 {

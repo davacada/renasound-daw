@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.29: warp, noise reduction, editing parts of a clip, triplets
+
+- **Warp by dragging**: hold Shift and drag either edge of an audio clip to stretch it to a new length (a new tempo), keeping its pitch. A frame shows where it will end and by how much.
+- **Warp menu** (in the audio editor and a clip's right-click menu): fit to the song's tempo, stretch from a tempo you know, to exactly 1-16 bars, twice as long, half as long, or 2/3 (a triplet feel).
+- **Noise reduction** (audio editor and clip menu): Light, Medium or Strong. Select a part with only the noise in it first (the hiss before you start singing, say) and it learns that noise; otherwise it finds it in the quiet parts.
+- **Edit part of a clip**: in the audio editor, drag on the waveform along the bottom to select a part (Shift-click to extend it), then Silence it, Remove it (the rest closes up), or make it a new clip. Noise reduction learns from the selection.
+- **Render to a new clip**: the clip (or the selected part) as it plays, with pitch edits and fades, on a new audio track right below.
+- **Triplets**: 1/4T, 1/8T and 1/16T in the grid (timeline and piano roll), and quantize to triplets.
+
 ## What's new in 0.28: live monitoring and a tuner on every audio track
 
 - **Monitor** (the headphones next to M): hear what's coming into the track's input live, through its effects, volume and pan, whether the song is playing or not. Use headphones, or a mic will feed back through the speakers. Projects always open with monitoring off.

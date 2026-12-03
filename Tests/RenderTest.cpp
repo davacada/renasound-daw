@@ -241,6 +241,67 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--clipedits")
+    {
+        // stretch, erase / remove a part, noise reduction, a new clip from a part
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        project.bpm = 120;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs-clipedits");
+        dir.createDirectory();
+        auto f = dir.getChildFile ("tone_noise.wav");
+        const double sr = 48000; const int n = (int) (sr * 4);
+        juce::AudioBuffer<float> b (2, n);
+        juce::Random rnd (7);
+        for (int i = 0; i < n; ++i)
+        {
+            const float tone = (i > sr && i < sr * 3) ? 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / sr) : 0.0f;
+            const float hiss = 0.02f * (rnd.nextFloat() * 2 - 1);
+            b.setSample (0, i, tone + hiss); b.setSample (1, i, tone + hiss);
+        }
+        f.deleteFile();
+        { juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+          auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24)); w->writeFromAudioSampleBuffer (b, 0, n); }
+        auto t = project.addTrack (rs::Track::Type::Audio);
+        auto rmsOf = [] (const rs::Clip& c, double a, double z)
+        {
+            auto& buf = c.audio->buffer; const double r = c.audio->sampleRate;
+            return juce::Decibels::gainToDecibels (buf.getRMSLevel (0, (int) (a * r), (int) ((z - a) * r)));
+        };
+        bool ok = true;
+        // noise reduction, learning from the first half second (hiss only)
+        auto c1 = project.addAudioClip (t->id, f, 0);
+        const float before = rmsOf (*c1, 0.2, 0.9), toneBefore = rmsOf (*c1, 1.5, 2.5);
+        ok &= rs::clipops::reduceNoise (project, c1->id, 0.7f, 0.0, 0.9);
+        const float after = rmsOf (*c1, 0.2, 0.9), toneAfter = rmsOf (*c1, 1.5, 2.5);
+        std::cout << "noise: hiss " << before << " -> " << after << " dB, tone " << toneBefore << " -> " << toneAfter << " dB\n";
+        ok &= after < before - 12 && std::abs (toneAfter - toneBefore) < 1.5f;
+        // automatic noise profile
+        auto c1b = project.addAudioClip (t->id, f, 20);
+        ok &= rs::clipops::reduceNoise (project, c1b->id, 0.5f, 0, 0);
+        std::cout << "noise (auto): hiss " << rmsOf (*c1b, 0.2, 0.9) << " dB, tone " << rmsOf (*c1b, 1.5, 2.5) << " dB\n";
+        // stretch to 6 s
+        auto c2 = project.addAudioClip (t->id, f, 40);
+        ok &= rs::clipops::stretch (project, c2->id, 6.0);
+        std::cout << "stretch: " << c2->lengthSeconds << " s (want 6), tone " << rmsOf (*c2, 2.0, 4.0) << " dB\n";
+        ok &= std::abs (c2->lengthSeconds - 6.0) < 0.05;
+        // silence 1.5..2.5, then remove 0..1
+        auto c3 = project.addAudioClip (t->id, f, 60);
+        ok &= rs::clipops::eraseRange (project, c3->id, 1.5, 2.5, false);
+        std::cout << "silence: " << rmsOf (*c3, 1.6, 2.4) << " dB (want very low), length " << c3->lengthSeconds << "\n";
+        ok &= rmsOf (*c3, 1.6, 2.4) < -80 && std::abs (c3->lengthSeconds - 4.0) < 0.01;
+        ok &= rs::clipops::eraseRange (project, c3->id, 0.0, 1.0, true);
+        std::cout << "remove: length " << c3->lengthSeconds << " (want 3)\n";
+        ok &= std::abs (c3->lengthSeconds - 3.0) < 0.01;
+        // a new clip from 1..2 s of c2
+        const int tracksBefore = (int) project.tracks.size();
+        const int id = rs::clipops::newClipFromRange (project, c2->id, 1.0, 2.0);
+        auto nc = project.findClip (id);
+        std::cout << "new clip: " << (nc ? nc->lengthSeconds : -1) << " s at beat " << (nc ? nc->startBeat : -1) << " (want 1 s at 42), tracks " << tracksBefore << " -> " << project.tracks.size() << "\n";
+        ok &= nc != nullptr && std::abs (nc->lengthSeconds - 1.0) < 0.01 && std::abs (nc->startBeat - 42.0) < 0.01;
+        std::cout << (ok ? "OK" : "FAILED") << "\n";
+        return ok ? 0 : 1;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--clipops")
     {
         rs::AudioCache cache;
