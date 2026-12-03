@@ -456,6 +456,57 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--checkpresets")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        juce::StringArray ids;
+        for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        int bad = 0, total = 0, none = 0;
+        for (auto& id : ids)
+        {
+            auto fx = rs::createBuiltinFx (id);
+            if (! fx) continue;
+            const auto& list = rs::factoryPresets (id);
+            if (list.empty()) { std::cout << "no presets: " << id << "\n"; ++none; }
+            for (auto& pr : list)
+            {
+                ++total;
+                for (auto& [pid, v] : pr.values)
+                {
+                    auto* r = dynamic_cast<juce::RangedAudioParameter*> (fx->state.getParameter (pid));
+                    if (r == nullptr) { std::cout << id << " / " << pr.name << ": no parameter " << pid << "\n"; ++bad; continue; }
+                    auto rg = r->getNormalisableRange();
+                    if (v < rg.start - 1e-4f || v > rg.end + 1e-4f) { std::cout << id << " / " << pr.name << ": " << pid << "=" << v << " out of " << rg.start << ".." << rg.end << "\n"; ++bad; }
+                }
+            }
+        }
+        std::cout << total << " presets, " << bad << " problems, " << none << " devices without presets\n";
+        return bad == 0 ? 0 : 1;
+    }
+    if (argc >= 2 && juce::String (argv[1]) == "--params")
+    {
+        // every built-in device's parameters, for writing presets
+        juce::ScopedJuceInitialiser_GUI gui;
+        juce::StringArray ids;
+        for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler" }) ids.add (id);
+        for (auto& id : ids)
+        {
+            auto fx = rs::createBuiltinFx (id);
+            if (! fx) continue;
+            std::cout << id << " (" << (int) rs::factoryPresets (id).size() << " presets):";
+            for (auto* p : fx->getParameters())
+                if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (p))
+                {
+                    std::cout << " " << r->getParameterID();
+                    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (r)) std::cout << "[" << c->choices.joinIntoString ("|") << "]=" << c->getIndex();
+                    else { auto rg = r->getNormalisableRange(); std::cout << "(" << rg.start << ".." << rg.end << "=" << r->convertFrom0to1 (r->getDefaultValue()) << ")"; }
+                }
+            std::cout << "\n";
+        }
+        return 0;
+    }
     if (argc >= 4 && juce::String (argv[1]) == "--sfzdemo")
     {
         // a short piece on an SFZ instrument: arpeggios over the whole range, chords, the sustain pedal

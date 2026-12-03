@@ -6,6 +6,11 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.27: presets in every effect
+
+- Every RENASOUND effect and instrument now comes with ready-made presets in the preset bar above it ("RENASOUND PRESETS"): EQs, compressors (Vocal, Bass Guitar, Kick & Snare, Premastering...), Bus Compressor, Limiter (Master CD, Very Hot...), Multiband, Punch, Noise Gate, De-esser, Auto-Tune, Voice Cleaner, Vocal Remover, Reverb, Delays, Shimmer, Widener, Chorus, Phaser, Rotary, Ring Mod, Gater, Amp, Bit Crusher, Sub Bass, Acid Bass, Kick Synth and Vocoder: 358 presets in all.
+- RENASYNTH's 64 sounds are in its preset bar too (and the arrows step through them).
+
 ## What's new in 0.26: guitar and bass pedals
 
 A new **Guitar & Bass** group in the effects menu (with the Amp), every pedal with its own presets:

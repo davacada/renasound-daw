@@ -2,6 +2,7 @@
 #include "DeviceWindow.h"
 #include "../RecordedInstruments.h"
 #include "../FactoryPresets.h"
+#include "../SynthFx.h"
 #include "../MultiSampler.h"
 #include "../Drums.h"
 
@@ -559,9 +560,21 @@ private:
     const std::vector<FactoryPreset>& factory() const
     {
         static const std::vector<FactoryPreset> none;
+        if (isSynth())
+        {
+            // RENASYNTH's sounds, by name (they load through the synth itself)
+            static const std::vector<FactoryPreset> sounds = []
+            {
+                std::vector<FactoryPreset> v;
+                for (auto& pi : getSynthPatches()) v.push_back ({ pi.category + ": " + pi.name, {} });
+                return v;
+            }();
+            return sounds;
+        }
         if (auto* fx = dynamic_cast<BuiltinFx*> (&proc)) return factoryPresets (fx->getFxId());
         return none;
     }
+    bool isSynth() const { auto* fx = dynamic_cast<BuiltinFx*> (&proc); return fx != nullptr && fx->getFxId() == "synth"; }
     std::unique_ptr<juce::AlertWindow> prompt;
 
     void refresh()
@@ -598,7 +611,8 @@ private:
     void loadFactory (int index)
     {
         ctx.project.beginEdit();
-        applyFactoryPreset (proc, factory()[(size_t) index]);
+        if (isSynth()) loadSynthPatch (&proc, index);
+        else applyFactoryPreset (proc, factory()[(size_t) index]);
         ctx.project.dirty = true;
         current = factory()[(size_t) index].name;
         currentFactory = index;

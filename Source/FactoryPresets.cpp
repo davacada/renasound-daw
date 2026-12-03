@@ -179,6 +179,235 @@ namespace
         { "Bass Punch",          { { "b1", 5 }, { "b2", 2 }, { "b3", -3 }, { "b5", 3 }, { "b6", 2 } } },
         { "Telephone",           { { "b1", -15 }, { "b2", -10 }, { "b4", 8 }, { "b5", 6 }, { "b6", -6 }, { "b7", -15 } } } };
 
+    // ================= every other RENASOUND device =================
+    // ---- EQ ----
+    const std::vector<P> eq {
+        { "Full Reset",          { } },
+        { "More Air",            { { "highFreq", 10000 }, { "highGain", 4.5f } } },
+        { "Warm Vocal",          { { "lowCut", 90 }, { "lowFreq", 200 }, { "lowGain", 2 }, { "midFreq", 3000 }, { "midGain", -2 }, { "midQ", 1.2f }, { "highFreq", 9000 }, { "highGain", 1.5f } } },
+        { "Radio",               { { "lowCut", 400 }, { "midFreq", 1800 }, { "midGain", 6 }, { "midQ", 1.0f }, { "highCut", 4000 } } },
+        { "Punchy Mix",          { { "lowFreq", 80 }, { "lowGain", 3 }, { "midFreq", 350 }, { "midGain", -2.5f }, { "midQ", 1.0f }, { "highFreq", 8000 }, { "highGain", 2 } } },
+        { "Boomer",              { { "lowFreq", 70 }, { "lowGain", 7 }, { "midFreq", 250 }, { "midGain", -3 } } },
+        { "Kick Click",          { { "lowCut", 30 }, { "lowFreq", 60 }, { "lowGain", 4 }, { "midFreq", 400 }, { "midGain", -5 }, { "midQ", 1.5f }, { "highFreq", 4000 }, { "highGain", 4 } } },
+        { "Snare Crack",         { { "lowCut", 80 }, { "lowFreq", 200 }, { "lowGain", 2 }, { "midFreq", 900 }, { "midGain", -3 }, { "highFreq", 5000 }, { "highGain", 4 } } },
+        { "Acoustic Guitar",     { { "lowCut", 80 }, { "midFreq", 250 }, { "midGain", -3 }, { "midQ", 1.2f }, { "highFreq", 10000 }, { "highGain", 3 } } },
+        { "Bass Definition",     { { "lowCut", 35 }, { "lowFreq", 80 }, { "lowGain", 2 }, { "midFreq", 800 }, { "midGain", 3 }, { "midQ", 1.0f }, { "highCut", 8000 } } },
+        { "De-Mud",              { { "midFreq", 300 }, { "midGain", -4 }, { "midQ", 1.0f } } },
+        { "Low Cut Only",        { { "lowCut", 100 } } } };
+    const std::vector<P> dyneq {
+        { "Flat",                { } },
+        { "Tame Harsh Vocal",    { { "dyn4", 1 }, { "freq4", 3200 }, { "q4", 2.0f }, { "thr4", -30 }, { "range4", -6 }, { "dyn5", 1 }, { "freq5", 7000 }, { "q5", 2.5f }, { "thr5", -32 }, { "range5", -6 }, { "hpf", 80 } } },
+        { "Boomy Bass Control",  { { "dyn1", 1 }, { "type1", 1 }, { "freq1", 120 }, { "q1", 1.5f }, { "thr1", -24 }, { "range1", -6 } } },
+        { "Mix Smoother",        { { "dyn2", 1 }, { "freq2", 300 }, { "q2", 1.0f }, { "thr2", -28 }, { "range2", -3 }, { "dyn5", 1 }, { "freq5", 4500 }, { "q5", 1.5f }, { "thr5", -30 }, { "range5", -3 } } },
+        { "Kick Duck in Bass",   { { "dyn1", 1 }, { "type1", 1 }, { "freq1", 60 }, { "q1", 2.0f }, { "thr1", -20 }, { "range1", -8 }, { "att1", 2 }, { "rel1", 80 } } },
+        { "Air When Quiet",      { { "dyn6", 1 }, { "freq6", 11000 }, { "thr6", -30 }, { "range6", 4 }, { "gain6", 0 } } } };
+    const std::vector<P> tubeeq {
+        { "Flat",                { } },
+        { "Low End Trick",       { { "lowFreq", 1 }, { "lowBoost", 5 }, { "lowAtten", 4 } } },
+        { "Silky Top",           { { "highFreq", 5 }, { "highBoost", 4 }, { "bandwidth", 7 } } },
+        { "Vocal Sheen",         { { "lowFreq", 3 }, { "lowAtten", 2 }, { "highFreq", 4 }, { "highBoost", 3.5f }, { "bandwidth", 6 } } },
+        { "Warm Bus",            { { "lowFreq", 2 }, { "lowBoost", 3 }, { "highFreq", 4 }, { "highBoost", 2 }, { "drive", 5 } } },
+        { "Kick Thump",          { { "lowFreq", 2 }, { "lowBoost", 6 }, { "lowAtten", 3 }, { "highFreq", 2 }, { "highBoost", 3 } } },
+        { "Dark and Driven",     { { "attenFreq", 0 }, { "highAtten", 5 }, { "drive", 8 } } } };
+    const std::vector<P> coloreq {
+        { "Clean",               { } },
+        { "Silk Vocal",          { { "model", 0 }, { "hpf", 80 }, { "lowfreq", 200 }, { "lowgain", -2 }, { "midfreq", 3000 }, { "midgain", 2 }, { "highfreq", 12000 }, { "highgain", 3 } } },
+        { "Punch Drums",         { { "model", 1 }, { "lowfreq", 70 }, { "lowgain", 4 }, { "midfreq", 450 }, { "midgain", -3 }, { "highfreq", 6000 }, { "highgain", 3 }, { "outsat", 1 } } },
+        { "Tilt Brighter",       { { "model", 2 }, { "lowgain", -2 }, { "highgain", 3 } } },
+        { "Bloom Warmth",        { { "model", 3 }, { "lowfreq", 120 }, { "lowgain", 3 }, { "highgain", -1 }, { "eqsat", 1 }, { "outsat", 2 } } },
+        { "Iron Bass",           { { "model", 1 }, { "hpf", 30 }, { "lowfreq", 80 }, { "lowgain", 3 }, { "midfreq", 700 }, { "midgain", 2 }, { "outsat", 3 } } },
+        { "Tape Master",         { { "model", 0 }, { "hpf", 20 }, { "lowgain", 1 }, { "highgain", 1.5f }, { "outsat", 1 } } } };
+    // ---- dynamics ----
+    const std::vector<P> compressor {
+        { "Vocal",               { { "threshold", -20 }, { "ratio", 3.5f }, { "attack", 8 }, { "release", 120 }, { "makeup", 5 } } },
+        { "Vocal definition",    { { "threshold", -24 }, { "ratio", 5 }, { "attack", 3 }, { "release", 80 }, { "makeup", 8 } } },
+        { "Acoustic Guitar",     { { "threshold", -18 }, { "ratio", 3 }, { "attack", 15 }, { "release", 150 }, { "makeup", 4 } } },
+        { "Sustained Guitar",    { { "threshold", -30 }, { "ratio", 8 }, { "attack", 5 }, { "release", 400 }, { "makeup", 12 } } },
+        { "Bass Guitar",         { { "threshold", -20 }, { "ratio", 4 }, { "attack", 10 }, { "release", 180 }, { "makeup", 5 } } },
+        { "Bass Attack",         { { "threshold", -22 }, { "ratio", 5 }, { "attack", 30 }, { "release", 100 }, { "makeup", 6 } } },
+        { "Mix Down",            { { "threshold", -12 }, { "ratio", 2 }, { "attack", 30 }, { "release", 250 }, { "makeup", 2 } } },
+        { "Hard Compression",    { { "threshold", -30 }, { "ratio", 12 }, { "attack", 1 }, { "release", 60 }, { "makeup", 14 } } },
+        { "Premastering",        { { "threshold", -10 }, { "ratio", 1.8f }, { "attack", 25 }, { "release", 300 }, { "makeup", 1.5f } } },
+        { "Drums",               { { "threshold", -20 }, { "ratio", 4 }, { "attack", 20 }, { "release", 90 }, { "makeup", 5 } } },
+        { "Kick & Snare",        { { "threshold", -18 }, { "ratio", 6 }, { "attack", 25 }, { "release", 70 }, { "makeup", 5 } } },
+        { "Parallel Smash",      { { "threshold", -35 }, { "ratio", 20 }, { "attack", 1 }, { "release", 80 }, { "makeup", 15 }, { "mix", 40 } } } };
+    const std::vector<P> buscomp {
+        { "Mix Glue",            { { "threshold", -14 }, { "ratio", 2 }, { "attack", 30 }, { "relpeak", 200 }, { "relrms", 600 }, { "makeup", 2 } } },
+        { "Drum Bus Punch",      { { "threshold", -18 }, { "ratio", 4 }, { "attack", 10 }, { "relpeak", 100 }, { "relrms", 300 }, { "schp", 120 }, { "makeup", 4 } } },
+        { "Drum Bus Smash",      { { "threshold", -26 }, { "ratio", 10 }, { "attack", 1 }, { "relpeak", 60 }, { "makeup", 9 }, { "mix", 50 } } },
+        { "Gentle Master",       { { "threshold", -8 }, { "ratio", 1.5f }, { "knee", 12 }, { "attack", 30 }, { "relpeak", 300 }, { "relrms", 800 }, { "makeup", 1 } } },
+        { "Vocal Bus",           { { "threshold", -16 }, { "ratio", 3 }, { "attack", 5 }, { "relpeak", 120 }, { "schp", 150 }, { "makeup", 3 } } },
+        { "Pumping",             { { "threshold", -24 }, { "ratio", 8 }, { "knee", 0 }, { "attack", 5 }, { "relpeak", 250 }, { "relrms", 250 }, { "schp", 20 }, { "makeup", 6 } } },
+        { "Bass + Kick Lock",    { { "threshold", -18 }, { "ratio", 3 }, { "attack", 15 }, { "relpeak", 90 }, { "schp", 30 }, { "link", 100 }, { "makeup", 3 } } } };
+    const std::vector<P> limiter {
+        { "Master CD",           { { "gain", 4 }, { "ceiling", -0.3f }, { "release", 80 } } },
+        { "Very Hot",            { { "gain", 10 }, { "ceiling", -0.1f }, { "release", 40 } } },
+        { "Streaming Safe",      { { "gain", 3 }, { "ceiling", -1 }, { "release", 100 } } },
+        { "Transparent Catch",   { { "gain", 0 }, { "ceiling", -0.5f }, { "release", 200 } } },
+        { "Drum Crush",          { { "gain", 14 }, { "ceiling", -1 }, { "release", 20 } } } };
+    const std::vector<P> multiband {
+        { "Master Glue",         { { "thr1", -18 }, { "ratio1", 2 }, { "thr2", -16 }, { "ratio2", 1.8f }, { "thr3", -18 }, { "ratio3", 2 }, { "attack", 20 }, { "release", 200 } } },
+        { "Tight Low End",       { { "xlow", 150 }, { "thr1", -24 }, { "ratio1", 5 }, { "gain1", 2 }, { "thr2", -40 }, { "ratio2", 1 }, { "thr3", -40 }, { "ratio3", 1 } } },
+        { "Tame Highs",          { { "xhigh", 5000 }, { "thr1", -40 }, { "ratio1", 1 }, { "thr2", -40 }, { "ratio2", 1 }, { "thr3", -28 }, { "ratio3", 4 } } },
+        { "Vocal Control",       { { "xlow", 250 }, { "xhigh", 4000 }, { "thr1", -24 }, { "ratio1", 3 }, { "thr2", -20 }, { "ratio2", 2.5f }, { "thr3", -26 }, { "ratio3", 4 } } },
+        { "Loud and Even",       { { "thr1", -28 }, { "ratio1", 4 }, { "gain1", 3 }, { "thr2", -26 }, { "ratio2", 4 }, { "gain2", 3 }, { "thr3", -28 }, { "ratio3", 4 }, { "gain3", 3 }, { "attack", 5 }, { "release", 120 } } },
+        { "Radio Smash",         { { "thr1", -35 }, { "ratio1", 10 }, { "gain1", 6 }, { "thr2", -35 }, { "ratio2", 10 }, { "gain2", 6 }, { "thr3", -35 }, { "ratio3", 10 }, { "gain3", 6 }, { "attack", 2 }, { "release", 60 }, { "output", -3 } } } };
+    const std::vector<P> punch {
+        { "Snappy Drums",        { { "attack", 60 }, { "sustain", -10 }, { "mode", 1 } } },
+        { "Tighten Room",        { { "attack", 20 }, { "sustain", -60 }, { "mode", 0 } } },
+        { "Fatten Sustain",      { { "attack", 0 }, { "sustain", 50 }, { "mode", 0 } } },
+        { "Smash It",            { { "attack", 80 }, { "sustain", 30 }, { "hdr", 60 }, { "mode", 2 }, { "output", -4 } } },
+        { "Detail (HDR)",        { { "attack", 15 }, { "hdr", 70 }, { "crisp", 40 } } },
+        { "Soft Pluck",          { { "attack", -50 }, { "sustain", 20 }, { "mode", 0 } } },
+        { "Crisp Acoustic",      { { "attack", 35 }, { "crisp", 60 }, { "hdr", 30 } } } };
+    const std::vector<P> noisegate {
+        { "Gentle Hiss Gate",    { { "threshold", -55 }, { "ratio", 4 }, { "attack", 2 }, { "release", 250 } } },
+        { "Tight Drums",         { { "threshold", -35 }, { "ratio", 50 }, { "attack", 0.2f }, { "release", 60 } } },
+        { "Guitar Amp Noise",    { { "threshold", -50 }, { "ratio", 20 }, { "attack", 1 }, { "release", 150 } } },
+        { "Vocal Breaths",       { { "threshold", -45 }, { "ratio", 6 }, { "attack", 3 }, { "release", 200 } } },
+        { "Hard Chop",           { { "threshold", -25 }, { "ratio", 50 }, { "attack", 0.1f }, { "release", 15 } } } };
+    // ---- vocal ----
+    const std::vector<P> deesser {
+        { "Gentle",              { { "freq", 6500 }, { "threshold", -24 }, { "range", 6 } } },
+        { "Male Vocal",          { { "freq", 5000 }, { "threshold", -28 }, { "range", 10 } } },
+        { "Female Vocal",        { { "freq", 7500 }, { "threshold", -28 }, { "range", 10 } } },
+        { "Strong",              { { "freq", 6500 }, { "threshold", -36 }, { "range", 16 } } },
+        { "Whole Signal",        { { "freq", 6000 }, { "threshold", -28 }, { "range", 8 }, { "mode", 1 } } },
+        { "Tame Cymbals",        { { "freq", 9000 }, { "threshold", -30 }, { "range", 8 } } } };
+    const std::vector<P> autotune {
+        { "Natural",             { { "scale", 1 }, { "speed", 80 }, { "humanize", 40 }, { "amount", 80 } } },
+        { "Hard Tune",           { { "scale", 1 }, { "speed", 0 }, { "humanize", 0 }, { "amount", 100 } } },
+        { "Chromatic Fix",       { { "scale", 0 }, { "speed", 50 }, { "humanize", 30 } } },
+        { "Minor Key Hard",      { { "key", 9 }, { "scale", 2 }, { "speed", 0 }, { "humanize", 0 } } },
+        { "Pentatonic Glide",    { { "scale", 4 }, { "speed", 25 }, { "humanize", 15 } } },
+        { "Octave Down Robot",   { { "scale", 0 }, { "speed", 0 }, { "humanize", 0 }, { "transpose", -12 } } } };
+    const std::vector<P> voiceclean {
+        { "Light Clean",         { { "noise", 35 }, { "reverb", 15 }, { "smooth", 40 } } },
+        { "Noisy Room",          { { "noise", 80 }, { "reverb", 30 }, { "smooth", 60 } } },
+        { "Echoey Room",         { { "noise", 40 }, { "reverb", 75 }, { "smooth", 55 } } },
+        { "Phone Recording",     { { "noise", 70 }, { "reverb", 50 }, { "voice", 3 }, { "smooth", 70 } } },
+        { "Maximum",             { { "noise", 100 }, { "reverb", 90 }, { "smooth", 80 } } } };
+    const std::vector<P> vocalremove {
+        { "Karaoke",             { { "mode", 0 }, { "amount", 100 }, { "width", 25 }, { "low", 120 }, { "high", 10000 } } },
+        { "Keep the Bass",       { { "mode", 0 }, { "amount", 100 }, { "width", 30 }, { "low", 250 }, { "high", 9000 } } },
+        { "Gentle Duck",         { { "mode", 0 }, { "amount", 60 }, { "width", 30 } } },
+        { "Acapella (Centre)",   { { "mode", 1 }, { "amount", 100 }, { "width", 20 }, { "low", 150 }, { "high", 12000 } } } };
+    // ---- space ----
+    const std::vector<P> reverb {
+        { "Small Room",          { { "size", 25 }, { "damping", 55 }, { "predelay", 5 }, { "mix", 18 } } },
+        { "Vocal Plate",         { { "size", 50 }, { "damping", 35 }, { "predelay", 30 }, { "lowcut", 250 }, { "mix", 22 } } },
+        { "Big Hall",            { { "size", 85 }, { "damping", 45 }, { "predelay", 40 }, { "mix", 30 } } },
+        { "Drum Room",           { { "size", 35 }, { "damping", 60 }, { "predelay", 0 }, { "lowcut", 200 }, { "mix", 25 } } },
+        { "Cathedral",           { { "size", 100 }, { "damping", 30 }, { "predelay", 60 }, { "mix", 40 } } },
+        { "Dark Chamber",        { { "size", 60 }, { "damping", 85 }, { "predelay", 20 }, { "mix", 25 } } },
+        { "Bright Ambience",     { { "size", 40 }, { "damping", 10 }, { "predelay", 10 }, { "lowcut", 400 }, { "mix", 20 } } },
+        { "Mono Spring-ish",     { { "size", 30 }, { "damping", 40 }, { "width", 0 }, { "mix", 25 } } },
+        { "Wash (100% Wet)",     { { "size", 95 }, { "damping", 50 }, { "predelay", 80 }, { "mix", 100 } } } };
+    const std::vector<P> delay {
+        { "Slapback",            { { "sync", 0 }, { "time", 100 }, { "feedback", 5 }, { "mix", 25 } } },
+        { "Quarter Echo",        { { "sync", 1 }, { "feedback", 35 }, { "mix", 25 } } },
+        { "Dotted Eighth",       { { "sync", 3 }, { "feedback", 40 }, { "tone", 6000 }, { "mix", 28 } } },
+        { "Ping-Pong 1/8",       { { "sync", 2 }, { "feedback", 45 }, { "pingpong", 1 }, { "mix", 30 } } },
+        { "Triplet Bounce",      { { "sync", 4 }, { "feedback", 35 }, { "pingpong", 1 }, { "mix", 25 } } },
+        { "Long Dark Tail",      { { "sync", 6 }, { "feedback", 70 }, { "tone", 2500 }, { "mix", 30 } } },
+        { "Vocal Throw",         { { "sync", 1 }, { "feedback", 50 }, { "tone", 4000 }, { "pingpong", 1 }, { "mix", 35 } } } };
+    const std::vector<P> dubdelay {
+        { "Classic Dub",         { { "sync", 2 }, { "feedback", 70 }, { "tone", 2000 }, { "wow", 25 }, { "drive", 35 }, { "mix", 40 } } },
+        { "Runaway",             { { "sync", 2 }, { "feedback", 105 }, { "tone", 1800 }, { "wow", 30 }, { "drive", 50 }, { "mix", 45 } } },
+        { "Tape Slap",           { { "sync", 0 }, { "time", 120 }, { "feedback", 20 }, { "tone", 4000 }, { "wow", 15 }, { "mix", 30 } } },
+        { "Warbly Quarter",      { { "sync", 1 }, { "feedback", 55 }, { "tone", 2500 }, { "wow", 70 }, { "mix", 35 } } },
+        { "Dark Eighths",        { { "sync", 3 }, { "feedback", 60 }, { "tone", 900 }, { "drive", 40 }, { "mix", 35 } } } };
+    const std::vector<P> shimmer {
+        { "Heavenly",            { { "size", 85 }, { "decay", 10 }, { "shimmer", 55 }, { "interval", 0 }, { "mix", 40 } } },
+        { "Subtle Sparkle",      { { "size", 60 }, { "decay", 4 }, { "shimmer", 25 }, { "mix", 25 } } },
+        { "Fifths Cloud",        { { "size", 80 }, { "decay", 8 }, { "shimmer", 50 }, { "interval", 1 }, { "mix", 35 } } },
+        { "Deep Down",           { { "size", 90 }, { "decay", 12 }, { "shimmer", 45 }, { "interval", 2 }, { "damp", 4000 }, { "mix", 35 } } },
+        { "Endless Pad",         { { "size", 100 }, { "decay", 30 }, { "shimmer", 70 }, { "interval", 3 }, { "mix", 60 } } } };
+    const std::vector<P> widener {
+        { "Subtle Wide",         { { "width", 120 }, { "spread", 20 } } },
+        { "Wide",                { { "width", 160 }, { "spread", 45 } } },
+        { "Huge (Mono Safe)",    { { "width", 200 }, { "spread", 70 }, { "guard", 1 } } },
+        { "Narrow",              { { "width", 60 }, { "spread", 0 } } },
+        { "Mono",                { { "width", 0 }, { "spread", 0 } } },
+        { "Wide, Tight Bass",    { { "width", 170 }, { "spread", 40 }, { "bassMono", 250 } } } };
+    // ---- modulation ----
+    const std::vector<P> chorus {
+        { "Classic Chorus",      { { "rate", 0.8f }, { "depth", 40 }, { "delay", 8 }, { "mix", 45 } } },
+        { "Lush Pad",            { { "rate", 0.3f }, { "depth", 70 }, { "delay", 15 }, { "mix", 50 } } },
+        { "Subtle Doubler",      { { "rate", 0.4f }, { "depth", 15 }, { "delay", 20 }, { "mix", 35 } } },
+        { "Eighties Guitar",     { { "rate", 1.2f }, { "depth", 50 }, { "delay", 6 }, { "feedback", 15 }, { "mix", 50 } } },
+        { "Vibrato",             { { "rate", 5 }, { "depth", 30 }, { "delay", 4 }, { "mix", 100 } } },
+        { "Metallic",            { { "rate", 0.5f }, { "depth", 40 }, { "delay", 3 }, { "feedback", 70 }, { "mix", 50 } } } };
+    const std::vector<P> phaser {
+        { "Slow Swirl",          { { "rate", 0.2f }, { "depth", 70 }, { "centre", 900 }, { "feedback", 40 }, { "mix", 50 } } },
+        { "Funky Guitar",        { { "rate", 1.2f }, { "depth", 60 }, { "centre", 1200 }, { "feedback", 55 }, { "mix", 50 } } },
+        { "Deep Space",          { { "rate", 0.08f }, { "depth", 100 }, { "centre", 700 }, { "feedback", 75 }, { "mix", 55 } } },
+        { "Fast Bubble",         { { "rate", 5 }, { "depth", 45 }, { "centre", 1500 }, { "feedback", 30 }, { "mix", 50 } } },
+        { "Keys Shimmer",        { { "rate", 0.5f }, { "depth", 40 }, { "centre", 2500 }, { "feedback", -40 }, { "mix", 40 } } } };
+    const std::vector<P> rotary {
+        { "Slow Chorale",        { { "speed", 0 }, { "drive", 15 } } },
+        { "Fast Tremolo",        { { "speed", 1 }, { "drive", 25 } } },
+        { "Gritty Fast",         { { "speed", 1 }, { "drive", 70 }, { "width", 90 } } },
+        { "Brake",               { { "speed", 2 } } },
+        { "Quick Ramp",          { { "speed", 0 }, { "ramp", 90 }, { "drive", 30 } } } };
+    const std::vector<P> ringmod {
+        { "Robot Voice",         { { "freq", 60 }, { "wave", 0 }, { "mix", 100 } } },
+        { "Bells",               { { "freq", 780 }, { "wave", 0 }, { "mix", 60 } } },
+        { "Dalek",               { { "freq", 30 }, { "wave", 1 }, { "mix", 100 } } },
+        { "Sweeping Metal",      { { "freq", 400 }, { "lforate", 0.2f }, { "lfodepth", 80 }, { "mix", 70 } } },
+        { "Square Fuzz",         { { "freq", 220 }, { "wave", 2 }, { "mix", 50 } } } };
+    const std::vector<P> gater {
+        { "Trance Gate 1/16",    { { "rate", 2 }, { "pattern", 0 }, { "depth", 100 }, { "length", 50 } } },
+        { "Off-Beat Pump",       { { "rate", 1 }, { "pattern", 1 }, { "depth", 80 }, { "length", 60 }, { "smooth", 8 } } },
+        { "Gallop",              { { "rate", 2 }, { "pattern", 2 }, { "depth", 100 }, { "length", 45 } } },
+        { "Stutter 1/32",        { { "rate", 3 }, { "pattern", 3 }, { "depth", 100 }, { "length", 40 } } },
+        { "Soft Pulse",          { { "rate", 1 }, { "pattern", 0 }, { "depth", 50 }, { "length", 70 }, { "smooth", 20 } } },
+        { "Triplet Chop",        { { "rate", 4 }, { "pattern", 0 }, { "depth", 100 }, { "length", 50 } } } };
+    // ---- character ----
+    const std::vector<P> amp {
+        { "Sparkling Clean",     { { "channel", 0 }, { "gain", 3 }, { "bass", 5 }, { "mid", 4 }, { "treble", 7 }, { "presence", 6 }, { "cab", 2 } } },
+        { "Jazz Clean",          { { "channel", 0 }, { "gain", 4 }, { "bass", 6 }, { "mid", 6 }, { "treble", 3 }, { "presence", 3 }, { "cab", 1 } } },
+        { "Blues Crunch",        { { "channel", 1 }, { "gain", 4 }, { "bass", 5 }, { "mid", 7 }, { "treble", 6 }, { "presence", 5 }, { "cab", 2 } } },
+        { "Classic Rock",        { { "channel", 1 }, { "gain", 7 }, { "bass", 6 }, { "mid", 6 }, { "treble", 6 }, { "presence", 6 }, { "cab", 3 } } },
+        { "Lead Solo",           { { "channel", 2 }, { "gain", 7 }, { "bass", 5 }, { "mid", 7 }, { "treble", 6 }, { "presence", 6 }, { "cab", 3 }, { "gate", -70 } } },
+        { "Metal Rhythm",        { { "channel", 2 }, { "gain", 9 }, { "bass", 7 }, { "mid", 3 }, { "treble", 7 }, { "presence", 7 }, { "cab", 3 }, { "gate", -55 } } },
+        { "Bass Amp",            { { "channel", 0 }, { "gain", 5 }, { "bass", 7 }, { "mid", 5 }, { "treble", 4 }, { "presence", 3 }, { "cab", 3 } } },
+        { "Direct (No Cab)",     { { "channel", 1 }, { "gain", 5 }, { "cab", 0 } } } };
+    const std::vector<P> bitcrusher {
+        { "8-Bit Console",       { { "bits", 8 }, { "rate", 22050 } } },
+        { "Lo-Fi Sampler",       { { "bits", 12 }, { "rate", 26000 }, { "tone", 9000 } } },
+        { "Crunchy Drums",       { { "bits", 6 }, { "rate", 16000 }, { "drive", 6 }, { "mix", 60 } } },
+        { "Walkie-Talkie",       { { "bits", 5 }, { "rate", 8000 }, { "tone", 3500 }, { "drive", 8 } } },
+        { "Destroyed",           { { "bits", 2 }, { "rate", 3000 }, { "drive", 12 } } } };
+    const std::vector<P> subbass {
+        { "Gentle Sub",          { { "level", 40 }, { "tune", 120 } } },
+        { "808 Weight",          { { "level", 80 }, { "tune", 100 }, { "smooth", 70 } } },
+        { "Kick Sub",            { { "level", 60 }, { "tune", 90 }, { "smooth", 40 } } },
+        { "Sub Only",            { { "level", 90 }, { "tune", 140 }, { "dry", 0 } } } };
+    // ---- instruments ----
+    const std::vector<P> acid {
+        { "Classic Squelch",     { { "cutoff", 30 }, { "reso", 75 }, { "envmod", 60 }, { "decay", 450 }, { "accent", 60 } } },
+        { "Deep Rumble",         { { "cutoff", 15 }, { "reso", 50 }, { "envmod", 30 }, { "decay", 800 }, { "drive", 40 } } },
+        { "Screaming Square",    { { "wave", 1 }, { "cutoff", 45 }, { "reso", 90 }, { "envmod", 80 }, { "decay", 300 }, { "drive", 60 } } },
+        { "Rubber Bass",         { { "cutoff", 20 }, { "reso", 60 }, { "envmod", 45 }, { "decay", 250 }, { "accent", 40 } } },
+        { "Distorted Acid",      { { "cutoff", 35 }, { "reso", 85 }, { "envmod", 70 }, { "decay", 600 }, { "drive", 90 }, { "volume", -10 } } },
+        { "Play the Keys",       { { "seq", 0 }, { "cutoff", 30 }, { "reso", 70 }, { "envmod", 55 } } } };
+    const std::vector<P> kick {
+        { "808 Boom",            { { "tune", 45 }, { "pitch", 18 }, { "sweep", 60 }, { "decay", 1200 }, { "click", 15 }, { "punch", 20 } } },
+        { "909 Punch",           { { "tune", 55 }, { "pitch", 30 }, { "sweep", 35 }, { "decay", 400 }, { "click", 60 }, { "punch", 70 }, { "drive", 30 } } },
+        { "Techno Thud",         { { "tune", 48 }, { "pitch", 24 }, { "sweep", 40 }, { "decay", 500 }, { "click", 40 }, { "punch", 60 }, { "drive", 50 }, { "room", 20 } } },
+        { "Hard Clicky",         { { "tune", 60 }, { "pitch", 36 }, { "sweep", 20 }, { "decay", 300 }, { "click", 90 }, { "clickTone", 6000 }, { "punch", 80 } } },
+        { "Long Sub Tail",       { { "tune", 40 }, { "pitch", 14 }, { "sweep", 80 }, { "decay", 1800 }, { "tail", 60 }, { "click", 10 } } },
+        { "Distorted Gabber",    { { "tune", 55 }, { "pitch", 40 }, { "sweep", 30 }, { "decay", 600 }, { "click", 70 }, { "drive", 100 }, { "level", -6 } } },
+        { "Tuned (Plays Notes)", { { "keyTrack", 1 }, { "decay", 900 }, { "click", 25 } } } };
+    const std::vector<P> vocoder {
+        { "Classic Robot",       { { "tone", 25 }, { "ensemble", 30 }, { "noise", 10 }, { "sibilance", 35 } } },
+        { "Vintage Strings",     { { "character", 1 }, { "tone", 15 }, { "ensemble", 80 }, { "release", 200 } } },
+        { "Clear Speech",        { { "tone", 45 }, { "ensemble", 10 }, { "sibilance", 70 }, { "attack", 2 }, { "release", 40 } } },
+        { "Deep Voice",          { { "formant", -6 }, { "tone", 10 }, { "ensemble", 40 } } },
+        { "Chipmunk",            { { "formant", 7 }, { "tone", 50 }, { "ensemble", 20 } } },
+        { "Whisper",             { { "noise", 80 }, { "tone", 40 }, { "sibilance", 80 } } } };
+
     // ---- Organ: drawbars db1..db9 (16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5' 1 1/3' 1'), 0..8; model 0 tonewheel 1 combo F 2 combo V;
     //      vibrato 0 off 1-3 V1-V3 4-6 C1-C3; rotary 0 off 1 slow 2 fast ----
     std::vector<std::pair<const char*, float>> bars (std::initializer_list<int> d, std::vector<std::pair<const char*, float>> rest)
@@ -243,6 +472,36 @@ const std::vector<FactoryPreset>& factoryPresets (const juce::String& id)
     if (id == "analogdelay") return analogdelay;
     if (id == "swell") return swell;
     if (id == "guitareq") return guitareq;
+    if (id == "eq") return eq;
+    if (id == "dyneq") return dyneq;
+    if (id == "tubeeq") return tubeeq;
+    if (id == "coloreq") return coloreq;
+    if (id == "compressor") return compressor;
+    if (id == "buscomp") return buscomp;
+    if (id == "limiter") return limiter;
+    if (id == "multiband") return multiband;
+    if (id == "punch") return punch;
+    if (id == "noisegate") return noisegate;
+    if (id == "deesser") return deesser;
+    if (id == "autotune") return autotune;
+    if (id == "voiceclean") return voiceclean;
+    if (id == "vocalremove") return vocalremove;
+    if (id == "reverb") return reverb;
+    if (id == "delay") return delay;
+    if (id == "dubdelay") return dubdelay;
+    if (id == "shimmer") return shimmer;
+    if (id == "widener") return widener;
+    if (id == "chorus") return chorus;
+    if (id == "phaser") return phaser;
+    if (id == "rotary") return rotary;
+    if (id == "ringmod") return ringmod;
+    if (id == "gater") return gater;
+    if (id == "amp") return amp;
+    if (id == "bitcrusher") return bitcrusher;
+    if (id == "subbass") return subbass;
+    if (id == "acid") return acid;
+    if (id == "kick") return kick;
+    if (id == "vocoder") return vocoder;
     return none;
 }
 
