@@ -113,6 +113,54 @@ int main (int argc, char** argv)
         { rs::DrumMachine d; auto b = hit (d, [&] (rs::DrumMachine& x) { set (x, "c20", 100); juce::MemoryBlock mb; x.getStateInformation (mb); x.setStateInformation (mb.getData(), (int) mb.getSize()); }); report ("click 100 (resynth)", b); }
         return 0;
     }
+    if (argc >= 3 && juce::String (argv[1]) == "--pedals")
+    {
+        // every guitar pedal over a plucked test signal: no NaNs, sane levels; WAVs to listen to
+        juce::ScopedJuceInitialiser_GUI gui;
+        const juce::File outDir (argv[2]);
+        outDir.createDirectory();
+        const double sr = 44100; const int len = (int) (sr * 6), bs = 256;
+        juce::AudioBuffer<float> src (2, len);
+        src.clear();
+        juce::Random rnd (3);
+        const double notes[] { 82.4, 110.0, 146.8, 196.0, 246.9, 329.6, 196.0, 110.0 };
+        for (int k = 0; k < 8; ++k)
+        {
+            const int start = (int) (k * 0.7 * sr);
+            double ph = 0;
+            for (int i = 0; i < (int) (0.65 * sr) && start + i < len; ++i)
+            {
+                ph += notes[k] / sr; ph -= std::floor (ph);
+                const float env = std::exp (-(float) i / (float) (sr * 0.35));
+                const float v = 0.5f * env * (float) (2 * ph - 1) * 0.6f + 0.2f * env * (float) std::sin (ph * 6.283) ;
+                src.setSample (0, start + i, v); src.setSample (1, start + i, v);
+            }
+        }
+        bool ok = true;
+        for (auto id : { "tremolo", "vibe", "octaver", "pitchpedal", "spring", "sustainer", "acoustic", "bassdriver", "analogdelay", "swell", "guitareq" })
+        {
+            auto fx = rs::createBuiltinFx (id);
+            if (fx == nullptr) { std::cout << id << ": MISSING\n"; ok = false; continue; }
+            fx->setPlayConfigDetails (2, 2, sr, bs);
+            fx->prepareToPlay (sr, bs);
+            juce::AudioBuffer<float> out (src);
+            juce::MidiBuffer mb;
+            for (int pos = 0; pos < len; pos += bs)
+            {
+                juce::AudioBuffer<float> blk (out.getArrayOfWritePointers(), 2, pos, juce::jmin (bs, len - pos));
+                fx->processBlock (blk, mb);
+            }
+            bool nan = false;
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < len; ++i) if (! std::isfinite (out.getSample (c, i))) nan = true;
+            const float inR = src.getRMSLevel (0, 0, len), outR = out.getRMSLevel (0, 0, len), outP = out.getMagnitude (0, len);
+            std::cout << id << ": rms " << juce::Decibels::gainToDecibels (outR) - juce::Decibels::gainToDecibels (inR) << " dB vs in, peak " << outP << (nan ? "  NaN!" : "") << "\n";
+            if (nan || outP > 4.0f || outR < 1e-4f) ok = false;
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (outDir.getChildFile (juce::String (id) + ".wav")), sr, 2, 16, {}, 0));
+            if (w) w->writeFromAudioSampleBuffer (out, 0, len);
+        }
+        return ok ? 0 : 1;
+    }
     if (argc >= 3 && juce::String (argv[1]) == "--synth")
     {
         // every RENASYNTH sound: a C major chord for 1 s, then released
@@ -408,6 +456,55 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 4 && juce::String (argv[1]) == "--sfzdemo")
+    {
+        // a short piece on an SFZ instrument: arpeggios over the whole range, chords, the sustain pedal
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000; const int block = 512;
+        auto fx = rs::createMultiSampler();
+        fx->setPlayConfigDetails (2, 2, sr, block);
+        fx->prepareToPlay (sr, block);
+        juce::String err;
+        if (! rs::multiSamplerLoadNow (fx.get(), juce::File (argv[2]), err)) { std::cout << "load failed: " << err << "\n"; return 1; }
+        struct Ev { double t; juce::MidiMessage m; };
+        std::vector<Ev> ev;
+        const double beat = 60.0 / 96.0;
+        double t = 0.2;
+        auto note = [&] (int n, double at, double len, float v) { ev.push_back ({ at, juce::MidiMessage::noteOn (1, n, v) }); ev.push_back ({ at + len, juce::MidiMessage::noteOff (1, n) }); };
+        // C major arpeggios rising through the range, staccato then legato
+        for (int oct = 0; oct < 6; ++oct)
+            for (int k : { 0, 4, 7 }) { note (24 + oct * 12 + k, t, beat * 0.45, 0.75f); t += beat * 0.5; }
+        t += beat;
+        // a chord progression with the pedal: C  Am  F  G  C
+        const std::vector<std::vector<int>> chords { { 48, 60, 64, 67, 72 }, { 45, 57, 60, 64, 69 }, { 41, 57, 60, 65, 69 }, { 43, 55, 59, 62, 67 }, { 36, 48, 55, 60, 64, 72 } };
+        for (size_t c = 0; c < chords.size(); ++c)
+        {
+            ev.push_back ({ t - 0.02, juce::MidiMessage::controllerEvent (1, 64, 0) });
+            ev.push_back ({ t + 0.05, juce::MidiMessage::controllerEvent (1, 64, 127) });
+            for (size_t i = 0; i < chords[c].size(); ++i) note (chords[c][i], t + i * 0.012, beat * 1.5, c == 4 ? 0.85f : 0.65f);
+            t += c == 4 ? beat * 8 : beat * 2;
+        }
+        ev.push_back ({ t, juce::MidiMessage::controllerEvent (1, 64, 0) });
+        const int len = (int) ((t + 1.0) * sr);
+        juce::AudioBuffer<float> out (2, len);
+        out.clear();
+        std::sort (ev.begin(), ev.end(), [] (auto& a, auto& b) { return a.t < b.t; });
+        size_t e = 0;
+        for (int pos = 0; pos < len; pos += block)
+        {
+            const int n = juce::jmin (block, len - pos);
+            juce::MidiBuffer m;
+            while (e < ev.size() && (int) (ev[e].t * sr) < pos + n) { m.addEvent (ev[e].m, juce::jmax (0, (int) (ev[e].t * sr) - pos)); ++e; }
+            juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), 2, pos, n);
+            fx->processBlock (view, m);
+        }
+        std::cout << "peak " << out.getMagnitude (0, len) << "\n";
+        juce::WavAudioFormat wav;
+        juce::File f (argv[3]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        if (w) w->writeFromAudioSampleBuffer (out, 0, len);
+        return 0;
+    }
     if (argc >= 3 && juce::String (argv[1]) == "--msamp")
     {
         // the Multi Sampler on a real folder (argv[2]), then on a made-up SFZ

@@ -110,5 +110,18 @@ std::unique_ptr<BuiltinFx> createAutoFilter();
 std::unique_ptr<BuiltinFx> createDistortion();
 std::unique_ptr<BuiltinFx> createGlitch();
 std::unique_ptr<BuiltinFx> createTubeEq();
+// guitar & bass pedals (Fx6.cpp)
+juce::AudioProcessorEditor* createFaceplate6 (BuiltinFx&);
+std::unique_ptr<BuiltinFx> createTremolo();
+std::unique_ptr<BuiltinFx> createVibe();
+std::unique_ptr<BuiltinFx> createOctaver();
+std::unique_ptr<BuiltinFx> createPitchPedal();
+std::unique_ptr<BuiltinFx> createSpring();
+std::unique_ptr<BuiltinFx> createSustainer();
+std::unique_ptr<BuiltinFx> createAcoustic();
+std::unique_ptr<BuiltinFx> createBassDriver();
+std::unique_ptr<BuiltinFx> createAnalogDelay();
+std::unique_ptr<BuiltinFx> createSwell();
+std::unique_ptr<BuiltinFx> createGuitarEq();
 
 } // namespace rs

@@ -643,7 +643,18 @@ const std::vector<BuiltinFxInfo>& getBuiltinFxList()
         { "flanger",    "Flanger",     "The jet whoosh: a short sweeping delay, through-zero too", "Modulation" },
         { "autofilter", "Auto Filter", "A filter moved by an LFO, by how loud you play, or a wah pedal", "Modulation" },
         { "glitch",     "Glitch",      "Stutters, reverses, tape stops and chops in time with the song", "Modulation" },
-        { "amp",        "Amp",         "Guitar / bass amp with three channels and cabinets", "Character" },
+        { "amp",        "Amp",         "Guitar / bass amp with three channels and cabinets", "Guitar & Bass" },
+        { "tremolo",    "Tremolo",     "The amp's pulse: sine, square or harmonic, panning in stereo", "Guitar & Bass" },
+        { "vibe",       "Vibe",        "A photocell phaser that throbs: chorus or vibrato", "Guitar & Bass" },
+        { "octaver",    "Octaver",     "One and two octaves below, one above", "Guitar & Bass" },
+        { "pitchpedal", "Pitch Shifter", "Bend with a pedal, a harmony a set interval away, or a detuned double", "Guitar & Bass" },
+        { "spring",     "Spring Reverb", "The drip and boing of an amp's spring tank", "Guitar & Bass" },
+        { "sustainer",  "Sustainer",   "A compressor pedal for long, even notes", "Guitar & Bass" },
+        { "acoustic",   "Acoustic",    "Makes an electric guitar sound acoustic: body, top, 12-string", "Guitar & Bass" },
+        { "bassdriver", "Bass Driver", "Bass DI with drive, blend and a three-band EQ", "Guitar & Bass" },
+        { "analogdelay", "Analog Delay", "Dark, warm repeats that wobble and run away", "Guitar & Bass" },
+        { "swell",      "Swell",       "Fades every note in, like a violin or a volume pedal", "Guitar & Bass" },
+        { "guitareq",   "Graphic EQ",  "Seven bands for guitar and bass", "Guitar & Bass" },
         { "distortion", "Distortion",  "Overdrive, tube, fuzz, fold and crush, on one band or three", "Character" },
         { "bitcrusher", "Bit Crusher", "Fewer bits, lower sample rate: lo-fi grit", "Character" },
         { "subbass",    "Sub Bass",    "Adds a sub an octave below the bass", "Character" },
@@ -695,6 +706,17 @@ std::unique_ptr<BuiltinFx> createBuiltinFx (const juce::String& id)
     if (id == "autofilter") return createAutoFilter();
     if (id == "distortion") return createDistortion();
     if (id == "glitch")     return createGlitch();
+    if (id == "tremolo")    return createTremolo();
+    if (id == "vibe")       return createVibe();
+    if (id == "octaver")    return createOctaver();
+    if (id == "pitchpedal") return createPitchPedal();
+    if (id == "spring")     return createSpring();
+    if (id == "sustainer")  return createSustainer();
+    if (id == "acoustic")   return createAcoustic();
+    if (id == "bassdriver") return createBassDriver();
+    if (id == "analogdelay") return createAnalogDelay();
+    if (id == "swell")      return createSwell();
+    if (id == "guitareq")   return createGuitarEq();
     return nullptr;
 }
 

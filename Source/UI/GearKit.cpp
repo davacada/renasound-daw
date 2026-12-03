@@ -52,6 +52,18 @@ namespace
             { "distortion",  { E::Stompbox, M::Paint,      C (0xffb8211c), C (0xfffff6f0), C (0xffffffff), L::Stencil,    "DISTORTION", "DRIVE  /  FUZZ  /  FOLD  /  CRUSH", K::Chrome } },
             { "bitcrusher",  { E::Desktop,  M::Plastic,    C (0xffd6cdb5), C (0xff2b2418), C (0xffd6338f), L::Pixel,      "", "", K::ColourCap, true } },
             { "subbass",     { E::Rack,     M::Anodized,   C (0xff181231), C (0xffece6ff), C (0xff7b5cff), L::Badge,      "SUB BASS", "AN OCTAVE BELOW", K::Glossy } },
+            // guitar & bass
+            { "tremolo",     { E::Stompbox, M::Paint,      C (0xff2b6e4f), C (0xfff4f0dc), C (0xffffe08a), L::Script,     "Tremolo", "PULSE AND THROB", K::Chrome } },
+            { "vibe",        { E::Stompbox, M::Sparkle,    C (0xff6a1b5c), C (0xffffe6f6), C (0xffff9de0), L::Chrome,     "Vibe", "PHOTOCELL CHORUS / VIBRATO", K::Chrome } },
+            { "octaver",     { E::Stompbox, M::Hammertone, C (0xff3b4a5c), C (0xffeaf2ff), C (0xff7fd0ff), L::Stencil,    "OCTAVER", "TWO BELOW, ONE ABOVE", K::Skirted } },
+            { "pitchpedal",  { E::Stompbox, M::Paint,      C (0xff1e5bd8), C (0xffffffff), C (0xffff4040), L::Badge,      "PITCH SHIFTER", "BEND  /  HARMONY  /  DETUNE", K::ColourCap } },
+            { "spring",      { E::Stompbox, M::Enamel,     C (0xfff0e6cc), C (0xff3a2a1a), C (0xffc0392b), L::Script,     "Spring Reverb", "DRIP  /  DWELL  /  TWANG", K::ChickenHead } },
+            { "sustainer",   { E::Stompbox, M::Paint,      C (0xff2a63b8), C (0xffffffff), C (0xffffd34a), L::Stencil,    "SUSTAINER", "SQUEEZE AND SUSTAIN", K::Chrome } },
+            { "acoustic",    { E::Stompbox, M::Wood,       C (0xff9a6a3a), C (0xfff7ecd8), C (0xffffd38a), L::Script,     "Acoustic", "ELECTRIC TO ACOUSTIC", K::Vintage } },
+            { "bassdriver",  { E::Stompbox, M::Anodized,   C (0xff151515), C (0xffe9e9e9), C (0xffff6a2a), L::Badge,      "BASS DRIVER", "DI  /  DRIVE  /  BLEND", K::Skirted } },
+            { "analogdelay", { E::Stompbox, M::Sparkle,    C (0xff1b3a5a), C (0xffe8f4ff), C (0xff6fe3ff), L::Chrome,     "Analog Delay", "DARK REPEATS, WARM WOBBLE", K::Chrome } },
+            { "swell",       { E::Stompbox, M::Paint,      C (0xfff2c94c), C (0xff2a2410), C (0xffe0482a), L::Script,     "Swell", "VIOLIN-LIKE FADE-INS", K::ChickenHead } },
+            { "guitareq",    { E::Stompbox, M::BrushedAlu, C (0xffc9ccd0), C (0xff1b1b1b), C (0xffff3d3d), L::Silkscreen, "GRAPHIC EQ", "SEVEN BANDS FOR GUITAR", K::Skirted } },
             // utility
             { "tuner",       { E::Handheld, M::Plastic,    C (0xff1b1e1c), C (0xffe8f5ec), C (0xff46f28a), L::Silkscreen, "TUNER", "PLAY ONE NOTE", K::Minimal } },
             { "analyzer",    { E::Lab,      M::LabBeige,   C (0xffd3cab3), C (0xff2a2620), C (0xff1f7a6b), L::Badge,      "SPECTRUM ANALYSER", "EVERY FREQUENCY, LIVE", K::Fluted } },

@@ -489,6 +489,7 @@ namespace rs::theme
     inline const std::vector<Look>& looks()
     {
         static const std::vector<Look> v {
+            { "Original",      "The RENASOUND you know: black sandstone and sand.", "sandstone", "studio" },
             { "Playdough",     "Soft Clay colours, pillowy shapes.",           "clay",      "clay" },
             { "Pop Tiles",     "Black, with flat colour tiles and a stripe.",  "pop",       "tiles" },
             { "Blade",         "Midnight Studio in neon glass.",               "midnight",  "glass" },

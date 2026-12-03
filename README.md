@@ -6,10 +6,29 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.26: guitar and bass pedals
+
+A new **Guitar & Bass** group in the effects menu (with the Amp), every pedal with its own presets:
+
+- **Tremolo**: sine, triangle, square or harmonic (lows and highs pulsing in turn), free or in time with the song, panning in stereo.
+- **Vibe**: a photocell phaser with a throbbing lamp, chorus or vibrato.
+- **Octaver**: one and two octaves below, tracked from the note you play, and one above.
+- **Pitch Shifter**: Bend (a pedal from 0 to the interval: dive bombs, octave screams, drop tuning), Harmony (a second voice a set interval away) or Detune (a wide double).
+- **Spring Reverb**: the drip and boing of an amp's spring tank: dwell, decay, tension, tone, drip.
+- **Sustainer**: a compressor pedal: fast or slow, sustain, tone, blend.
+- **Acoustic**: makes an electric guitar sound acoustic: Dreadnought, Jumbo, Small body, Nylon or 12-string, with body size, resonance and top.
+- **Bass Driver**: a bass DI with drive, blend, presence and a three-band EQ with a sweepable mid.
+- **Analog Delay**: dark, warm repeats that wobble and can run away; free or in time.
+- **Swell**: fades every note in, like a violin or a volume pedal.
+- **Graphic EQ**: seven bands for guitar and bass.
+- **Piano** re-recorded: every C from C1 to C7, two takes of each, so every key plays from a sample at most half an octave away and sounds like a real piano all the way up and down. Letting go of a key damps the note; hold the sustain pedal to let it ring.
+- **Flanger** and **Auto Filter** got 26 more presets (Electric Guitar #1 to #9, Spacy Cymbal, Wah-wah, Talk To Me...).
+
 ## What's new in 0.25: themes
 
-Click the **palette icon** next to Update (or View > Themes...). Pick one of six looks; the whole app changes at once and is remembered. Each look changes how everything is drawn, not only its colours: buttons, knobs, faders, menus, tabs, clips, track headers and mixer strips.
+Click the **palette icon** next to Update (or View > Themes...). Pick one of seven looks; the whole app changes at once and is remembered. Each look changes how everything is drawn, not only its colours: buttons, knobs, faders, menus, tabs, clips, track headers and mixer strips.
 
+- **Original**: the RENASOUND you know: black sandstone with sand-coloured accents (the default).
 - **Playdough**: everything pressed out of one soft, light clay: raised keys, an inset time display, one terracotta accent.
 - **Pop Tiles**: black, with flat colour tiles (M yellow, S blue, R red), a four-colour stripe under the top bar, blue faders with pink handles.
 - **Blade**: midnight blue in neon glass: see-through panels, glowing edges and arcs.
