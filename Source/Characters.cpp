@@ -984,22 +984,22 @@ public:
     {
         APVTS::ParameterLayout l;
         l.add (choiceP ("v1wave", "VCO 1 Wave", { "Saw", "Square", "Triangle", "Sine" }, 1));
-        l.add (choiceP ("v1range", "VCO 1 Range", footage, 1));
+        l.add (choiceP ("v1range", "VCO 1 Range", footage, 2));
         l.add (floatParam ("v1pw", "VCO 1 Pulse Width", Range (5, 95), 50, "%"));
         l.add (choiceP ("v2wave", "VCO 2 Wave", { "Saw", "Square", "Triangle", "Sine" }, 0));
         l.add (choiceP ("v2range", "VCO 2 Range", footage, 2));
         l.add (floatParam ("v2det", "VCO 2 Detune", Range (-100, 100), 7, "ct"));
         l.add (choiceP ("v2sync", "VCO 2 Sync", { "Free", "Sync to 1" }, 0));
         l.add (floatParam ("mix1", "Mix VCO 1", Range (0, 100), 80, "%"));
-        l.add (floatParam ("mix2", "Mix VCO 2", Range (0, 100), 50, "%"));
+        l.add (floatParam ("mix2", "Mix VCO 2", Range (0, 100), 0, "%"));
         l.add (floatParam ("mixnoise", "Mix Noise", Range (0, 100), 0, "%"));
         l.add (choiceP ("vcftype", "VCF", { "Low", "Band", "High" }, 0));
-        l.add (floatParam ("cutoff", "Cutoff", skewed (30, 18000, 1000), 900, "Hz"));
-        l.add (floatParam ("reso", "Resonance", Range (0, 100), 40, "%"));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (30, 18000, 1000), 48, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 45, "%"));
         l.add (floatParam ("drive", "Drive", Range (0, 100), 30, "%"));
         addAdsr (l, "e1", "Env 1", 2, 350, 30, 300);
-        l.add (floatParam ("e1amt", "Env 1 > Cutoff", Range (-100, 100), 50, "%"));
-        addAdsr (l, "e2", "Env 2", 2, 400, 90, 200);
+        l.add (floatParam ("e1amt", "Env 1 > Cutoff", Range (-100, 100), 5, "%"));
+        addAdsr (l, "e2", "Env 2", 110, 420, 10, 90);
         l.add (choiceP ("lfowave", "LFO Wave", lfoWaveNames(), 1));
         l.add (floatParam ("lforate", "LFO Rate", skewed (0.05f, 30, 3), 2, "Hz"));
         for (int c = 1; c <= numCables; ++c)
@@ -1007,12 +1007,12 @@ public:
             const juce::String p = "c" + juce::String (c), N = "Cable " + juce::String (c);
             l.add (choiceP (p + "src", N + " From", patchSources, c == 1 ? 1 : c == 2 ? 7 : 0));
             l.add (choiceP (p + "dst", N + " To", patchDests, c == 1 ? 2 : c == 2 ? 3 : 0));
-            l.add (floatParam (p + "amt", N + " Amount", Range (-100, 100), c == 1 ? 30 : c == 2 ? 25 : 0, "%"));
+            l.add (floatParam (p + "amt", N + " Amount", Range (-100, 100), 0, "%"));
         }
         l.add (floatParam ("glide", "Glide", skewed (0, 1500, 150), 0, "ms"));
-        l.add (floatParam ("voices", "Voices", Range (1, 10, 1), 10, ""));
+        l.add (floatParam ("voices", "Voices", Range (1, 10, 1), 1, ""));
         l.add (floatParam ("velocity", "Velocity", Range (0, 100), 40, "%"));
-        l.add (floatParam ("volume", "Volume", Range (-36, 6), -8, "dB"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), 2, "dB"));
         return l;
     }
 
@@ -1026,7 +1026,7 @@ private:
     struct Voice
     {
         int note = -1; double freq = 440, target = 440; float vel = 1; juce::int64 age = 0;
-        Osc v1, v2, noise; Svf f; Adsr amp, e1; Lfo lfo; float sh = 0;
+        Osc v1, v2, noise; Svf f, f2; Adsr amp, e1; Lfo lfo; float sh = 0;
         float noteLevel() const { return amp.level; }
     };
     std::array<Voice, 10> voices;
@@ -1101,8 +1101,13 @@ private:
                 const float bb = v.v2.next (w2, f2, sr, 0.5f);
                 float x = a * m1 + bb * m2 + noiseV * mn;
                 if ((i & 15) == 0 || i == from)
-                    v.f.set (cutoff * std::pow (2.0f, e1amt * 6.0f * e1 + in[3] * 4.0f), juce::jlimit (0.0f, 1.0f, reso + in[4]), sr);
+                {
+                    const float fc = cutoff * std::pow (2.0f, e1amt * 6.0f * e1 + in[3] * 4.0f);
+                    v.f.set (fc, juce::jlimit (0.0f, 1.0f, reso + in[4]), sr);
+                    v.f2.set (fc, 0.0f, sr);
+                }
                 x = v.f.process (fastTanh (x * (1.0f + drive * 3.0f)) / (1.0f + drive), vtype == 0 ? 0 : vtype == 1 ? 1 : 2);
+                if (vtype == 0) x = v.f2.process (x, 0);   // the low-pass is a steep 24 dB one, like a modular's ladder
                 const float g = juce::jmax (0.0f, e2 * (1.0f + in[5])) * (1.0f - velAmt + velAmt * v.vel) * 0.9f;
                 const float pan = juce::jlimit (0.0f, 1.0f, 0.5f + in[7] * 0.5f);
                 b.addSample (0, i, x * g * (1 - pan) * 1.4f);

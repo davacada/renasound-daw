@@ -579,6 +579,39 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 4 && juce::String (argv[1]) == "--phrase")
+    {
+        // a low bass phrase (the end of the user's song "Voda"): --phrase <device id> <out.wav> [preset]
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000;
+        const double on[] { 0.0, 0.125, 0.479, 0.966, 1.288, 1.766, 2.253, 2.575, 2.697, 3.061, 3.547, 3.672, 3.872, 3.994, 4.348, 4.839 };
+        const int nt[] { 30, 30, 37, 30, 30, 37, 30, 30, 30, 37, 30, 30, 30, 30, 37, 25 };
+        auto fx = rs::createBuiltinFx (argv[2]);
+        fx->setPlayConfigDetails (2, 2, sr, 512); fx->prepareToPlay (sr, 512);
+        if (argc > 4) for (auto& pr : rs::factoryPresets (argv[2])) if (pr.name == juce::String (argv[4])) rs::applyFactoryPreset (*fx, pr);
+        const int len = (int) (sr * 6.5);
+        juce::AudioBuffer<float> b (2, len); b.clear();
+        for (int pos = 0; pos < len; pos += 512)
+        {
+            const int n = juce::jmin (512, len - pos);
+            juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+            juce::MidiBuffer m;
+            for (int k = 0; k < 16; ++k)
+            {
+                const double next = k < 15 ? on[k + 1] : on[k] + 0.4;
+                const int a0 = (int) (on[k] * sr), a1 = (int) ((juce::jmin (next - 0.02, on[k] + 0.3)) * sr);
+                if (a0 >= pos && a0 < pos + n) m.addEvent (juce::MidiMessage::noteOn (1, nt[k], 0.8f), a0 - pos);
+                if (a1 >= pos && a1 < pos + n) m.addEvent (juce::MidiMessage::noteOff (1, nt[k]), a1 - pos);
+            }
+            fx->processBlock (view, m);
+        }
+        juce::WavAudioFormat wav; juce::File f (argv[3]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        w->writeFromAudioSampleBuffer (b, 0, len);
+        std::cout << "peak " << juce::Decibels::gainToDecibels (b.getMagnitude (0, len)) << "\n";
+        return 0;
+    }
+
     if (argc >= 3 && juce::String (argv[1]) == "--nsdemo")
     {
         // Nightshift's club presets, each playing a little phrase that suits it (120 BPM)

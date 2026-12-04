@@ -580,18 +580,31 @@ namespace
     // ---- Patchbay: c*src 0 Off 1 LFO 2 S&H 3 Env1 4 Env2 5 VCO2 6 Noise 7 Velocity 8 Mod wheel 9 Key;
     //                c*dst 0 VCO1 pitch 1 VCO2 pitch 2 PW 3 Cutoff 4 Reso 5 VCA 6 LFO rate 7 Pan; ranges 0 32' .. 4 2' ----
     const std::vector<P> patchbay {
-        { "Heavy Bass",       { { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 0 }, { "v2range", 1 }, { "v2det", 6 }, { "mix2", 55 }, { "cutoff", 450 }, { "reso", 45 }, { "drive", 60 },
+        { "Deep Water Sub", { { "v1wave", 1 }, { "v1range", 2 }, { "mix2", 0 }, { "cutoff", 48 }, { "reso", 45 }, { "e1amt", 5 }, { "e2a", 110 }, { "e2d", 420 }, { "e2s", 10 }, { "e2r", 90 }, { "c1amt", 0 }, { "c2amt", 0 }, { "voices", 1 }, { "volume", 2 } } },
+        { "Round Sub Pluck",  { { "e2a", 3 }, { "e2d", 250 }, { "e2s", 0 }, { "e2r", 60 }, { "volume", 5 } } },
+        { "Long Deep Sub",    { { "e2a", 60 }, { "e2d", 1200 }, { "e2s", 70 }, { "e2r", 250 } } },
+        { "Growl Sub",        { { "drive", 75 }, { "cutoff", 75 }, { "reso", 55 }, { "v2wave", 0 }, { "v2range", 2 }, { "v2det", 0 }, { "mix2", 15 } } },
+        { "Sub Kick Drop",    { { "cutoff", 60 }, { "e1a", 1 }, { "e1d", 90 }, { "e1s", 0 }, { "e1r", 50 }, { "e1amt", 30 },
+                                { "c3src", 3 }, { "c3dst", 0 }, { "c3amt", 100 }, { "e2a", 1 }, { "e2d", 700 }, { "e2s", 0 }, { "e2r", 200 } } },
+        { "Octave Sub",       { { "v2wave", 1 }, { "v2range", 1 }, { "v2det", 0 }, { "mix2", 45 }, { "cutoff", 45 } } },
+        { "Sliding Sub",      { { "glide", 140 } } },
+        { "Velocity Sub",     { { "c2amt", 45 }, { "reso", 50 }, { "velocity", 80 } } },
+        { "Wobble Sub",       { { "c1src", 1 }, { "c1dst", 3 }, { "c1amt", 45 }, { "lfowave", 0 }, { "lforate", 3 }, { "cutoff", 60 }, { "reso", 60 }, { "e2d", 600 }, { "e2s", 80 }, { "volume", -2 } } },
+        { "Breathing Sub Pad",{ { "voices", 6 }, { "e2a", 600 }, { "e2d", 1500 }, { "e2s", 80 }, { "e2r", 1200 }, { "c1src", 1 }, { "c1dst", 5 }, { "c1amt", 35 },
+                                { "lfowave", 0 }, { "lforate", 0.4f }, { "v2wave", 0 }, { "v2range", 2 }, { "v2det", 8 }, { "mix2", 30 }, { "cutoff", 140 }, { "volume", -2 } } },
+        { "Pulse Sub",        { { "c1src", 1 }, { "c1dst", 2 }, { "c1amt", 60 }, { "lforate", 0.8f }, { "cutoff", 90 }, { "reso", 30 } } },
+        { "Heavy Bass",       { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 0 }, { "v2range", 1 }, { "v2det", 6 }, { "mix2", 55 }, { "cutoff", 450 }, { "reso", 45 }, { "drive", 60 },
                                 { "e1amt", 45 }, { "e1d", 300 }, { "e1s", 20 }, { "voices", 1 }, { "c1src", 0 }, { "c2src", 7 }, { "c2dst", 3 }, { "c2amt", 30 } } },
-        { "32' Square Bass",  { { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 40 }, { "cutoff", 800 }, { "reso", 20 }, { "e1amt", 20 }, { "voices", 1 }, { "c1src", 0 } } },
-        { "Sync Lead",        { { "v1wave", 0 }, { "v1range", 2 }, { "v2wave", 0 }, { "v2range", 3 }, { "v2sync", 1 }, { "mix1", 30 }, { "mix2", 80 }, { "cutoff", 3000 }, { "glide", 60 }, { "voices", 1 },
+        { "32' Square Bass",  { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 1 }, { "v1range", 0 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 40 }, { "cutoff", 800 }, { "reso", 20 }, { "e1amt", 20 }, { "voices", 1 }, { "c1src", 0 } } },
+        { "Sync Lead",        { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 0 }, { "v1range", 2 }, { "v2wave", 0 }, { "v2range", 3 }, { "v2sync", 1 }, { "mix1", 30 }, { "mix2", 80 }, { "cutoff", 3000 }, { "glide", 60 }, { "voices", 1 },
                                 { "c1src", 3 }, { "c1dst", 1 }, { "c1amt", 40 }, { "c2src", 8 }, { "c2dst", 0 }, { "c2amt", 5 } } },
-        { "S&H Bleeps",       { { "v1wave", 3 }, { "v1range", 3 }, { "mix2", 0 }, { "cutoff", 1500 }, { "reso", 70 }, { "lforate", 8 }, { "e2d", 150 }, { "e2s", 0 },
+        { "S&H Bleeps",       { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 3 }, { "v1range", 3 }, { "mix2", 0 }, { "cutoff", 1500 }, { "reso", 70 }, { "lforate", 8 }, { "e2d", 150 }, { "e2s", 0 },
                                 { "c1src", 2 }, { "c1dst", 3 }, { "c1amt", 70 }, { "c2src", 2 }, { "c2dst", 0 }, { "c2amt", 20 } } },
-        { "Modular Perc",     { { "v1wave", 3 }, { "v1range", 2 }, { "mix2", 0 }, { "mixnoise", 30 }, { "vcftype", 1 }, { "cutoff", 1200 }, { "reso", 70 }, { "e1amt", 80 }, { "e1d", 90 }, { "e1s", 0 },
+        { "Modular Perc",     { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 3 }, { "v1range", 2 }, { "mix2", 0 }, { "mixnoise", 30 }, { "vcftype", 1 }, { "cutoff", 1200 }, { "reso", 70 }, { "e1amt", 80 }, { "e1d", 90 }, { "e1s", 0 },
                                 { "e2a", 0.5f }, { "e2d", 140 }, { "e2s", 0 }, { "e2r", 90 }, { "c1src", 2 }, { "c1dst", 3 }, { "c1amt", 30 } } },
-        { "Drone Patch",      { { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 0 }, { "v2range", 2 }, { "v2det", 702 / 100.0f }, { "cutoff", 700 }, { "reso", 55 }, { "e2a", 1500 }, { "e2r", 2500 },
+        { "Drone Patch",      { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 0 }, { "v2range", 2 }, { "v2det", 702 / 100.0f }, { "cutoff", 700 }, { "reso", 55 }, { "e2a", 1500 }, { "e2r", 2500 },
                                 { "lforate", 0.08f }, { "c1src", 1 }, { "c1dst", 3 }, { "c1amt", 50 }, { "c2src", 1 }, { "c2dst", 7 }, { "c2amt", 60 } } },
-        { "Wobble Patch",     { { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 60 }, { "cutoff", 300 }, { "reso", 55 }, { "drive", 45 }, { "lforate", 4 }, { "voices", 1 },
+        { "Wobble Patch",     { { "v1range", 1 }, { "mix2", 50 }, { "cutoff", 900 }, { "reso", 40 }, { "e1amt", 50 }, { "e2a", 2 }, { "e2d", 400 }, { "e2s", 90 }, { "e2r", 200 }, { "c1amt", 30 }, { "c2amt", 25 }, { "voices", 10 }, { "volume", -8 }, { "v1wave", 0 }, { "v1range", 1 }, { "v2wave", 1 }, { "v2range", 1 }, { "mix2", 60 }, { "cutoff", 300 }, { "reso", 55 }, { "drive", 45 }, { "lforate", 4 }, { "voices", 1 },
                                 { "c1src", 1 }, { "c1dst", 3 }, { "c1amt", 80 }, { "c2src", 8 }, { "c2dst", 6 }, { "c2amt", 60 } } } };
 
     // ---- Organ: drawbars db1..db9 (16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5' 1 1/3' 1'), 0..8; model 0 tonewheel 1 combo F 2 combo V;

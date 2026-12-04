@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.34: Patchbay's deep sub
+
+- Patchbay's low-pass filter is now a steep 24 dB one, like a modular's, so low notes come out round and deep.
+- A fresh Patchbay starts as "Deep Water Sub", a soft, swelling sub bass.
+- 10 more sub presets built on it: Round Sub Pluck, Long Deep Sub, Growl Sub, Sub Kick Drop, Octave Sub, Sliding Sub, Velocity Sub, Wobble Sub, Breathing Sub Pad and Pulse Sub.
+
 ## What's new in 0.33: calmer synth panels, and Nightshift grows up
 
 - The six character synths (Twin 80, Nightshift, Sketch, Rave, Patchbay, Prism) are laid out in colour-coded sections: orange for sound, yellow for filter, blue for envelopes, green for movement, purple for effects, grey for output.
