@@ -31,6 +31,7 @@ namespace rs::theme
         float grain = 0.09f;  // how strong the stone / paper / film grain is
         bool mono = false;
         bool light = false;
+        const char* scene = nullptr;   // a painted landscape behind the whole window (Scenes.h); the panels are see-through
     };
 
     inline const std::vector<Palette>& palettes()
@@ -78,6 +79,10 @@ namespace rs::theme
               0xfff0ebe0, 0xfff8f4eb, 0xffe8e1d2, 0xffeee8dc, 0xfff4efe5, 0xffd8d0bf, 0xffbdb3a0, 0xff161616, 0xff6b655b, 0xff2459d6, 0xffffbf1f, 0xffe8413b, 0xff161616, 0xff8a7660, 0.05f, false, true },
             { "pop", "Pop Night", "Black with bold pop-art blocks.",
               0xff111111, 0xff181818, 0xff222222, 0xff141414, 0xff191919, 0xff2c2c2c, 0xff3f3f3f, 0xfff5f5f5, 0xff9a9a9a, 0xff3a86ff, 0xffffbe0b, 0xffff006e, 0xffffffff, 0xffffffff, 0.04f },
+            { "bluehour", "Blue Hour", "A valley city at dusk: twilight sky, lit towers, a green-lit dome, a train streaking past.",
+              0x400b1422, 0x48122036, 0xcc1b2d48, 0x200e192b, 0x34122034, 0x6022344f, 0xa035507a, 0xffeef3fb, 0xffa9b9d3, 0xffffb347, 0xff8ef08a, 0xffff6f5b, 0xfffff1d6, 0xffffc6a0, 0.05f, false, false, "bluehour" },
+            { "cloudforest", "Cloud Forest", "Sunrise over jungle ridges: a burning sun, mist in the valleys, ferns lit from behind.",
+              0x400c110b, 0x48151a11, 0xcc2a2a1a, 0x200f150e, 0x34141a10, 0x602a3120, 0xa05a4528, 0xfffff1e0, 0xffd8c3a3, 0xffff8a2b, 0xffb5e06a, 0xffe0453a, 0xffffe0a8, 0xffffb070, 0.06f, false, false, "cloudforest" },
             { "paper", "Paper", "Daylight: warm paper, graphite and a red pencil.",
               0xffe9e3d8, 0xfff3eee6, 0xfffbf8f2, 0xffefe9df, 0xffe7e0d4, 0xffd6cdbf, 0xffbdb2a2, 0xff2a2520, 0xff7a6f63, 0xffc2452d, 0xff3b7d8c, 0xffd7263a, 0xff2a2520, 0xff8a7660, 0.10f, false, true },
         };
@@ -496,6 +501,8 @@ namespace rs::theme
             { "Windows 95",    "Desktop 95 with grey bevels.",                 "desktop95", "retro" },
             { "Paper Tape",    "An adding machine: keys, walnut and a paper roll.", "adding", "keycap" },
             { "Dark Clay",     "Soft Clay in charcoal, with an ember glow.",    "charcoal",  "clay" },
+            { "Blue Hour",     "Live inside a valley city at dusk: towers, a lit dome, a passing train.", "bluehour", "glass" },
+            { "Cloud Forest",  "Live inside a jungle sunrise: burning sun, misty ridges, ferns.",     "cloudforest", "studio" },
         };
         return v;
     }

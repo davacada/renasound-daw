@@ -458,6 +458,20 @@ ClipPtr Project::splitClip (int clipId, double atBeat)
     return right;
 }
 
+bool Project::isHeard (const Track& t) const
+{
+    if (t.isMaster) return true;
+    if (t.mute) return false;
+    bool anySolo = false;
+    for (auto& x : tracks) anySolo = anySolo || x->solo;
+    if (! anySolo) return true;
+    if (t.solo) return true;
+    for (auto& s : tracks) if (s->isSubmix && s->id == t.submixId && ! t.isSubmix && s->solo) return true;   // its submix is soloed
+    if (t.isSubmix)
+        for (auto& c : tracks) if (c->solo && c->submixId == t.id && ! c->isSubmix) return true;           // one of its tracks is soloed
+    return false;
+}
+
 TrackPtr Project::findTrack (int trackId) const
 {
     if (trackId == master->id) return master;

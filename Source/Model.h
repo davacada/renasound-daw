@@ -348,6 +348,8 @@ public:
     std::function<FxPtr (const juce::String& type, const juce::PluginDescription*, juce::String& error)> createFx;
 
     TrackPtr findTrack (int trackId) const;
+    // whether a track can be heard with the current mute and solo buttons (as the engine decides)
+    bool isHeard (const Track&) const;
     ClipPtr findClip (int clipId, TrackPtr* ownerOut = nullptr) const;
     double getEndBeat() const;
 

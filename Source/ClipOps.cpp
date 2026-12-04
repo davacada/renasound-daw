@@ -485,6 +485,53 @@ Clipboard copy (const Project& p, const std::vector<int>& ids)
     return cb;
 }
 
+Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double from, double to)
+{
+    Clipboard cb;
+    if (to <= from) return cb;
+    const double spb = 60.0 / p.bpm;
+    for (int tid : trackIds)
+    {
+        auto t = p.findTrack (tid);
+        if (t == nullptr) continue;
+        int index = 0;
+        for (int i = 0; i < (int) p.tracks.size(); ++i) if (p.tracks[(size_t) i] == t) index = i;
+        const juce::ScopedLock sl (p.lock);
+        for (auto& src : t->clips)
+        {
+            const double s = src->startBeat, e = src->getEndBeat (p.bpm);
+            if (e <= from + 1.0e-9 || s >= to - 1.0e-9) continue;
+            Clip c = *src;
+            const double a = juce::jmax (from, s), b = juce::jmin (to, e);
+            const double cutStart = a - s;                     // beats trimmed off the front
+            if (c.type == Clip::Type::Audio)
+            {
+                c.offsetSeconds += cutStart * spb;
+                c.lengthSeconds = (b - a) * spb;
+                c.fadeInSeconds = a > s ? 0.0 : juce::jmin (c.fadeInSeconds, c.lengthSeconds);
+                c.fadeOutSeconds = b < e ? 0.0 : juce::jmin (c.fadeOutSeconds, c.lengthSeconds);
+            }
+            else
+            {
+                std::vector<MidiNote> keep;
+                for (auto n : c.notes)
+                {
+                    if (n.start < cutStart - 1.0e-9 || n.start >= cutStart + (b - a) - 1.0e-9) continue;   // starts outside the part
+                    n.start -= cutStart;
+                    n.length = juce::jmin (n.length, (b - a) - n.start);
+                    keep.push_back (n);
+                }
+                c.notes = keep;
+                c.lengthBeats = b - a;
+            }
+            c.startBeat = a - from;
+            cb.items.push_back ({ t->id, index, c });
+        }
+    }
+    cb.span = to - from;
+    return cb;
+}
+
 std::vector<int> paste (Project& p, const Clipboard& cb, double atBeat, int selectedTrackId)
 {
     std::vector<int> made;

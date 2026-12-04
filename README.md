@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.35: landscapes, part copy and paste, quieter faders
+
+- Two new looks that paint a whole landscape behind the app: Blue Hour (a valley city at dusk, with a cathedral, a passing train and palms) and Cloud Forest (sunrise over jungle ridges, mist and ferns).
+- A selected part of a clip can be copied, cut, pasted at the playhead and deleted, with Cmd/Ctrl + C, X, V and the Delete key (including the Mac's delete key), or from its right-click menu.
+- Clicking in the arrangement puts the playhead where you clicked, to the nearest 1/16, like in the editor.
+- Soloing a track fades all the others; a muted track fades too.
+- RENASYNTH is in the instrument list with the other RENASOUND instruments.
+- Volume faders only move when you grab their handle.
+
 ## What's new in 0.34: Patchbay's deep sub
 
 - Patchbay's low-pass filter is now a steep 24 dB one, like a modular's, so low notes come out round and deep.

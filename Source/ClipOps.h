@@ -47,6 +47,9 @@ struct Clipboard
 };
 
 Clipboard copy (const Project&, const std::vector<int>& clipIds);
+// Copies of just the part of clips between two beats on some tracks (a range selection), trimmed to it.
+// Positions are relative to the range's start, so pasting keeps the gaps; the span is the whole range.
+Clipboard copyRange (const Project&, const std::vector<int>& trackIds, double from, double to);
 // Pastes at a beat. Clips go back to the tracks they came from; if they all came from one
 // track and another track of the same kind is selected, they go there. Returns the new ids.
 std::vector<int> paste (Project&, const Clipboard&, double atBeat, int selectedTrackId);

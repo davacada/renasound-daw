@@ -1,3 +1,4 @@
+#include "HandleSlider.h"
 #include "MixerView.h"
 #include "DeviceWindow.h"
 #include "InsertList.h"
@@ -73,6 +74,7 @@ public:
         if (! pan.isMouseButtonDown()) pan.setValue (ap >= -1.0f ? ap : track->pan, juce::dontSendNotification);
         mute.setToggleState (track->mute, juce::dontSendNotification);
         solo.setToggleState (track->solo, juce::dontSendNotification);
+        if (const float a = ctx.project.isHeard (*track) ? 1.0f : 0.4f; std::abs (getAlpha() - a) > 0.01f) setAlpha (a);
     }
 
     void resized() override
@@ -370,7 +372,8 @@ public:
 
     AppContext& ctx;
     TrackPtr track;
-    juce::Slider fader, pan;
+    HandleSlider fader;    // moves only when its handle is grabbed
+    juce::Slider pan;
     juce::TextButton mute { "M" }, solo { "S" };
     juce::Viewport insertView;
     InsertList inserts;

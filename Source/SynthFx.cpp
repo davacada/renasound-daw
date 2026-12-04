@@ -1,3 +1,4 @@
+#include "UI/HandleSlider.h"
 #include "SynthFx.h"
 #include "UI/GearKit.h"
 #include <complex>
@@ -1499,7 +1500,7 @@ private:
         for (auto* c : std::initializer_list<juce::Component*> { lfo2Wave, lfo2Target, lfo2Knobs[0], lfo2Knobs[1] }) c->setVisible (which == 1);
         repaint();
     }
-    juce::Slider volume;
+    HandleSlider volume;
     std::unique_ptr<APVTS::SliderAttachment> volumeAttach;
     struct Section { juce::Rectangle<int> area; juce::String title; juce::Colour colour; };
     std::vector<Section> sections;

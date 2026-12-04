@@ -325,23 +325,6 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
         if (ctx.openDevice) ctx.openDevice (track->id, track->instrument, true);
     });
     menu.addSeparator();
-    menu.addSectionHeader ("RENASYNTH");
-    const bool hasSynth = track->instrument != nullptr && track->instrument->type == "builtin:synth";
-    const auto current = hasSynth ? getSynthPatchName (track->instrument->processor.get()) : juce::String();
-    const auto& patches = getSynthPatches();
-    for (auto& cat : getSynthCategories())
-    {
-        juce::PopupMenu sub;
-        bool any = false;
-        for (int i = 0; i < (int) patches.size(); ++i)
-            if (patches[(size_t) i].category == cat)
-            {
-                const bool on = hasSynth && current == patches[(size_t) i].name;
-                any = any || on;
-                sub.addItem (patches[(size_t) i].name, true, on, [&ctx, trackId, i] { chooseSynthSound (ctx, trackId, i); });
-            }
-        menu.addSubMenu (cat, sub, true, nullptr, any);
-    }
 
     menu.addSectionHeader ("RENASOUND DRUMS");
     const auto kits = DrumMachine::getKitNames();
@@ -387,6 +370,27 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
     }
 
     menu.addSectionHeader ("RENASOUND INSTRUMENTS");
+    {
+        // RENASYNTH sits in the list with the others: its sounds by category
+        const bool hasSynth = track->instrument != nullptr && track->instrument->type == "builtin:synth";
+        const auto current = hasSynth ? getSynthPatchName (track->instrument->processor.get()) : juce::String();
+        const auto& patches = getSynthPatches();
+        juce::PopupMenu synthMenu;
+        for (auto& cat : getSynthCategories())
+        {
+            juce::PopupMenu sub;
+            bool any = false;
+            for (int i = 0; i < (int) patches.size(); ++i)
+                if (patches[(size_t) i].category == cat)
+                {
+                    const bool on = hasSynth && current == patches[(size_t) i].name;
+                    any = any || on;
+                    sub.addItem (patches[(size_t) i].name, true, on, [&ctx, trackId, i] { chooseSynthSound (ctx, trackId, i); });
+                }
+            synthMenu.addSubMenu (cat, sub, true, nullptr, any);
+        }
+        menu.addSubMenu ("RENASYNTH", synthMenu, true, nullptr, hasSynth);
+    }
     for (auto& info : getBuiltinInstrumentList())
     {
         const auto type = "builtin:" + info.id;

@@ -34,6 +34,7 @@ public:
     void zoom (float factor, int aroundX = -1);
     void zoomToFit();   // show the whole song
     double getSnap() const;       // 0 when snap is off
+    double playheadSnap() const;  // where a click puts the playhead: the grid, but never coarser than 1/16
     double getGridStep() const;   // the grid, whether or not snapping is on
 
     // clip editing, shared by the right-click menus and the keyboard commands

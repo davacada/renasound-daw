@@ -1,3 +1,4 @@
+#include "HandleSlider.h"
 #include "TimelineView.h"
 #include "TrackColours.h"
 #include "../DrumPatterns.h"
@@ -655,6 +656,8 @@ public:
         mute.setToggleState (track->mute, juce::dontSendNotification);
         solo.setToggleState (track->solo, juce::dontSendNotification);
         arm.setToggleState (track->armed, juce::dontSendNotification);
+        // muted, or not soloed while another track is: the whole header fades back
+        if (const float a = owner.ctx.project.isHeard (*track) ? 1.0f : 0.38f; std::abs (getAlpha() - a) > 0.01f) setAlpha (a);
         monitorButton.setToggleState (track->monitor.load(), juce::dontSendNotification);
         if (tunerButton.getToggleState() != track->tunerOn.load())
         {
@@ -1069,7 +1072,8 @@ public:
     juce::OwnedArray<ClipLaneHeader> clipLaneHeaders;
     juce::Viewport insertView;
     InsertList inserts;
-    juce::Slider volume, pan;
+    HandleSlider volume;   // moves only when its handle is grabbed
+    juce::Slider pan;
 
     // the instrument's name as a pill with an arrow; click to choose another
     struct InstrumentPicker : juce::Button
@@ -1188,8 +1192,12 @@ public:
             auto& t = *p.tracks[(size_t) i];
             const int y = owner.trackTop (i) - owner.scrollY;
             if (y + owner.trackFullHeight (i) < 0 || y > getHeight()) continue;
+            // a track you can't hear (muted, or not soloed while another is): its clips fade back
+            const bool heard = p.isHeard (t);
+            if (! heard) g.beginTransparencyLayer (0.3f);
             for (auto& c : t.clips)
                 drawClip (g, t, *c, getClipBounds (i, *c));
+            if (! heard) g.endTransparencyLayer();
             drawAutomation (g, i);
         }
         if (p.showMaster)
@@ -1648,6 +1656,24 @@ public:
         else                            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     }
 
+    // a selected part of clips: Delete / Backspace (the Mac's delete key), and Cmd/Ctrl + C, X, V,
+    // handled right here so they work however the menus treat those keys
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        auto& ctx = owner.ctx;
+        if (! ctx.hasPartSelection()) return false;
+        const auto code = k.getKeyCode();
+        if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && ! k.getModifiers().isAnyModifierKeyDown())
+        { owner.deletePart(); return true; }
+        if (k.getModifiers().isCommandDown())
+        {
+            const auto ch = juce::CharacterFunctions::toLowerCase (k.getTextCharacter() != 0 ? k.getTextCharacter() : (juce::juce_wchar) code);
+            if (ch == 'c') { owner.copySelection(); return true; }
+            if (ch == 'x') { owner.cutSelection(); return true; }
+        }
+        return false;
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragLaneTrack = dragLane = dragPoint = -1;
@@ -1672,7 +1698,14 @@ public:
                 juce::Component::SafePointer<TimelineView> tv (&owner);
                 juce::PopupMenu m;
                 m.addSectionHeader ("Selected part");
-                m.addItem ("Delete this part", [tv] { if (tv) tv->deletePart(); });
+                const bool mac = (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::MacOSX) != 0;
+                const auto cmdKey = [mac] (const char* k) { return (mac ? juce::String::fromUTF8 ("\xe2\x8c\x98") : juce::String ("Ctrl+")) + k; };
+                juce::PopupMenu::Item cutItem ("Cut this part");   cutItem.shortcutKeyDescription = cmdKey ("X"); cutItem.action = [tv] { if (tv) tv->cutSelection(); };
+                juce::PopupMenu::Item copyItem ("Copy this part"); copyItem.shortcutKeyDescription = cmdKey ("C"); copyItem.action = [tv] { if (tv) tv->copySelection(); };
+                juce::PopupMenu::Item delItem ("Delete this part"); delItem.shortcutKeyDescription = mac ? juce::String::fromUTF8 ("\xe2\x8c\xab") : juce::String ("Delete");
+                delItem.action = [tv] { if (tv) tv->deletePart(); };
+                m.addItem (cutItem); m.addItem (copyItem); m.addItem (delItem);
+                m.addSeparator();
                 m.addItem ("Split at its edges", [tv]
                 {
                     if (! tv) return;
@@ -1750,7 +1783,13 @@ public:
             else { selectOnlyOnUp = true; ctx.selectedClipId = h.clip->id; if (ctx.onSelectionChanged) ctx.onSelectionChanged(); }
 
             anchor = h.clip;
-            if (h.clip->locked) { owner.repaint(); return; }
+            if (h.clip->locked)
+            {
+                // a locked clip can't move, but a click on it still puts the playhead there
+                ctx.engine.setPositionBeats (juce::jmax (0.0, ctx.snapBeat (downBeat, owner.playheadSnap())));
+                owner.repaint();
+                return;
+            }
             mode = h.edge == Edge::Left ? Mode::TrimLeft : h.edge == Edge::Right ? Mode::TrimRight : Mode::Move;
             duplicateOnDrag = mode == Mode::Move && e.mods.isAltDown();   // Option (Alt) + drag: drag copies, the originals stay
 
@@ -1785,7 +1824,7 @@ public:
             marqueeStartSelection = e.mods.isShiftDown() ? ctx.getSelectedClips() : std::vector<int>();
             if (! e.mods.isShiftDown()) ctx.clearClipSelection();
             ctx.rangeStart = ctx.rangeEnd = -1;
-            ctx.engine.setPositionBeats (juce::jmax (0.0, owner.ctx.snapBeat (downBeat, owner.getSnap())));
+            ctx.engine.setPositionBeats (juce::jmax (0.0, owner.ctx.snapBeat (downBeat, owner.playheadSnap())));
             mode = Mode::Marquee;
             marquee = {};
         }
@@ -1956,7 +1995,7 @@ public:
                 ctx.rangeStart = ctx.rangeEnd = -1;
                 ctx.rangeTracks.clear();
                 if (anchor != nullptr) ctx.selectClip (anchor->id);
-                ctx.engine.setPositionBeats (juce::jmax (0.0, ctx.snapBeat (downBeat, owner.getSnap())));
+                ctx.engine.setPositionBeats (juce::jmax (0.0, ctx.snapBeat (downBeat, owner.playheadSnap())));
             }
             dragging = false;
             mode = Mode::None;
@@ -1989,7 +2028,7 @@ public:
         if (dragging && mode != Mode::Marquee) owner.ctx.project.changed();
         // a plain click on a clip also puts the playhead there (a click on empty space already does)
         if (! dragging && mode != Mode::Marquee && mode != Mode::None && ! e.mods.isAnyModifierKeyDown())
-            owner.ctx.engine.setPositionBeats (juce::jmax (0.0, owner.ctx.snapBeat (downBeat, owner.getSnap())));
+            owner.ctx.engine.setPositionBeats (juce::jmax (0.0, owner.ctx.snapBeat (downBeat, owner.playheadSnap())));
         if (! dragging && selectOnlyOnUp && anchor != nullptr) owner.ctx.selectClip (anchor->id);
         if (mode == Mode::Marquee && ! dragging) owner.ctx.rangeStart = owner.ctx.rangeEnd = -1;
         marquee = {};
@@ -2442,6 +2481,13 @@ TimelineView::RowHit TimelineView::rowAt (int yInLanes) const
     return hit;
 }
 
+double TimelineView::playheadSnap() const
+{
+    // a click puts the playhead where you clicked, to the nearest 1/16 like in the editor, even when the grid is coarser
+    const double sn = getSnap();
+    return sn <= 0.0 ? 0.0 : juce::jmin (sn, 0.25);
+}
+
 double TimelineView::getSnap() const
 {
     return ctx.snapOn ? getGridStep() : 0.0;
@@ -2623,12 +2669,26 @@ void TimelineView::splitSelection (double beat)
 
 void TimelineView::copySelection()
 {
+    if (ctx.hasPartSelection())   // a selected part of some clips: just that part
+    {
+        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd);
+        if (ctx.notify) ctx.notify (ctx.clipboard.empty() ? juce::String ("Nothing there to copy") : juce::String ("Part copied"));
+        return;
+    }
     const auto ids = ctx.getSelectedClips();
     if (! ids.empty()) ctx.clipboard = clipops::copy (ctx.project, ids);
 }
 
 void TimelineView::cutSelection()
 {
+    if (ctx.hasPartSelection())
+    {
+        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd);
+        if (ctx.clipboard.empty()) return;
+        deletePart();
+        if (ctx.notify) ctx.notify ("Part cut");
+        return;
+    }
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
     if (ids.empty()) return;
     ctx.clipboard = clipops::copy (ctx.project, ids);

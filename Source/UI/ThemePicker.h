@@ -1,4 +1,5 @@
 #pragma once
+#include "Scenes.h"
 #include "Theme.h"
 
 namespace rs
@@ -189,7 +190,7 @@ private:
         auto tag = juce::Rectangle<float> ((float) r.getRight() - 96.0f, (float) r.getBottom() - 40.0f, 86.0f, 16.0f);
         g.setColour (juce::Colour (pal.accent));
         g.fillRoundedRectangle (tag, 8.0f);
-        g.setColour (juce::Colour (pal.light ? pal.panel : pal.bg));
+        g.setColour (juce::Colour (pal.light ? pal.panel : pal.bg).withAlpha (1.0f));
         g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
         g.drawText (juce::String (st.name).toUpperCase(), tag, juce::Justification::centred);
     }
@@ -222,7 +223,8 @@ private:
         juce::Path clip; clip.addRoundedRectangle (rf, 8.0f);
         g.reduceClipRegion (clip);
 
-        // window
+        // window (a scene theme shows its landscape behind)
+        if (p.scene != nullptr) g.drawImage (scenes::thumbnail (p.scene, r.getWidth(), r.getHeight()), rf);
         g.setColour (c (p.bg));
         g.fillRect (r);
         auto mock = r.reduced (8).withTrimmedBottom (44);
@@ -297,7 +299,7 @@ private:
             g.setColour (c (p.accent));
             g.fillEllipse (badge);
             juce::Path tick; tick.startNewSubPath (badge.getX() + 6, badge.getCentreY()); tick.lineTo (badge.getX() + 10, badge.getCentreY() + 4); tick.lineTo (badge.getRight() - 5, badge.getY() + 7);
-            g.setColour (c (p.bg));
+            g.setColour (c (p.bg).withAlpha (1.0f));
             g.strokePath (tick, juce::PathStrokeType (2.2f));
         }
     }

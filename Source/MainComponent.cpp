@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "UI/ThemePicker.h"
+#include "UI/Scenes.h"
 #include "SoundReplace.h"
 #include "AudioFit.h"
 #include "SoundMatch.h"
@@ -386,6 +387,11 @@ void MainComponent::paintOverChildren (juce::Graphics& g)
 
 void MainComponent::paint (juce::Graphics& g)
 {
+    // scene themes: a painted landscape behind everything, seen through the panels
+    if (auto* scene = theme::current().scene)
+        g.drawImageAt (scenes::backdrop (scene, getWidth(), getHeight()), 0, 0);
+    else
+        scenes::backdrop ({}, 0, 0);   // let go of the old picture
     g.fillAll (theme::bg);
 
     auto bar = getLocalBounds().removeFromTop (56);
@@ -1422,8 +1428,8 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
 
         case cmdUndo:     info.setInfo ("Undo", "", "Edit", 0); info.setActive (project.canUndo()); info.addDefaultKeypress ('z', cmd); break;
         case cmdRedo:     info.setInfo ("Redo", "", "Edit", 0); info.setActive (project.canRedo()); info.addDefaultKeypress ('z', cmd | shift); break;
-        case cmdCut:       info.setInfo ("Cut", "", "Edit", 0);        info.addDefaultKeypress ('x', cmd); info.setActive (timeline.hasClipSelection()); break;
-        case cmdCopy:      info.setInfo ("Copy", "", "Edit", 0);       info.addDefaultKeypress ('c', cmd); info.setActive (timeline.hasClipSelection()); break;
+        case cmdCut:       info.setInfo ("Cut", "", "Edit", 0);        info.addDefaultKeypress ('x', cmd); info.setActive (timeline.hasClipSelection() || ctx.hasPartSelection()); break;
+        case cmdCopy:      info.setInfo ("Copy", "", "Edit", 0);       info.addDefaultKeypress ('c', cmd); info.setActive (timeline.hasClipSelection() || ctx.hasPartSelection()); break;
         case cmdPaste:     info.setInfo ("Paste at playhead", "", "Edit", 0); info.addDefaultKeypress ('v', cmd); info.setActive (! ctx.clipboard.empty()); break;
         case cmdSelectAll: info.setInfo ("Select all clips", "", "Edit", 0); info.addDefaultKeypress ('a', cmd); break;
         case cmdJoin:      info.setInfo ("Join clips into one", "", "Edit", 0); info.addDefaultKeypress ('j', cmd); info.setActive (ctx.getSelectedClips().size() > 1); break;
@@ -1433,7 +1439,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdNudgeRight: info.setInfo ("Nudge clips right", "", "Edit", 0); info.addDefaultKeypress (KP::rightKey, 0); break;
         case cmdDeselect:  info.setInfo ("Deselect", "", "Edit", 0); info.addDefaultKeypress (KP::escapeKey, 0); break;
         case cmdDeleteClip:
-            info.setInfo ("Delete clip", "", "Edit", 0);
+            info.setInfo (ctx.hasPartSelection() ? "Delete selected part" : "Delete clip", "", "Edit", 0);
             info.addDefaultKeypress (KP::deleteKey, 0);
             info.addDefaultKeypress (KP::backspaceKey, 0);
             break;
