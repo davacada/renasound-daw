@@ -11,6 +11,7 @@
 #include "DspHelpers.h"
 #include "UI/Faceplate.h"
 #include "UI/GearKit.h"
+#include "UI/SynthFace.h"
 
 namespace rs
 {
@@ -390,159 +391,87 @@ private:
 // =============================================================================
 //  The faceplate: the wave you designed, live, above the knobs
 // =============================================================================
-class PrismFace : public EffectFace
+namespace
 {
-public:
-    explicit PrismFace (PrismFx& f) : EffectFace (f, gear::skin ("prism")), pr (f)
-    {
-        const auto lc = gear::ink ("prism");
-        const std::vector<std::pair<const char*, const char*>> ids {
-            { "again", "A GAIN" }, { "aratio", "A HARM" }, { "aphase", "A PHASE" },
-            { "bgain", "B GAIN" }, { "bratio", "B HARM" }, { "bphase", "B PHASE" },
-            { "cgain", "C GAIN" }, { "cratio", "C HARM" }, { "cphase", "C PHASE" },
-            { "dgain", "D GAIN" }, { "dratio", "D HARM" }, { "dphase", "D PHASE" },                  // 0..11: design
-            { "shape", "SHAPE" }, { "stack", "STACK" }, { "spread", "DETUNE" }, { "width", "WIDTH" },
-            { "octave", "OCTAVE" }, { "glide", "GLIDE" },                                             // 12..17: voice
-            { "cutoff", "CUTOFF" }, { "reso", "RES" }, { "fenv", "ENV" }, { "fkey", "KEY" },
-            { "fa", "A" }, { "fd", "D" }, { "fs", "S" }, { "fr", "R" },                               // 18..25: filter
-            { "aa", "A" }, { "ad", "D" }, { "as", "S" }, { "ar", "R" }, { "velocity", "VEL" }, { "volume", "VOLUME" },   // 26..31: amp
-            { "penv", "PITCH ENV" }, { "pdecay", "P DECAY" }, { "vibrate", "VIB RATE" }, { "vibdepth", "VIBRATO" },
-            { "wobrate", "FLT RATE" }, { "wobdepth", "FLT LFO" }, { "tremrate", "TRM RATE" }, { "tremdepth", "TREMOLO" },  // 32..39: motion
-            { "chorus", "CHORUS" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "ROOM" } };  // 40..44: fx
-        for (auto& [id, name] : ids) knob (id, name, lc, 52);
-        ftype = choice ("ftype");
-        dlyBox.addItemList (delayNames, 1);
-        dlyBox.setSelectedItemIndex ((int) p ("dlytime"), juce::dontSendNotification);
-        dlyBox.onChange = [this] { if (auto* q = fx.state.getParameter ("dlytime")) q->setValueNotifyingHost (q->convertTo0to1 ((float) dlyBox.getSelectedItemIndex())); };
-        addAndMakeVisible (dlyBox);
-        setSize (1180, 556);
-        startTimerHz (30);
-    }
-    void timerCallback() override
-    {
-        if (dlyBox.getSelectedItemIndex() != (int) p ("dlytime")) dlyBox.setSelectedItemIndex ((int) p ("dlytime"), juce::dontSendNotification);
-        repaint (screen);
-    }
+    juce::Rectangle<float> G (float x, float y, float w, float h) { return { x, y, w, h }; }
+    const juce::Colour partialColours[] { juce::Colour (0xffff6b6b), juce::Colour (0xff7cf29a), juce::Colour (0xff6bb8ff), juce::Colour (0xfff5d96b) };
+    constexpr float barsFrom = 0.74f;   // the partial bars take the screen's right quarter
 
-    void paint (juce::Graphics& g) override
+    juce::AudioProcessorEditor* prismFace (PrismFx& pr)
     {
-        gear::panel (g, getLocalBounds(), "prism");
-        const auto& sp = gear::spec ("prism");
-        // the wave
-        auto a = screen.toFloat();
-        g.setColour (juce::Colour (0xff04121a));
-        g.fillRoundedRectangle (a, 8.0f);
-        auto plot = a.reduced (14, 12);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.drawHorizontalLine ((int) plot.getCentreY(), plot.getX(), plot.getRight());
-        const auto w = pr.waveShape();
-        const float lvl = juce::jlimit (0.0f, 1.0f, pr.liveLevel.load() * 2.0f);
-        for (int copy = 0; copy < 3; ++copy)
+        using R = FaceSection::Role;
+        std::vector<FaceSection> s {
+            FaceSection { "PARTIALS", G (0, 4.4f, 9, 4), { { "aratio", "A HARM" }, { "bratio", "B HARM" }, { "cratio", "C HARM" }, { "dratio", "D HARM" } } }
+                .as (R::Sound).extra ({ { "again", "A GAIN" }, { "bgain", "B GAIN" }, { "cgain", "C GAIN" }, { "dgain", "D GAIN" },
+                                        { "aphase", "A PHASE" }, { "bphase", "B PHASE" }, { "cphase", "C PHASE" }, { "dphase", "D PHASE" } }),
+            FaceSection { "VOICE", G (9, 4.4f, 8, 4), { { "shape", "SHAPE" }, { "stack", "STACK" }, { "spread", "DETUNE" }, { "width", "WIDTH" } } }
+                .as (R::Sound).extra ({ { "octave", "OCTAVE" }, { "glide", "GLIDE" } }),
+            FaceSection { "MOVEMENT", G (17, 4.4f, 7, 4), { { "vibdepth", "VIBRATO" }, { "tremdepth", "TREMOLO" }, { "wobdepth", "FLT LFO" }, { "penv", "PITCH ENV" } } }
+                .as (R::Motion).extra ({ { "vibrate", "VIB RATE" }, { "tremrate", "TRM RATE" }, { "wobrate", "FLT RATE" }, { "pdecay", "P DECAY" } }),
+            FaceSection { "FILTER", G (0, 8.4f, 9, 4), { { "fenv", "ENV" }, { "fkey", "KEY" } }, { "ftype" }, {}, 1 }.filter ("cutoff", "reso", "ftype").share (0.6f),
+            FaceSection { "FILTER ENV", G (9, 8.4f, 7.5f, 4) }.envelope ("fa", "fd", "fs", "fr"),
+            FaceSection { "AMP", G (16.5f, 8.4f, 7.5f, 4) }.envelope ("aa", "ad", "as", "ar"),
+            FaceSection { "CHORUS  /  DELAY  /  REVERB", G (0, 12.4f, 16, 3.6f), { { "chorus", "CHORUS" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "ROOM" } },
+                          {}, { "dlytime" }, 1 }.as (R::Effects),
+            FaceSection { "OUTPUT", G (16, 12.4f, 8, 3.6f), { { "velocity", "VEL" }, { "volume", "VOLUME" } } } };
+
+        auto* raw = &pr;
+        auto paint = [raw] (juce::Graphics& g, juce::Rectangle<float> plot, BuiltinFx&)
         {
-            juce::Path p;
-            const float off = copy * 0.08f;
-            for (int i = 0; i < 2 * 256; ++i)
+            const auto& sp = gear::spec ("prism");
+            g.setColour (juce::Colour (0xff04121a)); g.fillRect (plot.expanded (10, 8));
+            auto bars = plot.removeFromRight (plot.getWidth() * (1.0f - barsFrom));
+            plot.removeFromRight (12);
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.drawHorizontalLine ((int) plot.getCentreY(), plot.getX(), plot.getRight());
+            const auto w = raw->waveShape();
+            const float lvl = juce::jlimit (0.0f, 1.0f, raw->liveLevel.load() * 2.0f);
+            for (int copy = 0; copy < 3; ++copy)
             {
-                const float x = plot.getX() + plot.getWidth() * i / 511.0f;
-                const float y = plot.getCentreY() - w[(size_t) ((i + (int) (off * 256)) % 256)] * plot.getHeight() * 0.42f * (copy == 0 ? 1.0f : 0.8f);
-                if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                juce::Path p;
+                const float off = copy * 0.08f;
+                for (int i = 0; i < 2 * 256; ++i)
+                {
+                    const float x = plot.getX() + plot.getWidth() * i / 511.0f;
+                    const float y = plot.getCentreY() - w[(size_t) ((i + (int) (off * 256)) % 256)] * plot.getHeight() * 0.42f * (copy == 0 ? 1.0f : 0.8f);
+                    if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+                }
+                g.setColour (sp.accent.withAlpha (copy == 0 ? 0.25f + 0.5f * lvl : 0.12f));
+                g.strokePath (p, juce::PathStrokeType (copy == 0 ? 6.0f : 2.0f));
+                if (copy == 0) { g.setColour (sp.accent.brighter (0.5f)); g.strokePath (p, juce::PathStrokeType (1.8f)); }
             }
-            g.setColour (sp.accent.withAlpha (copy == 0 ? 0.25f + 0.5f * lvl : 0.12f));
-            g.strokePath (p, juce::PathStrokeType (copy == 0 ? 6.0f : 2.0f));
-            if (copy == 0) { g.setColour (sp.accent.brighter (0.5f)); g.strokePath (p, juce::PathStrokeType (1.8f)); }
-        }
-        // the four partials as bars
-        const juce::Colour cols[] { juce::Colour (0xffff6b6b), juce::Colour (0xff7cf29a), juce::Colour (0xff6bb8ff), juce::Colour (0xfff5d96b) };
-        auto bars = plot.removeFromRight (120).withTrimmedTop (plot.getHeight() * 0.1f);
-        for (int k = 0; k < 4; ++k)
-        {
-            static const char* gid[] { "again", "bgain", "cgain", "dgain" };
-            const float gv = pr.param (gid[k]) * 0.01f;
-            auto col = bars.removeFromLeft (30).reduced (6, 0);
-            g.setColour (cols[k].withAlpha (0.25f));
-            g.fillRect (col);
-            g.setColour (cols[k]);
-            g.fillRect (col.withTop (col.getBottom() - col.getHeight() * gv));
-            g.setFont (theme::font (11.0f, true));
-            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + k)), col.withY (col.getBottom() + 2).withHeight (12).expanded (4, 0), juce::Justification::centred);
-        }
-        gear::bezel (g, a, 8.0f);
-        // section titles
-        g.setColour (gear::ink ("prism"));
-        g.setFont (theme::font (11.5f, true));
-        for (auto& [r, t] : titles) g.drawText (t, r, juce::Justification::centredLeft);
-        g.setColour (gear::ink ("prism").withAlpha (0.25f));
-        for (auto& [r, t] : titles) g.drawHorizontalLine (r.getBottom(), (float) r.getX() + juce::GlyphArrangement::getStringWidth (theme::font (11.5f, true), t) + 8, (float) r.getRight());
-    }
-
-    void resized() override
-    {
-        titles.clear();
-        auto r = getLocalBounds().reduced (20, 12);
-        r.removeFromTop (40);
-        auto top = r.removeFromTop (190);
-        screen = top.removeFromLeft (440);
-        top.removeFromLeft (16);
-        // design: 4 rows of 3 knobs
-        section (top.removeFromTop (16), "DESIGN  -  FOUR PARTIALS");
-        auto design = top;
-        const int dw = design.getWidth() / 2;
-        auto colA = design.removeFromLeft (dw), colB = design;
-        auto rowH = colA.getHeight() / 2;
-        auto placeRow = [this] (juce::Rectangle<int> area, int from, int count)
-        {
-            const int w = area.getWidth() / count;
-            for (int i = 0; i < count; ++i) knobs[from + i]->setBounds (area.removeFromLeft (w).reduced (2, 0));
+            // the four partials' levels: drag the bars
+            g.setFont (theme::font (10.0f, true));
+            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.drawText ("DRAG THE BARS", bars.removeFromTop (12), juce::Justification::centred);
+            const float bw = bars.getWidth() / 4.0f;
+            for (int k = 0; k < 4; ++k)
+            {
+                static const char* gid[] { "again", "bgain", "cgain", "dgain" };
+                const float gv = raw->param (gid[k]) * 0.01f;
+                auto col = juce::Rectangle<float> (bars.getX() + k * bw, bars.getY(), bw, bars.getHeight() - 14).reduced (5, 2);
+                g.setColour (partialColours[k].withAlpha (0.2f)); g.fillRoundedRectangle (col, 3.0f);
+                g.setColour (partialColours[k]); g.fillRoundedRectangle (col.withTop (col.getBottom() - col.getHeight() * gv), 3.0f);
+                g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + k)), col.withY (col.getBottom() + 2).withHeight (12), juce::Justification::centred);
+            }
         };
-        placeRow (colA.removeFromTop (rowH), 0, 3);
-        placeRow (colA, 3, 3);
-        placeRow (colB.removeFromTop (rowH), 6, 3);
-        placeRow (colB, 9, 3);
-        r.removeFromTop (10);
-
-        auto row2 = r.removeFromTop (130);
-        r.removeFromTop (8);
-        auto row3 = r.removeFromTop (130);
-        // row 2: voice | filter
-        auto voice = row2.removeFromLeft (row2.getWidth() * 6 / 14);
-        section (voice.removeFromTop (16), "VOICE");
-        placeRow (voice.reduced (0, 4), 12, 6);
-        row2.removeFromLeft (14);
-        auto filt = row2;
-        auto ft = filt.removeFromTop (16);
-        section (ft.removeFromLeft (ft.getWidth() - 270), "FILTER");
-        ftype->setBounds (ft.removeFromRight (260).withHeight (22));
-        placeRow (filt.reduced (0, 6), 18, 8);
-        // row 3: amp | motion | fx
-        auto amp = row3.removeFromLeft (row3.getWidth() * 6 / 19);
-        section (amp.removeFromTop (16), "AMP");
-        placeRow (amp.reduced (0, 4), 26, 6);
-        row3.removeFromLeft (14);
-        auto motion = row3.removeFromLeft (row3.getWidth() * 8 / 13);
-        section (motion.removeFromTop (16), "PITCH ENV  /  LFOS");
-        placeRow (motion.reduced (0, 4), 32, 8);
-        row3.removeFromLeft (14);
-        auto fx = row3;
-        auto fxt = fx.removeFromTop (16);
-        section (fxt.removeFromLeft (fxt.getWidth() - 130), "FX");
-        dlyBox.setBounds (fxt.removeFromRight (124).withHeight (20).translated (0, -3));
-        placeRow (fx.reduced (0, 4), 40, 5);
+        auto* face = new SynthFace (pr, "prism", s, G (0, 0, 24, 4.4f), paint, 1240, 780);
+        face->onScreenDrag = [] (BuiltinFx& f, juce::Point<float> at)
+        {
+            if (at.x < barsFrom) return;
+            static const char* gid[] { "again", "bgain", "cgain", "dgain" };
+            const int k = juce::jlimit (0, 3, (int) ((at.x - barsFrom) / (1.0f - barsFrom) * 4.0f));
+            if (auto* q = f.state.getParameter (gid[k])) q->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, 1.0f - (at.y - 0.1f) / 0.8f));
+        };
+        return face;
     }
-
-private:
-    PrismFx& pr;
-    Switch* ftype = nullptr;
-    juce::ComboBox dlyBox;
-    juce::Rectangle<int> screen;
-    std::vector<std::pair<juce::Rectangle<int>, juce::String>> titles;
-    void section (juce::Rectangle<int> r, const juce::String& t) { titles.push_back ({ r, t }); }
-};
+}
 
 std::unique_ptr<BuiltinFx> createPrism() { return std::make_unique<PrismFx>(); }
 
 juce::AudioProcessorEditor* createFaceplatePrism (BuiltinFx& fx)
 {
-    if (auto* p = dynamic_cast<PrismFx*> (&fx)) return new PrismFace (*p);
+    if (auto* p = dynamic_cast<PrismFx*> (&fx)) return prismFace (*p);
     return nullptr;
 }
 

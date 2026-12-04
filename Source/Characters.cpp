@@ -319,6 +319,10 @@ public:
         l.add (floatParam ("unison", "Unison", Range (1, 7, 1), 3, ""));
         l.add (floatParam ("detune", "Detune", Range (0, 100), 25, "%"));
         l.add (floatParam ("width", "Width", Range (0, 100), 70, "%"));
+        l.add (choiceP ("mono", "Play Mode", { "Poly", "Mono", "Legato" }, 0));
+        l.add (floatParam ("glide", "Glide", skewed (0, 2000, 200), 0, "ms"));
+        l.add (floatParam ("penv", "Pitch Env", Range (-24, 24, 1), 0, "st"));
+        l.add (floatParam ("ptime", "Pitch Env Time", skewed (1, 4000, 300), 150, "ms"));
         l.add (choiceP ("ftype", "Filter", { "Low 24", "Low 12", "Band", "High" }, 0));
         l.add (floatParam ("cutoff", "Cutoff", skewed (40, 20000, 1500), 2200, "Hz"));
         l.add (floatParam ("reso", "Resonance", Range (0, 100), 35, "%"));
@@ -328,13 +332,15 @@ public:
         addAdsr (l, "a", "Amp", 1, 300, 70, 220);
         l.add (choiceP ("lfowave", "LFO Wave", lfoWaveNames(), 0));
         l.add (choiceP ("lfosync", "LFO Rate", syncNames(), 8));
-        l.add (floatParam ("lfodepth", "LFO > Cutoff", Range (0, 100), 0, "%"));
+        l.add (floatParam ("lfodepth", "LFO Depth", Range (0, 100), 0, "%"));
+        l.add (choiceP ("lfodest", "LFO Target", { "Cutoff", "Pitch", "Volume", "Pan" }, 0));
         l.add (choiceP ("arp", "Arpeggio", { "Off", "Up", "Down", "Up-Down", "Random", "As played" }, 1));
         l.add (choiceP ("arprate", "Arp Rate", { "1/8", "1/16", "1/16 triplet", "1/32" }, 1));
         l.add (floatParam ("arpoct", "Arp Octaves", Range (1, 4, 1), 2, ""));
         l.add (floatParam ("arpgate", "Arp Gate", Range (5, 100), 55, "%"));
         l.add (floatParam ("swing", "Swing", Range (0, 60), 0, "%"));
         l.add (floatParam ("seqdepth", "Step Filter", Range (0, 100), 50, "%"));
+        l.add (choiceP ("seqdest", "Steps Control", { "Filter", "Volume" }, 0));
         const float defSteps[16] { 90, 30, 60, 20, 80, 40, 55, 15, 95, 35, 65, 25, 75, 45, 50, 10 };
         for (int s = 1; s <= 16; ++s) l.add (floatParam ("st" + juce::String (s), "Step " + juce::String (s), Range (0, 100), defSteps[s - 1], "%"));
         l.add (floatParam ("decibits", "Decimator Bits", Range (1, 16), 16, ""));
@@ -364,7 +370,8 @@ public:
 private:
     struct Voice
     {
-        int note = -1; double freq = 440; float vel = 1; juce::int64 age = 0;
+        int note = -1; double freq = 440, curFreq = 440; float vel = 1; juce::int64 age = 0;
+        double pAge = 0;   // samples since the pitch envelope started
         std::array<std::array<Osc, 7>, 3> osc; Svf f1, f2, f1r, f2r; Adsr amp, fenv;
         int gateLeft = -1;   // arp notes end by themselves
     };
@@ -376,16 +383,35 @@ private:
     Lfo lfo;
     Chorus chorus; Phaser phaser; Delay delay; Room room; Crusher crusher;
     juce::Random rnd;
-    float seqOct = 0;
+    float seqOct = 0, seqGain = 1, seqGainNow = 1;
 
+    int playMode() const { return (int) param ("mono"); }   // 0 poly, 1 mono, 2 legato
     void startVoice (int note, float vel, int gateSamples)
     {
-        auto& v = allocateVoice (voices, note, ageCounter, 16);
-        v.note = note; v.freq = midiHz (note); v.vel = vel;
-        v.amp.on(); v.fenv.on();
-        v.gateLeft = gateSamples;
+        const int mode = playMode();
+        if (mode == 0)
+        {
+            auto& v = allocateVoice (voices, note, ageCounter, 16);
+            const bool fresh = ! v.amp.active();
+            v.note = note; v.freq = midiHz (note); v.vel = vel;
+            if (fresh || param ("glide") < 1.0f) v.curFreq = v.freq;
+            if (fresh) randomisePhases (v);
+            v.amp.on(); v.fenv.on(); v.pAge = 0;
+            v.gateLeft = gateSamples;
+            return;
+        }
+        // mono / legato: one voice that slides from note to note
+        auto& v = voices[0];
+        for (size_t i = 1; i < voices.size(); ++i) if (voices[i].amp.active()) stopVoice (voices[i]);
+        const bool sounding = v.amp.active() && v.amp.stage != Adsr::Release;
+        if (! v.amp.active()) { v.curFreq = midiHz (note); randomisePhases (v); }
+        v.note = note; v.freq = midiHz (note); v.vel = vel; v.gateLeft = gateSamples;
+        if (param ("glide") < 1.0f) v.curFreq = v.freq;
+        if (mode == 1 || ! sounding) { v.amp.on(); v.fenv.on(); v.pAge = 0; }
     }
     void stopVoice (Voice& v) { v.amp.off(); v.fenv.off(); }
+    // unison copies start at different points of the wave, so a big stack doesn't spike on the attack
+    void randomisePhases (Voice& v) { for (auto& o3 : v.osc) for (size_t u = 0; u < o3.size(); ++u) o3[u].phase = u == 0 ? 0.0 : rnd.nextDouble(); }
 
     bool arpOn() const { return param ("arp") > 0.5f; }
 
@@ -399,7 +425,16 @@ private:
     void noteOff (int note) override
     {
         held.erase (std::remove (held.begin(), held.end(), note), held.end());
-        if (! arpOn()) for (auto& v : voices) if (v.note == note && v.amp.active() && v.gateLeft < 0) stopVoice (v);
+        if (arpOn()) return;
+        if (playMode() != 0 && voices[0].note == note && ! held.empty())
+        {
+            // mono: fall back to the key still held, without a new attack
+            auto& v = voices[0];
+            v.note = held.back(); v.freq = midiHz (v.note);
+            if (param ("glide") < 1.0f) v.curFreq = v.freq;
+            return;
+        }
+        for (auto& v : voices) if (v.note == note && v.amp.active() && v.gateLeft < 0) stopVoice (v);
     }
     float lastVel = 0.8f;
 
@@ -432,6 +467,16 @@ private:
         const float fa = param ("fa"), fd = param ("fd"), fs = param ("fs") * 0.01f, fr = param ("fr");
         const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
         const float lfoDepth = param ("lfodepth") * 0.01f;
+        const int lfoDest = (int) param ("lfodest");
+        const bool seqVol = param ("seqdest") > 0.5f;
+        const float glideCoef = glideK (param ("glide"));
+        const float penv = param ("penv"), pTimeS = (float) (param ("ptime") * 0.001 * sr);
+        double uniMul[7];
+        for (int u = 0; u < unison; ++u)
+        {
+            const float pos = unison == 1 ? 0.0f : (float) u / (unison - 1) - 0.5f;
+            uniMul[u] = std::pow (2.0, det * 0.5 * pos / 12.0 * 1.2);
+        }
         const double lfoHz = getBpm() / 60.0 / syncBeats ((int) param ("lfosync"));
         const int lfoWave = (int) param ("lfowave");
         const float seqDepth = param ("seqdepth") * 0.01f;
@@ -457,7 +502,9 @@ private:
                 lastStepInt = stepInt;
                 const int st = ((stepInt % 16) + 16) % 16;
                 liveStep = st;
-                seqOct = seqDepth * 5.0f * (param (("st" + juce::String (st + 1)).toRawUTF8()) * 0.01f - 0.5f);
+                const float stepV = param (("st" + juce::String (st + 1)).toRawUTF8()) * 0.01f;
+                seqOct = seqVol ? 0.0f : seqDepth * 5.0f * (stepV - 0.5f);
+                seqGain = seqVol ? 1.0f - seqDepth * (1.0f - stepV) : 1.0f;
                 if (arp && ! held.empty())
                 {
                     buildOrder();
@@ -474,12 +521,22 @@ private:
                 }
             }
             const float lfoV = lfo.next (lfoWave, lfoHz, sr);
+            seqGainNow += (seqGain - seqGainNow) * 0.006f;   // steps as a volume gate, without clicks
+            const float lfoCut = lfoDest == 0 ? lfoDepth * 3.0f * lfoV : 0.0f;
+            const float lfoSemis = lfoDest == 1 ? lfoDepth * 12.0f * lfoV : 0.0f;
+            const float lfoGain = lfoDest == 2 ? 1.0f - lfoDepth * (0.5f - 0.5f * lfoV) : 1.0f;
+            const float lfoPan = lfoDest == 3 ? lfoDepth * lfoV : 0.0f;
             float L = 0, R = 0;
             for (auto& v : voices)
             {
                 if (! v.amp.active()) continue;
                 if (v.gateLeft > 0 && --v.gateLeft == 0) stopVoice (v);
                 const float ae = v.amp.next (aa, ad, as, ar, sr), fe = v.fenv.next (fa, fd, fs, fr, sr);
+                v.curFreq += (v.freq - v.curFreq) * glideCoef;
+                float semis = lfoSemis;
+                if (penv != 0.0f && v.pAge < pTimeS) { const float t = 1.0f - (float) v.pAge / pTimeS; semis += penv * t * t; }
+                v.pAge += 1.0;
+                const double baseF = v.curFreq * (semis != 0.0f ? std::pow (2.0, semis / 12.0) : 1.0);
                 float sl = 0, sr2 = 0;
                 for (int k = 0; k < 3; ++k)
                 {
@@ -487,7 +544,7 @@ private:
                     for (int u = 0; u < unison; ++u)
                     {
                         const float pos = unison == 1 ? 0.0f : (float) u / (unison - 1) - 0.5f;
-                        const double f = v.freq * mult[k] * std::pow (2.0, det * 0.5 * pos / 12.0 * 1.2);
+                        const double f = baseF * mult[k] * uniMul[u];
                         const float x = v.osc[(size_t) k][(size_t) u].next (wave[k], f, sr) * lev[k];
                         const float pan = 0.5f + width * pos;
                         sl += x * (1 - pan); sr2 += x * pan;
@@ -496,7 +553,7 @@ private:
                 const float norm = 1.0f / std::sqrt ((float) unison);
                 if ((i & 15) == 0 || i == from)
                 {
-                    const float fc = cutoff * std::pow ((float) (v.freq / 261.63), key) * std::pow (2.0f, fenvAmt * 6.0f * fe + lfoDepth * 3.0f * lfoV + seqOct);
+                    const float fc = cutoff * std::pow ((float) (v.curFreq / 261.63), key) * std::pow (2.0f, fenvAmt * 6.0f * fe + lfoCut + seqOct);
                     v.f1.set (fc, reso, sr); v.f2.set (fc, reso * 0.5f, sr); v.f1r.set (fc, reso, sr); v.f2r.set (fc, reso * 0.5f, sr);
                 }
                 const int mode = ftype == 2 ? 1 : ftype == 3 ? 2 : 0;
@@ -505,8 +562,9 @@ private:
                 const float g = ae * (1.0f - velAmt + velAmt * v.vel) * 0.5f;
                 L += yl * g; R += yr * g;
             }
-            b.addSample (0, i, L);
-            b.addSample (1, i, R);
+            const float out = seqGainNow * lfoGain;
+            b.addSample (0, i, L * out * (1.0f - juce::jmax (0.0f, lfoPan)));
+            b.addSample (1, i, R * out * (1.0f + juce::jmin (0.0f, lfoPan)));
         }
     }
 
@@ -1060,28 +1118,32 @@ private:
 namespace
 {
     juce::Rectangle<float> G (float x, float y, float w, float h) { return { x, y, w, h }; }
+    const juce::Colour cableColours[] { juce::Colour (0xffff4f3a), juce::Colour (0xff3ad1ff), juce::Colour (0xffffd23a),
+                                        juce::Colour (0xff59e36b), juce::Colour (0xffc77bff), juce::Colour (0xffff8ad8) };
 
     juce::AudioProcessorEditor* twinFace (BuiltinFx& fx)
     {
-        auto layer = [] (const char* p, const char* title, float y)
+        using R = FaceSection::Role;
+        std::vector<FaceSection> s;
+        auto layer = [&s] (const char* p, const juce::String& name, float y)
         {
             const juce::String P (p);
-            auto id = [&] (const char* s) { return internId (P + s); };
-                        return FaceSection { title, G (0, y, 24, 4),
-                { { id ("saw"), "SAW" }, { id ("sqr"), "PULSE" }, { id ("pw"), "PW" }, { id ("pwm"), "PWM" }, { id ("noise"), "NOISE" },
-                  { id ("oct"), "OCT" }, { id ("det"), "DETUNE" }, { id ("hpf"), "HPF" }, { id ("lpf"), "LPF" }, { id ("res"), "RES" },
-                  { id ("fenv"), "ENV" }, { id ("key"), "KEY" }, { id ("fa"), "F-A" }, { id ("fd"), "F-D" }, { id ("fs"), "F-S" }, { id ("fr"), "F-R" },
-                  { id ("va"), "A" }, { id ("vd"), "D" }, { id ("vs"), "S" }, { id ("vr"), "R" }, { id ("level"), "LEVEL" }, { id ("pan"), "PAN" } },
-                { id ("on") }, {}, 2 };
+            auto id = [&] (const char* x) { return internId (P + x); };
+            s.push_back (FaceSection { name + "  /  OSC", G (0, y, 7, 4.1f), { { id ("saw"), "SAW" }, { id ("sqr"), "PULSE" }, { id ("pw"), "PW" }, { id ("noise"), "NOISE" } },
+                                       { id ("on") }, {}, 1 }.as (R::Sound).extra ({ { id ("pwm"), "PWM" }, { id ("oct"), "OCT" }, { id ("det"), "DETUNE" } }));
+            s.push_back (FaceSection { name + "  /  FILTER", G (7, y, 7, 4.1f), { { id ("fenv"), "ENV" }, { id ("key"), "KEY" } }, {}, {}, 2 }
+                             .filter (id ("lpf"), id ("res"), nullptr, id ("hpf")).share (0.7f));
+            s.push_back (FaceSection { name + "  /  FILTER ENV", G (14, y, 4.5f, 4.1f) }.envelope (id ("fa"), id ("fd"), id ("fs"), id ("fr")));
+            s.push_back (FaceSection { name + "  /  AMP", G (18.5f, y, 5.5f, 4.1f), { { id ("level"), "LEVEL" }, { id ("pan"), "PAN" } }, {}, {}, 2 }
+                             .envelope (id ("va"), id ("vd"), id ("vs"), id ("vr")).share (0.66f));
         };
-        std::vector<FaceSection> s {
-            layer ("u", "UPPER LAYER", 4),
-            layer ("l", "LOWER LAYER", 8),
-            { "VOICE", G (0, 12, 9, 4), { { "ring", "RING" }, { "sub", "SUB" }, { "lforate", "LFO" }, { "vib", "VIBRATO" }, { "drift", "DRIFT" }, { "glide", "GLIDE" },
-                                         { "velocity", "VEL" }, { "voices", "VOICES" } }, {}, {}, 2 },
-            { "ENSEMBLE  /  DELAY  /  REVERB", G (9, 12, 11, 4), { { "ensemble", "ENSEMBLE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "SIZE" } },
-                                         {}, { "dlytime" }, 1 },
-            { "OUTPUT", G (20, 12, 4, 4), { { "volume", "VOLUME" } }, {}, {}, 1 } };
+        layer ("u", "UPPER", 3.6f);
+        layer ("l", "LOWER", 7.7f);
+        s.push_back (FaceSection { "VOICE", G (0, 11.8f, 7, 4.2f), { { "ring", "RING" }, { "sub", "SUB" }, { "drift", "DRIFT" }, { "glide", "GLIDE" } } }
+                         .as (R::Motion).extra ({ { "lforate", "LFO" }, { "vib", "VIBRATO" }, { "velocity", "VEL" }, { "voices", "VOICES" } }));
+        s.push_back (FaceSection { "ENSEMBLE  /  DELAY  /  REVERB", G (7, 11.8f, 12, 4.2f), { { "ensemble", "ENSEMBLE" }, { "dlymix", "DELAY" }, { "revmix", "REVERB" }, { "revsize", "SIZE" } },
+                                   {}, { "dlytime" }, 1 }.as (R::Effects).extra ({ { "dlyfb", "FEEDBACK" } }));
+        s.push_back (FaceSection { "OUTPUT", G (19, 11.8f, 5, 4.2f), { { "volume", "VOLUME" } } });
         auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
         {
             // the two layers' waves, warm amber over smoked glass
@@ -1108,29 +1170,32 @@ namespace
             g.drawLine (juce::Line<float> (c, c + juce::Point<float> (std::cos (ang), std::sin (ang)) * vu.getHeight() * 0.85f), 1.6f);
             g.setFont (theme::font (9.0f, true)); g.drawText ("VU", vu.removeFromTop (16), juce::Justification::centred);
         };
-        return new SynthFace (fx, "twin", s, G (0, 0, 24, 4), paint, 1240, 720);
+        return new SynthFace (fx, "twin", s, G (0, 0, 24, 3.6f), paint, 1240, 780);
     }
 
     juce::AudioProcessorEditor* nightshiftFace (NightshiftFx& fx)
     {
+        using R = FaceSection::Role;
         auto osc = [] (int k, float x)
         {
             const juce::String p = "o" + juce::String (k);
             auto id = [&] (const char* s) { return internId (p + s); };
-            return FaceSection { "OSC " + juce::String (k), G (x, 5, 5, 4), { { id ("oct"), "OCT" }, { id ("semi"), "SEMI" }, { id ("fine"), "FINE" }, { id ("level"), "LEVEL" } },
-                                 {}, { id ("wave") }, 1 };
+            return FaceSection { "OSC " + juce::String (k), G (x, 4.2f, 4.5f, 4), { { id ("oct"), "OCT" }, { id ("level"), "LEVEL" } }, {}, { id ("wave") }, 1 }
+                       .as (R::Sound).extra ({ { id ("semi"), "SEMI" }, { id ("fine"), "FINE" } });
         };
         std::vector<FaceSection> s {
-            osc (1, 0), osc (2, 5), osc (3, 10),
-            { "UNISON", G (15, 5, 4, 4), { { "unison", "VOICES" }, { "detune", "DETUNE" }, { "width", "WIDTH" } }, {}, {}, 1 },
-            { "LFO", G (19, 5, 5, 4), { { "lfodepth", "TO CUTOFF" } }, {}, { "lfowave", "lfosync" }, 1 },
-            { "FILTER", G (0, 9, 12, 3.5f), { { "cutoff", "CUT" }, { "reso", "RES" }, { "key", "KEY" }, { "fenv", "ENV" }, { "fa", "A" }, { "fd", "D" }, { "fs", "S" }, { "fr", "R" } },
-                                 { "ftype" }, {}, 1 },
-            { "AMP", G (12, 9, 6, 3.5f), { { "aa", "A" }, { "ad", "D" }, { "as", "S" }, { "ar", "R" } }, {}, {}, 1 },
-            { "ARPEGGIO", G (18, 9, 6, 3.5f), { { "arpoct", "OCTAVES" }, { "arpgate", "GATE" }, { "swing", "SWING" } }, {}, { "arp", "arprate" }, 1 },
-            { "STEP FILTER  /  FX", G (0, 12.5f, 24, 3.5f), { { "seqdepth", "STEPS" }, { "decibits", "BITS" }, { "decimix", "DECIMATE" }, { "chorus", "CHORUS" }, { "phaser", "PHASER" },
-                                 { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" }, { "revmix", "REVERB" }, { "revsize", "SIZE" }, { "velocity", "VEL" }, { "volume", "VOLUME" } },
-                                 {}, { "dlytime" }, 1 } };
+            osc (1, 0), osc (2, 4.5f), osc (3, 9),
+            FaceSection { "VOICE", G (13.5f, 4.2f, 5, 4), { { "unison", "UNISON" }, { "detune", "DETUNE" }, { "width", "WIDTH" } }, {}, { "mono" }, 1 }
+                .as (R::Sound).extra ({ { "glide", "GLIDE" }, { "penv", "BEND" }, { "ptime", "BEND TIME" } }),
+            FaceSection { "LFO", G (18.5f, 4.2f, 5.5f, 4), { { "lfodepth", "DEPTH" } }, {}, { "lfowave", "lfosync", "lfodest" }, 1 }.as (R::Motion),
+            FaceSection { "FILTER", G (0, 8.2f, 9, 4), { { "key", "KEY" }, { "fenv", "ENV" } }, { "ftype" }, {}, 1 }.filter ("cutoff", "reso", "ftype").share (0.6f),
+            FaceSection { "FILTER ENV", G (9, 8.2f, 5, 4) }.envelope ("fa", "fd", "fs", "fr"),
+            FaceSection { "AMP", G (14, 8.2f, 4.5f, 4) }.envelope ("aa", "ad", "as", "ar"),
+            FaceSection { "ARPEGGIO", G (18.5f, 8.2f, 5.5f, 4), { { "arpoct", "OCTAVES" }, { "arpgate", "GATE" }, { "swing", "SWING" } }, {}, { "arp", "arprate" }, 1 }.as (R::Motion).onOff ("arp"),
+            FaceSection { "STEPS  /  LO-FI", G (0, 12.2f, 7, 3.8f), { { "seqdepth", "STEPS" }, { "decibits", "BITS" }, { "decimix", "DECIMATE" } }, { "seqdest" }, {}, 1 }.as (R::Motion),
+            FaceSection { "FX", G (7, 12.2f, 12, 3.8f), { { "chorus", "CHORUS" }, { "phaser", "PHASER" }, { "dlymix", "DELAY" }, { "revmix", "REVERB" } }, {}, { "dlytime" }, 1 }
+                .as (R::Effects).extra ({ { "dlyfb", "FEEDBACK" }, { "revsize", "SIZE" } }),
+            FaceSection { "OUTPUT", G (19, 12.2f, 5, 3.8f), { { "velocity", "VEL" }, { "volume", "VOLUME" } } } };
         auto* raw = &fx;
         auto paint = [raw] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
         {
@@ -1149,9 +1214,10 @@ namespace
                 if (on) { g.setColour (juce::Colour (0xff9fd0ff).withAlpha (0.3f)); g.fillRoundedRectangle (bar.expanded (3), 5.0f); }
             }
             g.setColour (juce::Colour (0xffbcd6ff).withAlpha (0.8f)); g.setFont (theme::font (10.0f, true));
-            g.drawText ("STEP FILTER  -  DRAW THE STEPS WITH THE MOUSE", r.removeFromTop (12), juce::Justification::topLeft);
+            g.drawText (f.param ("seqdest") > 0.5f ? "STEP GATE  -  DRAW THE STEPS WITH THE MOUSE" : "STEP FILTER  -  DRAW THE STEPS WITH THE MOUSE",
+                        r.removeFromTop (12), juce::Justification::topLeft);
         };
-        auto* face = new SynthFace (fx, "nightshift", s, G (0, 0, 24, 5), paint, 1240, 720);
+        auto* face = new SynthFace (fx, "nightshift", s, G (0, 0, 24, 4.2f), paint, 1240, 780);
         face->onScreenDrag = [] (BuiltinFx& f, juce::Point<float> at)
         {
             const int step = juce::jlimit (0, 15, (int) (at.x * 16.0f));
@@ -1162,28 +1228,30 @@ namespace
 
     juce::AudioProcessorEditor* sketchFace (BuiltinFx& fx)
     {
+        using R = FaceSection::Role;
         auto osc = [] (int k, float x)
         {
             const juce::String p = "o" + juce::String (k);
             auto id = [&] (const char* s) { return internId (p + s); };
-            return FaceSection { "OSCILLATOR " + juce::String (k), G (x, 5, 8, 4), { { id ("shape"), "SHAPE" }, { id ("oct"), "OCT" }, { id ("det"), "DET" }, { id ("vol"), "VOL" },
-                                 { id ("cut"), "TONE" }, { id ("bits"), "BITS" }, { id ("crush"), "CRUSH" } }, {}, {}, 1 };
+            return FaceSection { "OSCILLATOR " + juce::String (k), G (x, 4.2f, 8, 4), { { id ("shape"), "SHAPE" }, { id ("vol"), "VOL" }, { id ("cut"), "TONE" } } }
+                       .as (R::Sound).extra ({ { id ("oct"), "OCT" }, { id ("det"), "DET" }, { id ("bits"), "BITS" }, { id ("crush"), "CRUSH" } });
         };
         auto lfo = [] (int k, float x)
         {
             const juce::String p = "l" + juce::String (k);
             auto id = [&] (const char* s) { return internId (p + s); };
-            return FaceSection { "LFO " + juce::String (k), G (x, 12.5f, 5, 3.5f), { { id ("rate"), "SPEED" }, { id ("depth"), "DEPTH" } }, {}, { id ("wave"), id ("dest") }, 1 };
+            return FaceSection { "LFO " + juce::String (k), G (x, 12.2f, 5, 3.8f), { { id ("rate"), "SPEED" }, { id ("depth"), "DEPTH" } }, {}, { id ("wave"), id ("dest") }, 1 }.as (R::Motion);
         };
         std::vector<FaceSection> s {
             osc (1, 0), osc (2, 8), osc (3, 16),
-            { "FILTER", G (0, 9, 13, 3.5f), { { "cutoff", "CUT" }, { "reso", "RES" }, { "trk", "TRK" }, { "fenv", "ENV" }, { "fa", "ATK" }, { "fd", "DEC" }, { "fs", "SUS" }, { "fr", "REL" } },
-                                 { "ftype" }, {}, 1 },
-            { "MAIN ENVELOPE", G (13, 9, 6, 3.5f), { { "aa", "ATK" }, { "ad", "DEC" }, { "as", "SUS" }, { "ar", "REL" } }, {}, {}, 1 },
-            { "PLAY", G (19, 9, 5, 3.5f), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" } }, {}, {}, 1 },
+            FaceSection { "FILTER", G (0, 8.2f, 10, 4), { { "trk", "TRK" }, { "fenv", "ENV" } }, { "ftype" }, {}, 1 }.filter ("cutoff", "reso", "ftype").share (0.6f),
+            FaceSection { "FILTER ENV", G (10, 8.2f, 5, 4) }.envelope ("fa", "fd", "fs", "fr"),
+            FaceSection { "MAIN ENVELOPE", G (15, 8.2f, 5, 4) }.envelope ("aa", "ad", "as", "ar"),
+            FaceSection { "PLAY", G (20, 8.2f, 4, 4), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" } } },
             lfo (1, 0), lfo (2, 5),
-            { "STEREO  /  DELAY  /  REVERB", G (10, 12.5f, 14, 3.5f), { { "enhance", "ENHANCE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEED" }, { "revmix", "REVERB" }, { "revsize", "ROOM" },
-                                 { "volume", "VOLUME" } }, {}, { "dlytime" }, 1 } };
+            FaceSection { "STEREO  /  DELAY  /  REVERB", G (10, 12.2f, 10, 3.8f), { { "enhance", "ENHANCE" }, { "dlymix", "DELAY" }, { "revmix", "REVERB" } }, {}, { "dlytime" }, 1 }
+                .as (R::Effects).extra ({ { "dlyfb", "FEED" }, { "revsize", "ROOM" } }),
+            FaceSection { "OUTPUT", G (20, 12.2f, 4, 3.8f), { { "volume", "VOLUME" } } } };
         auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
         {
             // three hand-drawn waves on paper, in pencil
@@ -1212,29 +1280,32 @@ namespace
                 g.drawText (juce::String (k + 1) + "  " + sketchShapeNames[si], box.removeFromTop (14), juce::Justification::topLeft);
             }
         };
-        return new SynthFace (fx, "sketch", s, G (0, 0, 24, 5), paint, 1240, 700);
+        return new SynthFace (fx, "sketch", s, G (0, 0, 24, 4.2f), paint, 1240, 780);
     }
 
     juce::AudioProcessorEditor* raveFace (BuiltinFx& fx)
     {
+        using R = FaceSection::Role;
         auto osc = [] (int k, float x)
         {
             const juce::String p = "o" + juce::String (k);
             auto id = [&] (const char* s) { return internId (p + s); };
-            return FaceSection { "OSC " + juce::String (k), G (x, 4, 5, 4), { { id ("oct"), "OCT" }, { id ("semi"), "SEMI" }, { id ("fine"), "FINE" }, { id ("level"), "LEVEL" } },
-                                 {}, { id ("wave") }, 1 };
+            return FaceSection { "OSC " + juce::String (k), G (x, 4, 5, 4), { { id ("oct"), "OCT" }, { id ("level"), "LEVEL" } }, {}, { id ("wave") }, 1 }
+                       .as (R::Sound).extra ({ { id ("semi"), "SEMI" }, { id ("fine"), "FINE" } });
         };
         std::vector<FaceSection> s {
             osc (1, 0), osc (2, 5), osc (3, 10),
-            { "SUPERSAW  /  FM", G (15, 4, 9, 4), { { "unison", "VOICES" }, { "detune", "DETUNE" }, { "width", "WIDTH" }, { "fm", "FM 2>1" }, { "glide", "GLIDE" } }, {}, {}, 1 },
-            { "FILTER", G (0, 8, 9, 4), { { "cutoff", "CUTOFF" }, { "reso", "RES" }, { "key", "KEY" }, { "fenv", "MOD ENV" } }, { "ftype" }, {}, 1 },
-            { "MOD ENV", G (9, 8, 5, 4), { { "ma", "A" }, { "md", "D" }, { "ms", "S" }, { "mr", "R" } }, {}, {}, 1 },
-            { "AMP ENV", G (14, 8, 5, 4), { { "aa", "A" }, { "ad", "D" }, { "as", "S" }, { "ar", "R" } }, {}, {}, 1 },
-            { "LFO", G (19, 8, 5, 4), { { "lfodepth", "DEPTH" } }, {}, { "lfosync", "lfodest" }, 1 },
-            { "GATER", G (0, 12, 5, 4), { { "gate", "DEPTH" } }, {}, { "gaterate", "gatepat" }, 1 },
-            { "FX RACK", G (5, 12, 19, 4), { { "chorus", "CHORUS" }, { "phaser", "PHASER" }, { "flanger", "FLANGER" }, { "drive", "DRIVE" }, { "dlymix", "DELAY" }, { "dlyfb", "FEEDBACK" },
-                                 { "revmix", "REVERB" }, { "revsize", "SIZE" }, { "revdamp", "DAMP" }, { "eqlow", "LOW" }, { "eqhigh", "HIGH" }, { "volume", "VOLUME" } },
-                                 {}, { "dlyl", "dlyr" }, 1 } };
+            FaceSection { "SUPERSAW  /  FM", G (15, 4, 9, 4), { { "unison", "VOICES" }, { "detune", "DETUNE" }, { "width", "WIDTH" }, { "fm", "FM 2>1" } } }
+                .as (R::Sound).extra ({ { "glide", "GLIDE" } }),
+            FaceSection { "FILTER", G (0, 8, 9, 4), { { "key", "KEY" }, { "fenv", "MOD ENV" } }, { "ftype" }, {}, 1 }.filter ("cutoff", "reso", "ftype").share (0.6f),
+            FaceSection { "MOD ENV", G (9, 8, 5, 4) }.envelope ("ma", "md", "ms", "mr"),
+            FaceSection { "AMP ENV", G (14, 8, 4.5f, 4) }.envelope ("aa", "ad", "as", "ar"),
+            FaceSection { "LFO", G (18.5f, 8, 5.5f, 4), { { "lfodepth", "DEPTH" } }, {}, { "lfosync", "lfodest" }, 1 }.as (R::Motion),
+            FaceSection { "GATER", G (0, 12, 6, 4), { { "gate", "DEPTH" } }, {}, { "gaterate", "gatepat" }, 1 }.as (R::Motion),
+            FaceSection { "FX RACK", G (6, 12, 14, 4), { { "chorus", "CHORUS" }, { "drive", "DRIVE" }, { "dlymix", "DELAY" }, { "revmix", "REVERB" } }, {}, { "dlyl", "dlyr" }, 1 }
+                .as (R::Effects).extra ({ { "phaser", "PHASER" }, { "flanger", "FLANGER" }, { "dlyfb", "FEEDBACK" }, { "revsize", "SIZE" }, { "revdamp", "DAMP" },
+                                          { "eqlow", "LOW" }, { "eqhigh", "HIGH" } }),
+            FaceSection { "OUTPUT", G (20, 12, 4, 4), { { "volume", "VOLUME" } } } };
         auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
         {
             // the supersaw spread, and the FX chain lighting up
@@ -1264,26 +1335,28 @@ namespace
                 g.drawText (names[k], box, juce::Justification::centred);
             }
         };
-        return new SynthFace (fx, "rave", s, G (0, 0, 24, 4), paint, 1240, 720);
+        return new SynthFace (fx, "rave", s, G (0, 0, 24, 4), paint, 1240, 780);
     }
 
     juce::AudioProcessorEditor* patchbayFace (BuiltinFx& fx)
     {
+        using R = FaceSection::Role;
         std::vector<FaceSection> s {
-            { "VCO 1", G (0, 5, 5, 3), { { "v1pw", "PULSE W" } }, {}, { "v1wave", "v1range" }, 1 },
-            { "VCO 2", G (5, 5, 7, 3), { { "v2det", "DETUNE" } }, {}, { "v2wave", "v2range", "v2sync" }, 1 },
-            { "MIXER", G (12, 5, 5, 3), { { "mix1", "VCO 1" }, { "mix2", "VCO 2" }, { "mixnoise", "NOISE" } }, {}, {}, 1 },
-            { "VCF", G (17, 5, 7, 3), { { "cutoff", "CUTOFF" }, { "reso", "RES" }, { "drive", "DRIVE" } }, { "vcftype" }, {}, 1 },
-            { "ENV 1  (VCF)", G (0, 8, 8, 3), { { "e1a", "A" }, { "e1d", "D" }, { "e1s", "S" }, { "e1r", "R" }, { "e1amt", "AMOUNT" } }, {}, {}, 1 },
-            { "ENV 2  (VCA)", G (8, 8, 6, 3), { { "e2a", "A" }, { "e2d", "D" }, { "e2s", "S" }, { "e2r", "R" } }, {}, {}, 1 },
-            { "LFO  /  S&H", G (14, 8, 4, 3), { { "lforate", "RATE" } }, {}, { "lfowave" }, 1 },
-            { "PLAY", G (18, 8, 6, 3), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" }, { "volume", "VOLUME" } }, {}, {}, 1 } };
+            FaceSection { "VCO 1", G (0, 3.6f, 5, 3.5f), { { "v1pw", "PULSE W" } }, {}, { "v1wave", "v1range" }, 1 }.as (R::Sound),
+            FaceSection { "VCO 2", G (5, 3.6f, 7, 3.5f), { { "v2det", "DETUNE" } }, {}, { "v2wave", "v2range", "v2sync" }, 1 }.as (R::Sound),
+            FaceSection { "MIXER", G (12, 3.6f, 5, 3.5f), { { "mix1", "VCO 1" }, { "mix2", "VCO 2" }, { "mixnoise", "NOISE" } } }.as (R::Sound),
+            FaceSection { "VCF", G (17, 3.6f, 7, 3.5f), { { "drive", "DRIVE" } }, { "vcftype" }, {}, 1 }.filter ("cutoff", "reso", "vcftype").share (0.72f),
+            FaceSection { "ENV 1  (VCF)", G (0, 7.1f, 8, 3.7f), { { "e1amt", "AMOUNT" } } }.envelope ("e1a", "e1d", "e1s", "e1r").share (0.74f),
+            FaceSection { "ENV 2  (VCA)", G (8, 7.1f, 6, 3.7f) }.envelope ("e2a", "e2d", "e2s", "e2r"),
+            FaceSection { "LFO  /  S&H", G (14, 7.1f, 4, 3.7f), { { "lforate", "RATE" } }, {}, { "lfowave" }, 1 }.as (R::Motion),
+            FaceSection { "PLAY", G (18, 7.1f, 6, 3.7f), { { "glide", "GLIDE" }, { "voices", "VOICES" }, { "velocity", "VEL" }, { "volume", "VOLUME" } } } };
         for (int c = 1; c <= PatchbayFx::numCables; ++c)
         {
             const juce::String p = "c" + juce::String (c);
             auto id = [&] (const char* x) { return internId (p + x); };
-            const float x = (float) ((c - 1) % 3) * 8.0f, y = 11.0f + (float) ((c - 1) / 3) * 2.5f;
-            s.push_back ({ "CABLE " + juce::String (c), G (x, y, 8, 2.5f), { { id ("amt"), "AMOUNT" } }, {}, { id ("src"), id ("dst") }, 1 });
+            const float x = (float) ((c - 1) % 3) * 8.0f, y = 10.8f + (float) ((c - 1) / 3) * 2.6f;
+            s.push_back (FaceSection { "CABLE " + juce::String (c), G (x, y, 8, 2.6f), { { id ("amt"), "AMOUNT" } }, {}, { id ("src"), id ("dst") }, 1 }
+                             .as (R::Motion).colour (cableColours[c - 1]));
         }
         auto paint = [] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
         {
@@ -1307,7 +1380,6 @@ namespace
                 g.setColour (juce::Colour (0xffc9ccd0)); g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (p), 2.0f);
                 g.drawText (patchDests[i].toUpperCase(), juce::Rectangle<float> (110, 10).withCentre (p.translated (0, 13)), juce::Justification::centred);
             }
-            const juce::Colour cable[] { juce::Colour (0xffff4f3a), juce::Colour (0xff3ad1ff), juce::Colour (0xffffd23a), juce::Colour (0xff59e36b), juce::Colour (0xffc77bff), juce::Colour (0xffff8ad8) };
             for (int c = 0; c < PatchbayFx::numCables; ++c)
             {
                 const juce::String p = "c" + juce::String (c + 1);
@@ -1320,12 +1392,12 @@ namespace
                 const float sag = 30.0f + 25.0f * (float) c;
                 path.cubicTo (p0.translated (0, sag), p1.translated (0, sag * 0.6f), p1);
                 g.setColour (juce::Colours::black.withAlpha (0.4f)); g.strokePath (path, juce::PathStrokeType (5.0f + 3.0f * std::abs (a)), juce::AffineTransform::translation (2, 3));
-                g.setColour (cable[c].withAlpha (0.35f + 0.65f * std::abs (a)));
+                g.setColour (cableColours[c].withAlpha (0.35f + 0.65f * std::abs (a)));
                 g.strokePath (path, juce::PathStrokeType (3.0f + 3.0f * std::abs (a), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 g.fillEllipse (juce::Rectangle<float> (10, 10).withCentre (p0)); g.fillEllipse (juce::Rectangle<float> (10, 10).withCentre (p1));
             }
         };
-        return new SynthFace (fx, "patchbay", s, G (0, 0, 24, 5), paint, 1240, 820);
+        return new SynthFace (fx, "patchbay", s, G (0, 0, 24, 3.6f), paint, 1240, 880);
     }
 }
 

@@ -6,6 +6,19 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.33: calmer synth panels, and Nightshift grows up
+
+- The six character synths (Twin 80, Nightshift, Sketch, Rave, Patchbay, Prism) are laid out in colour-coded sections: orange for sound, yellow for filter, blue for envelopes, green for movement, purple for effects, grey for output.
+- Envelopes are shapes you drag by their corners; filters are curves with a dot you drag (sideways for cutoff, up for resonance). Double-click a corner or dot to reset it.
+- Less-used settings sit in each section's MORE drawer, so far fewer knobs are on screen at once.
+- Prism: drag the coloured partial bars on its screen to set their levels.
+- Nightshift:
+  - an ON/OFF button for the arpeggio
+  - Poly / Mono / Legato play modes, glide, and a pitch bend into each note
+  - the LFO can move cutoff, pitch, volume or pan
+  - the 16 steps can gate the volume as well as move the filter
+  - 20 new presets: pads, gated chords, plucks, sliding leads, risers and seven new basses
+
 ## What's new in 0.32: no more frozen menus on Mac
 
 - On Mac, drop-down and right-click menus now open inside the RENASOUND window instead of as separate windows, so a closed menu can no longer be left frozen on screen.

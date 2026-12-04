@@ -579,6 +579,69 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 3 && juce::String (argv[1]) == "--nsdemo")
+    {
+        // Nightshift's club presets, each playing a little phrase that suits it (120 BPM)
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000, beat = 0.5;
+        struct N { double at, len; int note; };
+        const std::vector<N> chords { { 0, 3.8, 57 }, { 0, 3.8, 60 }, { 0, 3.8, 64 }, { 4, 3.8, 53 }, { 4, 3.8, 57 }, { 4, 3.8, 60 } };
+        const std::vector<N> melody { { 0, 1, 69 }, { 1, 0.5, 72 }, { 1.5, 1.5, 76 }, { 3, 1, 74 }, { 4, 1.5, 72 }, { 5.5, 0.5, 71 }, { 6, 2, 69 } };
+        std::vector<N> bass, plucks;
+        for (int i = 0; i < 16; ++i) bass.push_back ({ i * 0.5, 0.35, (i < 8 ? 45 : 41) + ((i % 4) == 3 ? 12 : 0) });
+        std::vector<N> line, hold { { 0, 3.9, 33 }, { 4, 3.9, 29 } };
+        const int ln[] { 33, 33, 45, 33, 36, 33, 43, 31, 29, 29, 41, 29, 31, 29, 43, 31 };
+        for (int i = 0; i < 16; ++i) line.push_back ({ i * 0.5, 0.3, ln[i] });
+        const int pl[] { 69, 72, 76, 72, 74, 72, 69, 67 };
+        for (int i = 0; i < 8; ++i) plucks.push_back ({ i * 1.0 + (i % 2) * 0.5, 0.4, pl[i] });
+        std::vector<std::pair<juce::String, const std::vector<N>*>> plan {
+            { "Anthem Supersaw", &chords }, { "Gated Chords", &chords }, { "Club Pluck", &plucks }, { "Rolling Bass Arp", &chords },
+            { "Slide Lead", &melody }, { "Scoop Lead", &melody }, { "Clean Organ", &chords }, { "Wobble Pad", &chords },
+            { "Noise Riser", &chords }, { "Rising Arp FX", &chords }, { "Sweep Bass", &bass }, { "Euphoria Arp", &chords }, { "Drifting Pan Pad", &chords } };
+        if (argc > 3)
+        {
+            // just these presets: "Name" plays the chords, "Name@line" a bass line, "Name@hold" long low notes, "Name@melody"
+            plan.clear();
+            for (int k = 3; k < argc; ++k)
+            {
+                const juce::String arg (argv[k]);
+                const auto pat = arg.fromLastOccurrenceOf ("@", false, false);
+                const std::vector<N>* which = &chords;
+                if (arg.contains ("@")) which = pat == "line" ? &line : pat == "hold" ? &hold : pat == "melody" ? &melody : pat == "bass" ? &bass : &chords;
+                plan.push_back ({ arg.upToLastOccurrenceOf ("@", false, false).isEmpty() ? arg : (arg.contains ("@") ? arg.upToLastOccurrenceOf ("@", false, false) : arg), which });
+            }
+        }
+        const int len = (int) (sr * 8 * beat + sr * 1.5);
+        juce::AudioBuffer<float> all (2, len * (int) plan.size()); all.clear();
+        auto list = rs::factoryPresets ("nightshift");
+        for (size_t pi = 0; pi < plan.size(); ++pi)
+        {
+            auto fx = rs::createBuiltinFx ("nightshift");
+            fx->setPlayConfigDetails (2, 2, sr, 512); fx->prepareToPlay (sr, 512);
+            for (auto& pr : list) if (pr.name == plan[pi].first) rs::applyFactoryPreset (*fx, pr);
+            juce::AudioBuffer<float> b (2, len);
+            for (int pos = 0; pos < len; pos += 512)
+            {
+                const int n = juce::jmin (512, len - pos);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+                juce::MidiBuffer m;
+                for (auto& e : *plan[pi].second)
+                {
+                    const int on = (int) (e.at * beat * sr), off = (int) ((e.at + e.len) * beat * sr);
+                    if (on >= pos && on < pos + n) m.addEvent (juce::MidiMessage::noteOn (1, e.note, 0.85f), on - pos);
+                    if (off >= pos && off < pos + n) m.addEvent (juce::MidiMessage::noteOff (1, e.note), off - pos);
+                }
+                fx->processBlock (view, m);
+            }
+            std::cout << plan[pi].first << " peak " << juce::Decibels::gainToDecibels (b.getMagnitude (0, len)) << "\n";
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, (int) pi * len, b, c, 0, len);
+        }
+        juce::WavAudioFormat wav; juce::File f (argv[2]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        return 0;
+    }
+
     if (argc >= 4 && juce::String (argv[1]) == "--inst")
     {
         // every factory preset of an instrument: a chord, then a low note; levels and a WAV to listen to
