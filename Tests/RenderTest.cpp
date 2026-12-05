@@ -1,3 +1,4 @@
+#include "FxMatch.h"
 #include "../Source/Effects.h"
 #include "../Source/Devices.h"
 // Headless check: loads a project, renders it, verifies the audio and editing ops.
@@ -3190,6 +3191,18 @@ int main (int argc, char** argv)
         return ok ? 0 : 1;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--fxnames")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        for (auto* n : { "FabFilter Pro-Q 3", "FabFilter Pro-C 2", "FabFilter Pro-L 2", "FabFilter Pro-R", "Valhalla VintageVerb", "ValhallaDelay", "Waves CLA-76",
+                         "Waves L2", "Waves C4", "Waves SSL G-Master Buss Compressor", "Soundtoys Decapitator", "Soundtoys EchoBoy", "OTT", "LFOTool",
+                         "Kickstart 2", "iZotope RX 10 De-click", "Antares Auto-Tune Pro", "TAL-Vocoder-2", "Ozone Imager", "Waves H-Delay", "TDR Nova",
+                         "TDR Kotelnikov", "Pultec EQP-1A", "Classic Flanger", "Classic Phaser", "Classic Reverb", "Classic Auto-Filter", "Classic Gate",
+                         "Classic Limiter", "Classic EQ", "Mixcraft Vocal Tuner", "SPAN", "Voxengo Boogex", "Trance Gate", "TAL-Chorus-LX", "RC-20 Retro Color",
+                         "Space Echo", "TAL-Dub-X", "Spring Reverb", "Rotary Speaker", "VocalZap", "Sausage Fattener", "Wahman", "Twin Delay", "UpStereo" })
+            std::cout << n << " -> " << rs::fxmatch::builtinFor (n) << "\n";
+        return 0;
+    }
     if (argc >= 4 && juce::String (argv[1]) == "--mixcraft")
     {
         auto imp = juce::File (argv[2]).hasFileExtension ("als") ? rs::importAbletonProject (juce::File (argv[2]))
@@ -3221,8 +3234,18 @@ int main (int argc, char** argv)
                       << " pan " << t->pan << (t->mute ? " MUTED" : "") << "  clips " << t->clips.size();
             for (auto& l : t->automation) std::cout << "  [lane " << l.getId() << " " << l.points.size() << " pts, v@8=" << l.valueAt (8.0) << "]";
             std::cout << "\n";
+            for (auto& f : t->fx)
+            {
+                std::cout << "      fx " << f->type << (f->processor != nullptr ? "" : " (NOT LOADED)") << (f->bypassed.load() ? " bypassed" : "");
+                if (f->processor != nullptr)
+                    for (auto* prm : f->processor->getParameters())
+                        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm); rp != nullptr && std::abs (rp->getValue() - rp->getDefaultValue()) > 0.001f)
+                            std::cout << " " << rp->getParameterID() << "=" << rp->getCurrentValueAsText();
+                std::cout << "\n";
+            }
             for (auto& c : t->clips) { ++clips; fades += c->fadeInSeconds > 0; }
         }
+        for (auto& f : project.masterFx) std::cout << "  master fx " << f->type << (f->processor != nullptr ? "" : " (NOT LOADED)") << "\n";
         std::cout << "loaded clips " << clips << ", crossfades " << fades << ", bpm " << project.bpm << ", end beat " << project.getEndBeat() << "\n";
         juce::String err;
         const bool rendered = engine.renderToFile (juce::File (argv[3]), err);

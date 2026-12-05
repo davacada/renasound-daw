@@ -14,8 +14,10 @@
 //      same way, played by the Multi Sampler (Live's own synths get the closest
 //      RENASOUND sound, see SoundMatch.h)
 //    - track volume and pan automation
-//  What can't: Live's effects, device automation, and warping (warped audio
-//  comes in at its original speed; "Fit to the song" stretches it).
+//    - effects on tracks and the master: the same plugin if it's installed, else
+//      the RENASOUND effect for the job, with Live's main settings (FxMatch.h)
+//  What can't: device automation, and warping (warped audio comes in at its
+//  original speed; "Fit to the song" stretches it).
 // =============================================================================
 
 namespace rs

@@ -1,5 +1,6 @@
 #include "AbletonImport.h"
 #include "SoundMatch.h"
+#include "FxMatch.h"
 #include "Model.h"
 
 namespace rs
@@ -248,6 +249,179 @@ namespace
         }
     }
 
+    // ---- Live's effects: what each device is, and its main settings in RENASOUND's terms ----
+    float toDb (double linear) { return (float) juce::Decibels::gainToDecibels (juce::jmax (1.0e-6, linear)); }
+
+    bool isInstrumentDevice (const juce::String& tag)
+    {
+        static const juce::StringArray tags { "OriginalSimpler", "MultiSampler", "DrumGroupDevice", "InstrumentGroupDevice", "InstrumentImpulse",
+                                              "UltraAnalog", "Operator", "Collision", "LoungeLizard", "StringStudio", "InstrumentVector", "Drift",
+                                              "InstrumentMeld", "Tension", "Electric", "Sampler", "Impulse" };
+        return tags.contains (tag);
+    }
+
+    juce::String friendlyName (const juce::String& tag)
+    {
+        static const std::map<juce::String, juce::String> names {
+            { "Eq8", "EQ Eight" }, { "FilterEQ3", "EQ Three" }, { "ChannelEq", "Channel EQ" }, { "Compressor2", "Compressor" },
+            { "GlueCompressor", "Glue Compressor" }, { "MultibandDynamics", "Multiband Dynamics" }, { "Reverb", "Reverb" },
+            { "HybridReverb", "Hybrid Reverb" }, { "Delay", "Delay" }, { "SimpleDelay", "Simple Delay" }, { "PingPongDelay", "Ping Pong Delay" },
+            { "FilterDelay", "Filter Delay" }, { "GrainDelay", "Grain Delay" }, { "Echo", "Echo" }, { "Chorus2", "Chorus-Ensemble" },
+            { "PhaserNew", "Phaser-Flanger" }, { "AutoFilter", "Auto Filter" }, { "AutoFilter2", "Auto Filter" }, { "AutoPan", "Auto Pan" },
+            { "StereoGain", "Utility" }, { "DrumBuss", "Drum Buss" }, { "BeatRepeat", "Beat Repeat" }, { "FrequencyShifter", "Frequency Shifter" },
+            { "Redux2", "Redux" }, { "SpectrumAnalyzer", "Spectrum" } };
+        if (auto it = names.find (tag); it != names.end()) return it->second;
+        return tag;
+    }
+
+    // One of Live's own devices as a RENASOUND effect: which one, and its main settings
+    fxmatch::Wanted liveDevice (const juce::XmlElement* d)
+    {
+        fxmatch::Wanted w;
+        const auto tag = d->getTagName();
+        w.name = friendlyName (tag);
+        w.bypassed = ! flag (d, "On/Manual", true);
+        auto has = [&] (const char* p) { return child (d, juce::String (p) + "/Manual") != nullptr; };
+        auto get = [&] (const char* p, double fb = 0.0) { return number (d, juce::String (p) + "/Manual", fb); };
+        auto mix = [&] { if (has ("DryWet")) w.settings["mix"] = (float) juce::jlimit (0.0, 100.0, get ("DryWet", 1.0) * 100.0); };
+
+        if (tag == "Reverb" || tag == "HybridReverb")
+        {
+            w.kind = "reverb";
+            if (has ("DecayTime")) w.settings["size"] = (float) juce::jlimit (5.0, 100.0, 30.0 + 20.0 * std::log2 (juce::jmax (100.0, get ("DecayTime", 1200)) / 1000.0));
+            if (has ("PreDelay")) w.settings["predelay"] = (float) juce::jlimit (0.0, 150.0, get ("PreDelay", 10));
+            mix();
+        }
+        else if (tag == "Delay" || tag == "SimpleDelay" || tag == "PingPongDelay" || tag == "FilterDelay" || tag == "GrainDelay")
+        {
+            w.kind = "delay";
+            if (has ("Feedback")) w.settings["feedback"] = (float) juce::jlimit (0.0, 95.0, get ("Feedback", 0.35) * 100.0);
+            if (tag == "PingPongDelay" || flag (d, "DelayLine_PingPong/Manual")) w.settings["pingpong"] = 1.0f;
+            mix();
+        }
+        else if (tag == "Echo")                              { w.kind = "analogdelay"; mix(); }
+        else if (tag == "Compressor2" || tag == "Compressor")
+        {
+            w.kind = "compressor";
+            if (has ("Threshold")) { const double t = get ("Threshold", 1.0); w.settings["threshold"] = juce::jlimit (-60.0f, 0.0f, t > 0 && t <= 1.5 ? toDb (t) : (float) t); }
+            if (has ("Ratio"))   w.settings["ratio"] = (float) juce::jlimit (1.0, 20.0, get ("Ratio", 4));
+            if (has ("Attack"))  w.settings["attack"] = (float) juce::jlimit (0.1, 100.0, get ("Attack", 10));
+            if (has ("Release")) w.settings["release"] = (float) juce::jlimit (10.0, 1000.0, get ("Release", 120));
+            if (has ("Gain"))    w.settings["makeup"] = (float) juce::jlimit (0.0, 24.0, get ("Gain", 0));
+            mix();
+        }
+        else if (tag == "GlueCompressor")
+        {
+            w.kind = "buscomp";
+            if (has ("Threshold")) w.settings["threshold"] = (float) juce::jlimit (-40.0, 0.0, get ("Threshold", -12));
+            if (has ("Ratio"))     { const int ri = (int) get ("Ratio", 0); w.settings["ratio"] = ri <= 0 ? 2.0f : ri == 1 ? 4.0f : 10.0f; }
+            if (has ("Makeup"))    w.settings["makeup"] = (float) juce::jlimit (0.0, 24.0, get ("Makeup", 0));
+            mix();
+        }
+        else if (tag == "Limiter")
+        {
+            w.kind = "limiter";
+            if (has ("Gain"))    w.settings["gain"] = (float) juce::jlimit (0.0, 24.0, get ("Gain", 0));
+            if (has ("Ceiling")) w.settings["ceiling"] = (float) juce::jlimit (-12.0, 0.0, get ("Ceiling", -0.3));
+        }
+        else if (tag == "MultibandDynamics")                 { w.kind = "multiband"; }
+        else if (tag == "Gate")
+        {
+            w.kind = "noisegate";
+            if (has ("Threshold")) { const double t = get ("Threshold", 0.01); w.settings["threshold"] = juce::jlimit (-80.0f, 0.0f, t > 0 && t <= 1.5 ? toDb (t) : (float) t); }
+        }
+        else if (tag == "Eq8")
+        {
+            w.kind = "eq";
+            float bestBell = 0;
+            for (int b = 0; b < 8; ++b)
+            {
+                auto* band = child (d, "Bands." + juce::String (b) + "/ParameterA");
+                if (band == nullptr || ! flag (band, "IsOn/Manual", true)) continue;
+                const int mode = (int) number (band, "Mode/Manual", 3);
+                const double f = number (band, "Freq/Manual", 1000), g = number (band, "Gain/Manual", 0), q = number (band, "Q/Manual", 0.71);
+                if (mode <= 1) w.settings["lowCut"] = (float) juce::jlimit (20.0, 1000.0, f);
+                else if (mode == 2) { w.settings["lowFreq"] = (float) juce::jlimit (30.0, 600.0, f); w.settings["lowGain"] = (float) juce::jlimit (-18.0, 18.0, g); }
+                else if (mode == 3 && std::abs (g) >= bestBell)
+                {
+                    bestBell = (float) std::abs (g);
+                    w.settings["midFreq"] = (float) juce::jlimit (150.0, 10000.0, f);
+                    w.settings["midGain"] = (float) juce::jlimit (-18.0, 18.0, g);
+                    w.settings["midQ"] = (float) juce::jlimit (0.3, 8.0, q);
+                }
+                else if (mode == 5) { w.settings["highFreq"] = (float) juce::jlimit (1500.0, 18000.0, f); w.settings["highGain"] = (float) juce::jlimit (-18.0, 18.0, g); }
+                else if (mode >= 6) w.settings["highCut"] = (float) juce::jlimit (1500.0, 20000.0, f);
+            }
+        }
+        else if (tag == "FilterEQ3" || tag == "ChannelEq")   { w.kind = "eq"; }
+        else if (tag == "Chorus" || tag == "Chorus2")        { w.kind = "chorus"; mix(); }
+        else if (tag == "Phaser" || tag == "PhaserNew")      { w.kind = "phaser"; mix(); }
+        else if (tag == "Flanger")                           { w.kind = "flanger"; mix(); }
+        else if (tag == "AutoFilter" || tag == "AutoFilter2") { w.kind = "autofilter"; mix(); }
+        else if (tag == "AutoPan")                           { w.kind = "tremolo"; }
+        else if (tag == "Saturator" || tag == "Overdrive" || tag == "Pedal" || tag == "Roar" || tag == "Vinyl") { w.kind = "distortion"; mix(); }
+        else if (tag == "DrumBuss")                          { w.kind = "punch"; }
+        else if (tag == "Amp" || tag == "Cabinet")           { w.kind = "amp"; }
+        else if (tag == "Redux" || tag == "Redux2" || tag == "Erosion") { w.kind = "bitcrusher"; mix(); }
+        else if (tag == "BeatRepeat")                        { w.kind = "glitch"; }
+        else if (tag == "FrequencyShifter")                  { w.kind = "ringmod"; }
+        else if (tag == "Shifter")                           { w.kind = "pitchpedal"; }
+        else if (tag == "Tuner")                             { w.kind = "tuner"; }
+        else if (tag == "SpectrumAnalyzer")                  { w.kind = "analyzer"; }
+        else if (tag == "StereoGain")
+        {
+            // Utility: only worth a stand-in when it changes the width
+            const double width = get ("StereoWidth", 1.0);
+            if (std::abs (width - 1.0) > 0.05) { w.kind = "widener"; w.settings["width"] = (float) juce::jlimit (0.0, 200.0, width * 100.0); }
+            else w.name = {};
+        }
+        // anything else (Resonators, Corpus, Vocoder, Looper...) is looked up by name
+        return w;
+    }
+
+    // Every effect in a device chain, in order (racks: each chain's effects one after another).
+    void collectEffects (const juce::XmlElement* devices, bool midiTrack, bool& instrumentSeen, std::vector<fxmatch::Wanted>& out, int depth = 0)
+    {
+        if (devices == nullptr || depth > 6) return;
+        for (auto* d : devices->getChildIterator())
+        {
+            const auto tag = d->getTagName();
+            if (tag.startsWith ("Midi") || isInstrumentDevice (tag)) { instrumentSeen = true; continue; }
+            if (tag == "AudioEffectGroupDevice")
+            {
+                if (auto* branches = child (d, "Branches"))
+                    for (auto* b : branches->getChildIterator())
+                        collectEffects (child (b, "DeviceChain/AudioToAudioDeviceChain/Devices"), midiTrack, instrumentSeen, out, depth + 1);
+                continue;
+            }
+            if (tag == "PluginDevice")
+            {
+                if (midiTrack && ! instrumentSeen) { instrumentSeen = true; continue; }   // the track's instrument
+                fxmatch::Wanted w;
+                for (auto* p : { "PluginDesc/VstPluginInfo/PlugName", "PluginDesc/Vst3PluginInfo/Name", "PluginDesc/AuPluginInfo/Name" })
+                    if (auto v = value (d, p); v.isNotEmpty()) { w.name = v; break; }
+                w.bypassed = ! flag (d, "On/Manual", true);
+                if (w.name.isNotEmpty()) out.push_back (w);
+                continue;
+            }
+            auto w = liveDevice (d);
+            if (w.name.isNotEmpty()) out.push_back (w);
+        }
+    }
+
+    void addEffects (const juce::XmlElement* devices, bool midiTrack, juce::XmlElement& parent, fxmatch::Tally& tally)
+    {
+        std::vector<fxmatch::Wanted> wanted;
+        bool instrumentSeen = false;
+        collectEffects (devices, midiTrack, instrumentSeen, wanted);
+        for (auto& w : wanted)
+        {
+            const auto choice = fxmatch::match (w);
+            fxmatch::addToXml (choice, parent);
+            tally.add (w, choice);
+        }
+    }
+
     juce::String instrumentName (const juce::XmlElement* track)
     {
         if (auto* devices = child (track, "DeviceChain/DeviceChain/Devices"))
@@ -420,6 +594,7 @@ DawImport importAbletonProject (const juce::File& file, const juce::Array<juce::
     std::set<juce::String> missing;
     bool anyWarpedTempoMismatch = false;
     struct InstrumentTrack { juce::XmlElement* te; const juce::XmlElement* track; juce::String name; bool drums; };
+    fxmatch::Tally fxTally;
     std::vector<InstrumentTrack> instruments;
 
     for (auto* t : tracksXml->getChildIterator())
@@ -451,6 +626,7 @@ DawImport importAbletonProject (const juce::File& file, const juce::Array<juce::
         te->setAttribute ("mute", ! flag (t, "DeviceChain/Mixer/Speaker/Manual", true));
         ++result.numTracks;
         result.numAutomationLanes += addMixerAutomation (t, *te);
+        addEffects (child (t, "DeviceChain/DeviceChain/Devices"), ! isAudio, *te, fxTally);
 
         const bool impulse = ! isAudio && hasDevice (t, "InstrumentImpulse");
         const bool drums = ! isAudio && (hasDevice (t, "DrumGroupDevice") || impulse || nameSaysDrums (name));
@@ -601,6 +777,15 @@ DawImport importAbletonProject (const juce::File& file, const juce::Array<juce::
         result.notes.add ("Some audio was warped to a different tempo in Live. Those clips come in at their original speed: right-click one and choose \"Fit to the song's tempo and key\" to stretch it.");
 
     for (auto& m : missing) result.missingFiles.add (m);
+    // the master's effects
+    {
+        const juce::XmlElement* masterDevices = child (live, "MainTrack/DeviceChain/DeviceChain/Devices");
+        if (masterDevices == nullptr) masterDevices = child (live, "MasterTrack/DeviceChain/DeviceChain/Devices");
+        if (masterDevices != nullptr && masterDevices->getNumChildElements() > 0)
+            addEffects (masterDevices, false, *root->createNewChildElement ("MASTERFX"), fxTally);
+    }
+    result.notes.addArray (fxTally.reportLines());
+
     result.project = std::move (root);
     result.ok = true;
     result.summary = juce::String (result.numTracks) + " tracks, " + juce::String (result.numAudioClips) + " audio clips, "

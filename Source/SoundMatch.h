@@ -56,6 +56,7 @@ juce::String describe (const Hints&, const Choice&);
 
 // ---- what the matcher can use on this computer (set by the app) ----
 void setInstalledPlugins (const juce::Array<juce::PluginDescription>&);
+juce::Array<juce::PluginDescription> installedPlugins();
 void setGmSoundFont (const juce::File&);   // remembered by the app; empty = none
 juce::File getGmSoundFont();
 // Called when the Multi Sampler loads a SoundFont: a full General MIDI bank becomes the one imports use

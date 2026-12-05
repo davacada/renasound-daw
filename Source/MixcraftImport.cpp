@@ -1,5 +1,6 @@
 #include "MixcraftImport.h"
 #include "Effects.h"
+#include "FxMatch.h"
 #include "SoundMatch.h"
 
 namespace rs
@@ -65,6 +66,38 @@ namespace
     struct AudioClipIn  { double startBeat, lengthSec, offsetSec, fileLenSec; juce::String path, relPath, name; };
     struct NoteIn       { int pitch; double start, length; float velocity; };
     struct MidiClipIn   { double startBeat, lengthBeats, loopBeats; std::vector<NoteIn> notes; };
+    struct FxIn { juce::String name; juce::MemoryBlock state; std::map<juce::String, float> settings; };
+
+    // An effect in a Mixcraft chain: its name, its VST3 settings when Mixcraft kept them in JUCE's format,
+    // and for Mixcraft's own reverb, its main settings
+    FxIn effectFrom (const Reader& r, const Chunk& c)
+    {
+        FxIn f;
+        f.name = r.str (c.body + 88, 200);
+        // the chunk as text, with its zero bytes blanked so the settings after them can be found
+        juce::MemoryBlock raw (r.data + c.body, juce::jmin (c.size, (size_t) 4000000));
+        for (size_t i = 0; i < raw.getSize(); ++i) if (raw[i] == 0) raw[i] = ' ';
+        const juce::String body = raw.toString();
+        const int x0 = body.indexOf ("<?xml"), x1 = body.indexOf ("</VST3PluginState>");
+        if (x0 >= 0 && x1 > x0)
+            if (auto xml = juce::parseXML (body.substring (x0, x1 + 18)))
+                juce::AudioProcessor::copyXmlToBinary (*xml, f.state);
+        if (const int s0 = body.indexOf ("<ProStudioReverbSettings"); s0 >= 0)
+        {
+            auto attr = [&] (const char* a) -> double
+            {
+                const auto at = body.indexOf (s0, juce::String (a) + "=\"");
+                if (at < 0) return -1;
+                return body.substring (at + (int) std::strlen (a) + 2).upToFirstOccurrenceOf ("\"", false, false).getDoubleValue();
+            };
+            if (const double t = attr ("mReverbTime"); t >= 0)       f.settings["size"] = (float) juce::jlimit (5.0, 100.0, 20.0 + t * 80.0);
+            if (const double pd = attr ("mPreDelay"); pd >= 0)       f.settings["predelay"] = (float) juce::jlimit (0.0, 150.0, pd < 1.0 ? pd * 1000.0 : pd);
+            if (const double hc = attr ("mHighCutFrequency"); hc >= 0) f.settings["damping"] = (float) juce::jlimit (0.0, 100.0, (1.0 - hc) * 100.0);
+            if (const double m = attr ("mMix"); m >= 0)              f.settings["mix"] = (float) juce::jlimit (0.0, 100.0, m * 100.0);
+        }
+        return f;
+    }
+
     struct TrackIn
     {
         bool midi = false;
@@ -73,6 +106,7 @@ namespace
         juce::MemoryBlock deviceState;         // a VST3 instrument's settings, when Mixcraft kept them in JUCE's format
         double volume = 1.0, pan = 0.0;
         bool mute = false;
+        std::vector<FxIn> fx, instrumentFx;    // the track's effects; the instrument's own effects (they come first)
         std::vector<AudioClipIn> audio;
         std::vector<MidiClipIn> midiClips;
     };
@@ -184,6 +218,8 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
     double bpm = 0;
     MidiClipIn* openMidiClip = nullptr;
     bool instrumentListOpen = false;
+    std::vector<FxIn> masterFx;
+    std::vector<FxIn>* fxList = nullptr;   // the effect chain being read (the master's before the first track)
 
     for (auto& c : chunks)
     {
@@ -210,9 +246,19 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
             tracks.push_back (t);
             openMidiClip = nullptr;
             instrumentListOpen = false;
+            fxList = nullptr;
         }
+        else if (c.id == "LIST:EfxL")
+            fxList = tracks.empty() ? &masterFx : &tracks.back().fx;
+        else if (c.id == "LIST:Eifx" && ! tracks.empty())
+            fxList = &tracks.back().instrumentFx;
         else if (c.id == "LIST:EisL" && ! tracks.empty() && tracks.back().midi)
+        {
             instrumentListOpen = true;   // the next device is this track's instrument
+            fxList = nullptr;
+        }
+        else if (c.id == "EfxD" && ! instrumentListOpen && fxList != nullptr && c.size > 300)
+            fxList->push_back (effectFrom (r, c));
         else if (c.id == "EfxD" && instrumentListOpen)
         {
             instrumentListOpen = false;
@@ -286,6 +332,7 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
     int nextId = 1;
     std::set<juce::String> missing;
     static const juce::uint32 colours[] = { 0xffff6b4a, 0xff3ec7a5, 0xff6c8cff, 0xffffc247, 0xffd16bff, 0xff4ac1ff, 0xffff6fa8, 0xff9bd65a };
+    fxmatch::Tally fxTally;
 
     for (auto& t : tracks)
     {
@@ -316,6 +363,16 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
             ++result.numMatchedSounds;
         }
         ++result.numTracks;
+
+        // the track's effects: the same plugins if installed, else RENASOUND's effect for the job
+        for (auto* chain : { &t.instrumentFx, &t.fx })
+            for (auto& f : *chain)
+            {
+                fxmatch::Wanted w; w.name = f.name; w.settings = f.settings; w.pluginState = f.state;
+                const auto choice = fxmatch::match (w);
+                fxmatch::addToXml (choice, *te);
+                fxTally.add (w, choice);
+            }
 
         if (! t.midi)
         {
@@ -395,6 +452,20 @@ MixcraftImport importMixcraftProject (const juce::File& projectFile, const juce:
             }
         }
     }
+
+    // the master's effects
+    if (! masterFx.empty())
+    {
+        auto* me = root->createNewChildElement ("MASTERFX");
+        for (auto& f : masterFx)
+        {
+            fxmatch::Wanted w; w.name = f.name; w.settings = f.settings; w.pluginState = f.state;
+            const auto choice = fxmatch::match (w);
+            fxmatch::addToXml (choice, *me);
+            fxTally.add (w, choice);
+        }
+    }
+    result.notes.addArray (fxTally.reportLines());
 
     for (auto& m : missing) result.missingFiles.add (m);
     result.project = std::move (root);

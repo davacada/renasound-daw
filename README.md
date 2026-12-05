@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.36: imported effects come across
+
+- Importing a Mixcraft project or an Ableton Live set now brings its effects (on tracks, instruments and the master): the same plugin if it's installed, otherwise the RENASOUND effect that does the same job.
+- Live's own devices bring their main settings (compressor, glue, limiter, gate, EQ Eight bands, reverb, delay, width, dry/wet, on/off); Mixcraft's Pro Studio Reverb brings its settings.
+- The import report lists what each effect became, and any it couldn't match.
+
 ## What's new in 0.35: landscapes, part copy and paste, quieter faders
 
 - Two new looks that paint a whole landscape behind the app: Blue Hour (a valley city at dusk, with a cathedral, a passing train and palms) and Cloud Forest (sunrise over jungle ridges, mist and ferns).

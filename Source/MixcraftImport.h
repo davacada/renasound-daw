@@ -13,7 +13,9 @@
 //  if it's installed, else from the preset, category and instrument names
 //  (Mixcraft's organs, electric pianos and 303 get RENASOUND's Organ, Electric
 //  Piano and Acid Bass), else from the notes the track plays.
-//  What can't: Mixcraft's effects, automation, Melodyne data.
+//  Effects on tracks, instruments and the master get the same plugin if it's
+//  installed, else the RENASOUND effect for the job (FxMatch.h).
+//  What can't: Melodyne data.
 // =============================================================================
 
 namespace rs

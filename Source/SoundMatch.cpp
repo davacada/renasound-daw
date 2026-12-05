@@ -294,6 +294,8 @@ void noticeSoundFont (const juce::File& f)
     juce::MessageManager::callAsync ([f] { if (onGmSoundFontChanged) onGmSoundFontChanged (f); });
 }
 
+juce::Array<juce::PluginDescription> installedPlugins() { const std::lock_guard<std::mutex> g (installedLock); return installed; }
+
 void setGmSoundFont (const juce::File& f) { const std::lock_guard<std::mutex> g (installedLock); gmFont = f; }
 juce::File getGmSoundFont()               { const std::lock_guard<std::mutex> g (installedLock); return gmFont; }
 
