@@ -516,7 +516,8 @@ Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double 
                 std::vector<MidiNote> keep;
                 for (auto n : c.notes)
                 {
-                    if (n.start < cutStart - 1.0e-9 || n.start >= cutStart + (b - a) - 1.0e-9) continue;   // starts outside the part
+                    if (n.start >= cutStart + (b - a) - 1.0e-9 || n.start + n.length <= cutStart + 1.0e-9) continue;   // outside the part
+                    if (n.start < cutStart) { n.length -= cutStart - n.start; n.start = cutStart; }   // held into the part: from its start
                     n.start -= cutStart;
                     n.length = juce::jmin (n.length, (b - a) - n.start);
                     keep.push_back (n);

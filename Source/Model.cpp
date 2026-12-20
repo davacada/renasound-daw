@@ -446,8 +446,16 @@ ClipPtr Project::splitClip (int clipId, double atBeat)
             std::vector<MidiNote> keep;
             for (auto n : c->notes)
             {
-                if (n.start < leftBeats) keep.push_back (n);
-                else { n.start -= leftBeats; right->notes.push_back (n); }
+                if (n.start >= leftBeats) { n.start -= leftBeats; right->notes.push_back (n); continue; }
+                if (n.start + n.length > leftBeats + 1.0e-6)
+                {
+                    // a note held across the cut carries on in the right half
+                    auto rest = n;
+                    rest.start = 0.0; rest.length = n.start + n.length - leftBeats;
+                    right->notes.push_back (rest);
+                    n.length = leftBeats - n.start;
+                }
+                keep.push_back (n);
             }
             c->notes = keep;
             c->lengthBeats = leftBeats;

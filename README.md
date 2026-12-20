@@ -6,6 +6,13 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.38: held notes keep playing
+
+- Cutting a MIDI clip in the middle of a held chord keeps the chord going in the right-hand half (and the same for deleting, cutting or copying a selected part).
+- Pressing play, jumping, or looping back into the middle of held notes now plays them straight away, for every instrument.
+- Trimming a MIDI clip's start past the beginning of a chord no longer silences it.
+- A chord on the very first beat no longer gets cut off in mixdowns.
+
 ## What's new in 0.37: Ribbon, chords that glide
 
 - A new instrument, Ribbon: play a chord, then the next, and every voice slides to the nearest note of the new chord instead of jumping. Bigger chords split voices off their neighbours; smaller ones fold voices into the nearest note.

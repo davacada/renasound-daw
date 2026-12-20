@@ -1190,12 +1190,36 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
     auto& midi = t.midiScratch;
     midi.clear();
 
+    if (! transportRunning) t.midiCursor = -1.0;
     if (transportRunning)
     {
         auto toSample = [&] (double sec) { return juce::jlimit (0, numSamples - 1, (int) ((sec - startSec) * sampleRate)); };
+        const int soloClip = soloClipId.load();
+        const double endSecBlock = startSec + numSamples / sampleRate;
+
+        // Playback starting (or jumping) in the middle of notes: start the notes that are already held there,
+        // so a chord started earlier still sounds. A jump while playing first stops what was sounding.
+        if (std::abs (startSec - t.midiCursor) > 0.5 / sampleRate)
+        {
+            if (t.midiCursor >= 0.0) midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+            for (auto& c : t.clips)
+            {
+                if (soloClip != 0 && c->id != soloClip) continue;
+                if (soloClip == 0 && t.laneMuted (c->lane)) continue;
+                const double cs = c->startBeat * spb, ce = cs + c->lengthBeats * spb;
+                if (startSec <= cs + 1.0e-9 || startSec >= ce) continue;
+                for (auto& n : c->notes)
+                {
+                    const double on = cs + juce::jmax (0.0, n.start) * spb;
+                    const double off = cs + juce::jmin (n.start + n.length, c->lengthBeats) * spb;
+                    if (on < startSec - 1.0e-9 && off > startSec + 1.0e-6)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), 0);
+                }
+            }
+        }
+        t.midiCursor = endSecBlock;
 
         // note-offs first so a repeated note retriggers cleanly
-        const int soloClip = soloClipId.load();
         for (int pass = 0; pass < 2; ++pass)
             for (auto& c : t.clips)
             {
@@ -1206,8 +1230,9 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
 
                 for (auto& n : c->notes)
                 {
-                    if (n.start >= c->lengthBeats || n.start < 0) continue;   // trimmed away
-                    const double on  = cs + n.start * spb;
+                    // trimmed away; a note the clip's start cuts into plays from the clip's start
+                    if (n.start >= c->lengthBeats || n.start + n.length <= 0.0) continue;
+                    const double on  = cs + juce::jmax (0.0, n.start) * spb;
                     const double off = cs + juce::jmin (n.start + n.length, c->lengthBeats) * spb;
 
                     if (pass == 0 && off >= startSec && off < endSec)
@@ -1228,8 +1253,12 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
     {
         if (t.pendingNotesOff.exchange (false))
         {
-            midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
-            midi.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+            // the stop goes first, so notes starting in this same block (and held notes picked up mid-way) still play
+            juce::MidiBuffer first;
+            first.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+            first.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+            first.addEvents (midi, 0, -1, 0);
+            midi.swapWith (first);
         }
         processFx (*t.instrument, t.scratch, midi, numSamples);
     }

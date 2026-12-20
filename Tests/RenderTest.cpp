@@ -580,6 +580,47 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--chase")
+    {
+        // a chord held 8 beats, cut at beat 4 with the left half deleted: the right half must still sound from beat 4
+        juce::ScopedJuceInitialiser_GUI gui;
+        for (int scenario = 0; scenario < 3; ++scenario)
+        {
+            rs::AudioCache cache;
+            rs::Project project (cache);
+            project.bpm = 120;
+            auto t = project.addTrack (rs::Track::Type::Instrument);
+            auto c = project.addMidiClip (t->id, 0, 8);
+            for (int p : { 60, 64, 67 }) { rs::MidiNote n; n.pitch = p; n.start = 0; n.length = 8; n.velocity = 0.8f; c->notes.push_back (n); }
+            if (scenario == 0) { project.splitClip (c->id, 4); project.removeClip (c->id); }
+            else if (scenario == 1) { c->startBeat = 4; c->lengthBeats = 4; for (auto& n : c->notes) n.start = -4; }   // its start trimmed to beat 4
+            rs::AudioEngine engine (project);
+            juce::String e;
+            if (auto slot = engine.createFx ("builtin:ribbon", nullptr, e)) project.setInstrument (t->id, slot);
+            juce::AudioBuffer<float> out; juce::String err;
+            engine.renderMix (out, 0, false, {}, err);
+            const double sr = engine.getSampleRate();
+            if (scenario == 2)
+            {
+                // and playback started in the middle of the chord (beat 4), as the live engine plays it
+                engine.setPositionBeats (4.0);
+                engine.play();
+                juce::AudioBuffer<float> live (2, 512); double sum = 0; int count = 0;
+                for (int blk = 0; blk < (int) (1.5 * sr / 512); ++blk)
+                {
+                    live.clear();
+                    engine.audioDeviceIOCallbackWithContext (nullptr, 0, live.getArrayOfWritePointers(), 2, 512, {});
+                    if (blk > (int) (0.3 * sr / 512)) { sum += live.getRMSLevel (0, 0, 512); ++count; }
+                }
+                std::cout << "play pressed at beat 4, inside the chord: level " << juce::Decibels::gainToDecibels (sum / juce::jmax (1, count)) << " dB\n";
+            }
+            const int a0 = (int) (2.05 * sr), a1 = (int) (3.9 * sr);
+            std::cout << (scenario == 0 ? "cut, left deleted" : scenario == 1 ? "start trimmed" : "untouched (control)") << ": level beats 4-8 = "
+                      << juce::Decibels::gainToDecibels (out.getRMSLevel (0, a0, juce::jmax (1, juce::jmin (a1, out.getNumSamples()) - a0))) << " dB " << err << "\n";
+        }
+        return 0;
+    }
+
     if (argc >= 3 && juce::String (argv[1]) == "--ribbonface")
     {
         // plays a progression in real time while drawing Ribbon's face, so the ribbons have history

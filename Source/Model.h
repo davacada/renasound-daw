@@ -235,6 +235,7 @@ struct Track
     std::unique_ptr<RenaSynth> synth;
     FxPtr instrument;
     std::atomic<bool> pendingNotesOff { false };
+    double midiCursor = -1.0;   // audio thread: where the last block of this track's MIDI ended (-1 = not playing)
 
     // Insert effects, processed in order before the fader
     std::vector<FxPtr> fx;
