@@ -133,6 +133,7 @@ std::unique_ptr<BuiltinFx> createNightshift();
 std::unique_ptr<BuiltinFx> createSketch();
 std::unique_ptr<BuiltinFx> createRave();
 std::unique_ptr<BuiltinFx> createPatchbay();
+std::unique_ptr<BuiltinFx> createRibbon();
 juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx&);
 
 } // namespace rs

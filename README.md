@@ -6,6 +6,13 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.37: Ribbon, chords that glide
+
+- A new instrument, Ribbon: play a chord, then the next, and every voice slides to the nearest note of the new chord instead of jumping. Bigger chords split voices off their neighbours; smaller ones fold voices into the nearest note.
+- Its screen draws every voice as a ribbon of light through time and names the chord you're holding.
+- Glide time and shape, a chord window, hold chord, two kinds of voice leading, drift, seven waves, sub, unison, filter, amp envelope, chorus, delay and reverb.
+- 21 presets, from strings, bells and organ to plucks, sine echoes and deep pads.
+
 ## What's new in 0.36: imported effects come across
 
 - Importing a Mixcraft project or an Ableton Live set now brings its effects (on tracks, instruments and the master): the same plugin if it's installed, otherwise the RENASOUND effect that does the same job.

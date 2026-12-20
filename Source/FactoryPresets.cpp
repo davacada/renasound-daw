@@ -579,6 +579,52 @@ namespace
                                 { "dlymix", 20 }, { "revmix", 20 } } } };
     // ---- Patchbay: c*src 0 Off 1 LFO 2 S&H 3 Env1 4 Env2 5 VCO2 6 Noise 7 Velocity 8 Mod wheel 9 Key;
     //                c*dst 0 VCO1 pitch 1 VCO2 pitch 2 PW 3 Cutoff 4 Reso 5 VCA 6 LFO rate 7 Pan; ranges 0 32' .. 4 2' ----
+    // ---- Ribbon: chords that glide ----
+    const std::vector<P> ribbon {
+        { "Morning Glide",    { } },
+        { "Velvet Strings",   { { "wave", 0 }, { "unison", 5 }, { "detune", 50 }, { "width", 95 }, { "sub", 10 }, { "cutoff", 2000 }, { "reso", 5 }, { "glide", 600 },
+                                { "aa", 700 }, { "ad", 1200 }, { "as", 90 }, { "ar", 1800 }, { "vib", 22 }, { "vibrate", 5.5f }, { "chorus", 60 }, { "dlymix", 0 },
+                                { "revmix", 50 }, { "revsize", 88 }, { "volume", -5 } } },
+        { "Glass Ribbons",    { { "wave", 5 }, { "unison", 1 }, { "sub", 0 }, { "cutoff", 14000 }, { "reso", 0 }, { "key", 0 }, { "glide", 300 }, { "aa", 2 }, { "ad", 1400 },
+                                { "as", 15 }, { "ar", 1500 }, { "vib", 0 }, { "chorus", 10 }, { "dlymix", 35 }, { "dlyfb", 45 }, { "revmix", 40 }, { "volume", 0 } } },
+        { "Organ Drift",      { { "wave", 4 }, { "unison", 1 }, { "sub", 40 }, { "cutoff", 8000 }, { "reso", 0 }, { "glide", 200 }, { "curve", 1 }, { "aa", 5 }, { "ad", 300 },
+                                { "as", 100 }, { "ar", 80 }, { "vib", 40 }, { "vibrate", 6.8f }, { "chorus", 70 }, { "dlymix", 0 }, { "revmix", 15 }, { "volume", -7 } } },
+        { "Slow Morph",       { { "wave", 2 }, { "unison", 3 }, { "detune", 20 }, { "sub", 0 }, { "cutoff", 6000 }, { "reso", 0 }, { "glide", 2500 }, { "hold", 1 },
+                                { "aa", 1500 }, { "as", 100 }, { "ar", 4000 }, { "drift", 60 }, { "vib", 0 }, { "chorus", 20 }, { "dlymix", 30 }, { "dlyfb", 50 },
+                                { "revmix", 70 }, { "revsize", 95 }, { "volume", -9 } } },
+        { "Quick Slides",     { { "wave", 1 }, { "unison", 1 }, { "sub", 0 }, { "cutoff", 1200 }, { "reso", 45 }, { "key", 70 }, { "glide", 90 }, { "curve", 2 },
+                                { "aa", 1 }, { "ad", 280 }, { "as", 0 }, { "ar", 220 }, { "vib", 0 }, { "chorus", 0 }, { "dlymix", 30 }, { "dlyfb", 40 }, { "revmix", 18 },
+                                { "volume", -2 } } },
+        { "Sine Dream",       { { "wave", 3 }, { "unison", 1 }, { "sub", 50 }, { "cutoff", 12000 }, { "reso", 0 }, { "glide", 700 }, { "aa", 40 }, { "ad", 2500 }, { "as", 40 },
+                                { "ar", 2500 }, { "vib", 8 }, { "chorus", 0 }, { "dlymix", 45 }, { "dlyfb", 55 }, { "revmix", 35 }, { "volume", -9 } } },
+        { "Reed Choir",       { { "wave", 6 }, { "unison", 4 }, { "detune", 30 }, { "sub", 0 }, { "cutoff", 900 }, { "reso", 55 }, { "key", 60 }, { "glide", 450 },
+                                { "aa", 250 }, { "as", 90 }, { "ar", 1100 }, { "vib", 35 }, { "vibrate", 4.8f }, { "chorus", 30 }, { "dlymix", 0 }, { "revmix", 45 }, { "volume", -6 } } },
+        { "Held Ribbons",     { { "wave", 1 }, { "unison", 3 }, { "detune", 18 }, { "sub", 25 }, { "cutoff", 700 }, { "reso", 15 }, { "key", 30 }, { "hold", 1 }, { "glide", 500 },
+                                { "aa", 300 }, { "as", 95 }, { "ar", 3000 }, { "vib", 0 }, { "chorus", 40 }, { "dlymix", 0 }, { "revmix", 45 }, { "volume", -11 } } },
+        { "Crossing Lines",   { { "leading", 1 }, { "wave", 0 }, { "unison", 2 }, { "detune", 8 }, { "sub", 0 }, { "cutoff", 9000 }, { "reso", 5 }, { "glide", 700 },
+                                { "aa", 10 }, { "as", 90 }, { "ar", 500 }, { "vib", 0 }, { "chorus", 15 }, { "dlymix", 35 }, { "dlyfb", 35 }, { "revmix", 25 }, { "volume", -6 } } },
+        { "Dark Pad Glide",   { { "wave", 0 }, { "unison", 5 }, { "detune", 35 }, { "sub", 70 }, { "cutoff", 380 }, { "reso", 35 }, { "key", 10 }, { "glide", 900 },
+                                { "aa", 800 }, { "as", 90 }, { "ar", 2500 }, { "chorus", 30 }, { "dlymix", 0 }, { "revmix", 45 }, { "volume", -10 } } },
+        // the first set, kept under their own names
+        { "Silk Strings",     { { "wave", 0 }, { "unison", 5 }, { "detune", 40 }, { "width", 90 }, { "cutoff", 2400 }, { "glide", 600 }, { "aa", 400 }, { "ar", 1600 },
+                                { "vib", 18 }, { "vibrate", 5.2f }, { "chorus", 45 }, { "revmix", 45 }, { "revsize", 85 }, { "volume", -6 } } },
+        { "Glass Pad",        { { "wave", 5 }, { "unison", 2 }, { "detune", 12 }, { "sub", 0 }, { "cutoff", 9000 }, { "glide", 300 }, { "aa", 30 }, { "ad", 1800 }, { "as", 55 },
+                                { "ar", 1400 }, { "chorus", 20 }, { "dlymix", 25 }, { "revmix", 40 }, { "volume", -4 } } },
+        { "Chapel Organ",     { { "wave", 4 }, { "unison", 1 }, { "sub", 35 }, { "cutoff", 7000 }, { "reso", 0 }, { "glide", 250 }, { "curve", 1 }, { "aa", 15 }, { "as", 100 },
+                                { "ar", 250 }, { "vib", 25 }, { "vibrate", 6.5f }, { "chorus", 50 }, { "revmix", 25 }, { "volume", -6 } } },
+        { "Slow Saw Morph",   { { "wave", 0 }, { "unison", 3 }, { "detune", 30 }, { "cutoff", 1400 }, { "reso", 20 }, { "glide", 2200 }, { "hold", 1 }, { "aa", 900 },
+                                { "ar", 2500 }, { "drift", 35 }, { "chorus", 35 }, { "revmix", 55 }, { "revsize", 92 }, { "volume", -7 } } },
+        { "Square Slides",    { { "wave", 1 }, { "unison", 2 }, { "detune", 15 }, { "cutoff", 4200 }, { "glide", 110 }, { "curve", 2 }, { "aa", 8 }, { "ad", 600 }, { "as", 70 },
+                                { "ar", 400 }, { "dlymix", 22 }, { "revmix", 25 }, { "volume", -8 } } },
+        { "Sine Pad",         { { "wave", 3 }, { "unison", 2 }, { "detune", 10 }, { "sub", 25 }, { "cutoff", 12000 }, { "glide", 700 }, { "aa", 250 }, { "ar", 1800 },
+                                { "vib", 12 }, { "chorus", 30 }, { "dlymix", 20 }, { "revmix", 50 }, { "volume", -7 } } },
+        { "Reed Ensemble",    { { "wave", 6 }, { "unison", 4 }, { "detune", 22 }, { "cutoff", 3000 }, { "reso", 10 }, { "glide", 450 }, { "aa", 180 }, { "ar", 1100 },
+                                { "vib", 30 }, { "vibrate", 4.6f }, { "chorus", 40 }, { "revmix", 45 }, { "volume", -6 } } },
+        { "Held Saw Pad",     { { "hold", 1 }, { "glide", 500 }, { "aa", 300 }, { "ar", 3000 }, { "revmix", 45 }, { "volume", -6 } } },
+        { "Crossing Triangles", { { "leading", 1 }, { "wave", 2 }, { "unison", 3 }, { "glide", 650 }, { "cutoff", 5000 }, { "aa", 120 }, { "ar", 1200 }, { "revmix", 40 }, { "volume", -6 } } },
+        { "Deep Saw Pad",     { { "wave", 0 }, { "unison", 5 }, { "detune", 35 }, { "sub", 45 }, { "cutoff", 700 }, { "reso", 25 }, { "key", 20 }, { "glide", 900 },
+                                { "aa", 600 }, { "ar", 2200 }, { "chorus", 30 }, { "revmix", 50 }, { "volume", -7 } } } };
+
     const std::vector<P> patchbay {
         { "Deep Water Sub", { { "v1wave", 1 }, { "v1range", 2 }, { "mix2", 0 }, { "cutoff", 48 }, { "reso", 45 }, { "e1amt", 5 }, { "e2a", 110 }, { "e2d", 420 }, { "e2s", 10 }, { "e2r", 90 }, { "c1amt", 0 }, { "c2amt", 0 }, { "voices", 1 }, { "volume", 2 } } },
         { "Round Sub Pluck",  { { "e2a", 3 }, { "e2d", 250 }, { "e2s", 0 }, { "e2r", 60 }, { "volume", 5 } } },
@@ -677,6 +723,7 @@ const std::vector<FactoryPreset>& factoryPresets (const juce::String& id)
     if (id == "sketch") return sketch;
     if (id == "rave") return rave;
     if (id == "patchbay") return patchbay;
+    if (id == "ribbon") return ribbon;
     if (id == "eq") return eq;
     if (id == "dyneq") return dyneq;
     if (id == "tubeeq") return tubeeq;

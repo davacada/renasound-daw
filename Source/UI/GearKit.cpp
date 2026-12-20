@@ -76,6 +76,7 @@ namespace
             { "nightshift",  { E::Desktop,  M::Anodized,   C (0xff0b1024), C (0xffbcd6ff), C (0xff3d7bff), L::Chrome,     "Nightshift", "ARPEGGIO  /  STEP FILTER  /  FX", K::Neon } },
             { "sketch",      { E::Desktop,  M::Plastic,    C (0xffe9e4d6), C (0xff2a2a2a), C (0xff2f6bff), L::Script,     "Sketch", "THREE DRAWN OSCILLATORS", K::ColourCap } },
             { "rave",        { E::Wedge,    M::BrushedAlu, C (0xffd9dde3), C (0xff15233a), C (0xff2f8cff), L::Stencil,    "RAVE", "SUPERSAW  /  FM  /  FX RACK", K::Skirted } },
+            { "ribbon",      { E::Desktop,  M::Anodized,   C (0xff160d2c), C (0xffe9e2ff), C (0xffff5d8f), L::Script,     "Ribbon", "CHORDS THAT GLIDE", K::Glossy } },
             { "patchbay",    { E::Module,   M::EuroAlu,    C (0xffcfd3d6), C (0xff141414), C (0xffff4f3a), L::Silkscreen, "PATCHBAY", "SEMI-MODULAR  /  SIX PATCH CABLES", K::Fluted } },
             { "acid",        { E::Desktop,  M::Own,        C (0xffc3c7cc), C (0xffc6ff3d), C (0xffc6ff3d), L::Silkscreen, "", "", K::Neon, true } },
             { "kick",        { E::Module,   M::Own,        C (0xff1c1f36), C (0xffffd36b), C (0xffff3d7f), L::Silkscreen, "", "", K::Glossy, true } },

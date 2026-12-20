@@ -12,6 +12,8 @@
 //                drive, two-time delay, reverb, EQ
 //    Patchbay    a semi-modular voice: two VCOs (32' to 2'), noise, VCF, two
 //                envelopes, LFO, sample & hold, and six patch cables
+//    Ribbon      chords that glide: every voice slides to the nearest note of
+//                the next chord, drawn as ribbons of light, with the chord named
 // =============================================================================
 #include "SynthKit.h"
 #include "UI/SynthFace.h"
@@ -1407,11 +1409,495 @@ namespace
 }
 
 // =============================================================================
+//  RIBBON: chords that glide. Play one chord, then the next: every voice slides
+//  from its note to a note of the new chord, taking the shortest way, so the
+//  harmony morphs instead of jumping. A chord with more notes splits voices off
+//  their neighbours; a chord with fewer folds voices into the nearest note.
+//  The screen draws each voice as a ribbon of light through time, and names
+//  the chord you're holding.
+// =============================================================================
+namespace
+{
+class RibbonFx : public CharacterSynth
+{
+public:
+    static constexpr int maxVoices = 8;
+
+    RibbonFx() : CharacterSynth ("ribbon", "Ribbon", layout()) {}
+
+    static APVTS::ParameterLayout layout()
+    {
+        APVTS::ParameterLayout l;
+        // the glide
+        l.add (floatParam ("glide", "Glide Time", skewed (10, 4000, 400), 380, "ms"));
+        l.add (choiceP ("curve", "Glide Shape", { "Smooth", "Even", "Quick" }, 0));
+        l.add (floatParam ("window", "Chord Window", Range (0, 150), 45, "ms"));
+        l.add (choiceP ("hold", "Hold Chord", { "Let go", "Hold chord" }, 0));
+        l.add (choiceP ("leading", "Voice Leading", { "Shortest", "Nearest note" }, 0));
+        l.add (floatParam ("drift", "Drift", Range (0, 100), 15, "%"));
+        // the sound
+        l.add (choiceP ("wave", "Wave", { "Saw", "Square", "Triangle", "Sine", "Organ", "Glass", "Reed" }, 0));
+        l.add (floatParam ("sub", "Sub", Range (0, 100), 20, "%"));
+        l.add (floatParam ("unison", "Unison", Range (1, 5, 1), 3, ""));
+        l.add (floatParam ("detune", "Detune", Range (0, 100), 25, "%"));
+        l.add (floatParam ("width", "Width", Range (0, 100), 70, "%"));
+        l.add (floatParam ("vib", "Vibrato", Range (0, 100), 10, "%"));
+        l.add (floatParam ("vibrate", "Vibrato Rate", Range (0.5f, 9.0f), 5.0f, "Hz"));
+        l.add (floatParam ("cutoff", "Cutoff", skewed (60, 18000, 1500), 3200, "Hz"));
+        l.add (floatParam ("reso", "Resonance", Range (0, 100), 12, "%"));
+        l.add (floatParam ("key", "Key Follow", Range (0, 100), 40, "%"));
+        addAdsr (l, "a", "Amp", 120, 800, 85, 900);
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 30, "%"));
+        // effects
+        l.add (floatParam ("chorus", "Chorus", Range (0, 100), 30, "%"));
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 15, "%"));
+        l.add (choiceP ("dlytime", "Delay Time", syncNames(), 7));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 95), 35, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 35, "%"));
+        l.add (floatParam ("revsize", "Reverb Size", Range (0, 100), 75, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), -6, "dB"));
+        return l;
+    }
+
+    // ---- what the screen reads (written by the audio thread) ----
+    std::array<std::atomic<float>, maxVoices> livePitch {}, liveAmp {};
+    std::array<std::atomic<int>, maxVoices> liveTarget {};
+    // the ribbons' history, kept by the screen (message thread only)
+    struct History { std::array<std::array<float, 260>, maxVoices> pitch {}, amp {}; int head = 0; double last = 0; } history;
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        chorus.prepare (sr); delay.prepare (sr); room.prepare (sr);
+        for (auto& v : voices) v = Voice();
+        for (auto& t : liveTarget) t = -1;
+    }
+
+private:
+    struct Voice
+    {
+        double pitch = 60, from = 60, to = 60;   // in semitones (MIDI note numbers, fractional while gliding)
+        double t = 1.0, step = 0.0;              // glide progress 0..1 and how much per sample
+        int note = -1;                           // the key it belongs to now (-1 = folding away)
+        float vel = 0.8f, pan = 0.0f;
+        double driftPh = 0, driftTarget = 0, driftNow = 0;
+        std::array<double, 5> ph {};
+        double subPh = 0;
+        Svf f;
+        Adsr amp;
+        bool sounding() const { return amp.active(); }
+    };
+    std::array<Voice, maxVoices> voices;
+    std::vector<int> held;
+    int windowLeft = -1;      // samples until the notes pressed so far count as one chord
+    float pendingVel = 0.8f;
+    double vibPh = 0;
+    juce::Random rnd;
+    Chorus chorus; Delay delay; Room room;
+
+    double glideSamples() const { return juce::jmax (1.0, param ("glide") * 0.001 * currentSampleRate); }
+
+    void noteOn (int note, float vel) override
+    {
+        if (std::find (held.begin(), held.end(), note) == held.end()) held.push_back (note);
+        pendingVel = vel;
+        if (windowLeft < 0) windowLeft = (int) (param ("window") * 0.001 * currentSampleRate);
+        if (windowLeft == 0) { windowLeft = -1; changeChord(); }
+    }
+
+    void noteOff (int note) override
+    {
+        held.erase (std::remove (held.begin(), held.end(), note), held.end());
+        if (param ("hold") > 0.5f || windowLeft >= 0) return;   // held chords ring on until the next one
+        for (auto& v : voices) if (v.note == note && v.sounding()) { v.amp.off(); v.note = -1; }
+    }
+
+    // Minimal total movement, keeping the voices in order: choose which of the longer list pair with the shorter one.
+    static std::vector<int> pairUp (const std::vector<double>& shortList, const std::vector<double>& longList)
+    {
+        const int k = (int) shortList.size(), m = (int) longList.size();
+        std::vector<std::vector<double>> cost ((size_t) k + 1, std::vector<double> ((size_t) m + 1, 1.0e18));
+        for (int j = 0; j <= m; ++j) cost[0][(size_t) j] = 0;
+        for (int i = 1; i <= k; ++i)
+            for (int j = i; j <= m; ++j)
+                cost[(size_t) i][(size_t) j] = juce::jmin (cost[(size_t) i][(size_t) j - 1],
+                                                           cost[(size_t) i - 1][(size_t) j - 1] + std::abs (shortList[(size_t) i - 1] - longList[(size_t) j - 1]));
+        std::vector<int> pick ((size_t) k, 0);
+        for (int i = k, j = m; i > 0; )
+        {
+            if (j > i && cost[(size_t) i][(size_t) j] == cost[(size_t) i][(size_t) j - 1]) { --j; continue; }
+            pick[(size_t) i - 1] = j - 1; --i; --j;
+        }
+        return pick;
+    }
+
+    void glideTo (Voice& v, double target)
+    {
+        v.from = v.pitch; v.to = target; v.t = 0.0;
+        v.step = 1.0 / glideSamples();
+    }
+
+    void changeChord()
+    {
+        std::vector<int> chord = held;
+        std::sort (chord.begin(), chord.end());
+        if ((int) chord.size() > maxVoices) chord.erase (chord.begin(), chord.end() - maxVoices);   // keep the top notes
+        if (chord.empty()) return;
+
+        // the voices still heard (fading ones too: they come back to life and glide)
+        std::vector<int> old;
+        for (int i = 0; i < maxVoices; ++i) if (voices[(size_t) i].sounding() && voices[(size_t) i].amp.level > 0.02f) old.push_back (i);
+        std::sort (old.begin(), old.end(), [this] (int a, int b) { return voices[(size_t) a].pitch < voices[(size_t) b].pitch; });
+
+        std::vector<double> oldP, newP;
+        for (int i : old) oldP.push_back (voices[(size_t) i].pitch);
+        for (int n : chord) newP.push_back ((double) n);
+        const bool nearest = param ("leading") > 0.5f;
+
+        std::vector<int> voiceFor (chord.size(), -1);   // which voice plays each new note
+        std::vector<bool> oldUsed (old.size(), false);
+        if (! old.empty())
+        {
+            if (nearest)
+            {
+                // each new note takes the closest free voice (lines may cross)
+                std::vector<std::tuple<double, int, int>> pairs;
+                for (int j = 0; j < (int) chord.size(); ++j)
+                    for (int i = 0; i < (int) old.size(); ++i) pairs.push_back ({ std::abs (oldP[(size_t) i] - newP[(size_t) j]), i, j });
+                std::sort (pairs.begin(), pairs.end());
+                for (auto& [d, i, j] : pairs)
+                    if (! oldUsed[(size_t) i] && voiceFor[(size_t) j] < 0) { oldUsed[(size_t) i] = true; voiceFor[(size_t) j] = old[(size_t) i]; }
+            }
+            else if (old.size() <= chord.size())
+            {
+                const auto pick = pairUp (oldP, newP);
+                for (size_t i = 0; i < old.size(); ++i) { voiceFor[(size_t) pick[i]] = old[i]; oldUsed[i] = true; }
+            }
+            else
+            {
+                const auto pick = pairUp (newP, oldP);
+                for (size_t j = 0; j < chord.size(); ++j) { voiceFor[j] = old[(size_t) pick[j]]; oldUsed[(size_t) pick[j]] = true; }
+            }
+        }
+
+        const float width = param ("width") * 0.01f;
+        for (size_t j = 0; j < chord.size(); ++j)
+        {
+            const double target = newP[j];
+            const float pan = chord.size() > 1 ? width * ((float) j / (float) (chord.size() - 1) * 2.0f - 1.0f) * 0.8f : 0.0f;
+            if (voiceFor[j] >= 0)
+            {
+                auto& v = voices[(size_t) voiceFor[j]];
+                glideTo (v, target);
+                v.note = chord[j]; v.pan = pan;
+                if (v.amp.stage == Adsr::Release) v.amp.stage = Adsr::Attack;   // a fading voice swells back
+                continue;
+            }
+            // a new voice: split off the nearest voice still heard, or start right on its note
+            Voice* fresh = nullptr;
+            for (auto& v : voices) if (! v.sounding()) { fresh = &v; break; }
+            if (fresh == nullptr) continue;
+            fresh->f.reset();
+            fresh->amp = Adsr();
+            fresh->vel = pendingVel; fresh->pan = pan; fresh->note = chord[j];
+            for (auto& p : fresh->ph) p = rnd.nextDouble();
+            double start = target;
+            if (! oldP.empty())
+            {
+                double best = 1.0e9;
+                for (double p : oldP) if (std::abs (p - target) < best) { best = std::abs (p - target); start = p; }
+            }
+            fresh->pitch = start;
+            if (start != target) glideTo (*fresh, target); else { fresh->from = fresh->to = target; fresh->t = 1.0; }
+            fresh->amp.on();
+        }
+        // voices the new chord doesn't need fold into its nearest note and fade
+        for (size_t i = 0; i < old.size(); ++i)
+            if (! oldUsed[i])
+            {
+                auto& v = voices[(size_t) old[i]];
+                double best = 1.0e9, to = v.pitch;
+                for (double p : newP) if (std::abs (p - v.pitch) < best) { best = std::abs (p - v.pitch); to = p; }
+                glideTo (v, to);
+                v.note = -1;
+                v.amp.off();
+            }
+    }
+
+    float shape (double t) const
+    {
+        const int c = (int) param ("curve");
+        const float x = (float) juce::jlimit (0.0, 1.0, t);
+        if (c == 1) return x;
+        if (c == 2) return 1.0f - (1.0f - x) * (1.0f - x) * (1.0f - x);
+        return x * x * (3.0f - 2.0f * x);
+    }
+
+    static float wave (int w, double ph, double dt)
+    {
+        const double tp = juce::MathConstants<double>::twoPi;
+        switch (w)
+        {
+            case 0: return (float) (2.0 * ph - 1.0) - polyBlep (ph, dt);
+            case 1:
+            {
+                float v = ph < 0.5 ? 1.0f : -1.0f;
+                v += polyBlep (ph, dt);
+                double t2 = ph - 0.5; if (t2 < 0) t2 += 1.0;
+                return v - polyBlep (t2, dt);
+            }
+            case 2: return (float) (ph < 0.5 ? 4.0 * ph - 1.0 : 3.0 - 4.0 * ph);
+            case 3: return (float) std::sin (tp * ph);
+            case 4: return (float) (0.62 * std::sin (tp * ph) + 0.31 * std::sin (2 * tp * ph) + 0.22 * std::sin (3 * tp * ph) + 0.12 * std::sin (4 * tp * ph));
+            case 5: return (float) (0.75 * std::sin (tp * ph) + 0.3 * std::sin (3.01 * tp * ph) + 0.18 * std::sin (5.02 * tp * ph));
+            case 6: { const double s = std::sin (tp * ph); return (float) (std::tanh (2.2 * s + 0.6 * std::sin (2 * tp * ph)) * 0.8); }
+            default: return 0.0f;
+        }
+    }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        const int w = (int) param ("wave"), unison = (int) param ("unison");
+        const float det = param ("detune") * 0.01f, sub = param ("sub") * 0.01f;
+        const float cutoff = param ("cutoff"), reso = param ("reso") * 0.01f, key = param ("key") * 0.01f;
+        const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
+        const float vibDepth = param ("vib") * 0.01f * 0.35f, vibHz = param ("vibrate"), drift = param ("drift") * 0.01f;
+        const float velAmt = param ("velocity") * 0.01f;
+        double uni[5]; float uniPan[5];
+        for (int u = 0; u < unison; ++u)
+        {
+            const float pos = unison == 1 ? 0.0f : (float) u / (unison - 1) - 0.5f;
+            uni[u] = std::pow (2.0, det * 0.45 * pos / 12.0);
+            uniPan[u] = pos;
+        }
+        const float uniGain = 1.0f / std::sqrt ((float) unison);
+
+        for (int i = from; i < to; ++i)
+        {
+            if (windowLeft > 0 && --windowLeft == 0) { windowLeft = -1; changeChord(); }
+            vibPh += vibHz / sr; if (vibPh >= 1.0) vibPh -= 1.0;
+            const float vib = vibDepth * (float) std::sin (juce::MathConstants<double>::twoPi * vibPh);
+            float L = 0, R = 0;
+            for (auto& v : voices)
+            {
+                if (! v.sounding()) continue;
+                if (v.t < 1.0) { v.t += v.step; v.pitch = v.from + (v.to - v.from) * shape (v.t); }
+                else v.pitch = v.to;
+                // a slow wander, like real players never quite holding still
+                v.driftPh += 1.0 / sr;
+                if (v.driftPh > 0.7) { v.driftPh = 0; v.driftTarget = (rnd.nextDouble() - 0.5) * 0.16 * drift; }
+                v.driftNow += (v.driftTarget - v.driftNow) * 0.00005;
+                const double hz = 440.0 * std::pow (2.0, (v.pitch + vib + v.driftNow - 69.0) / 12.0);
+                const float env = v.amp.next (aa, ad, as, ar, sr);
+                float sl = 0, srr = 0;
+                for (int u = 0; u < unison; ++u)
+                {
+                    const double dt = juce::jlimit (0.0, 0.49, hz * uni[u] / sr);
+                    const float s = wave (w, v.ph[(size_t) u], dt);
+                    v.ph[(size_t) u] += dt; if (v.ph[(size_t) u] >= 1.0) v.ph[(size_t) u] -= 1.0;
+                    sl += s * (0.5f - 0.5f * uniPan[u]); srr += s * (0.5f + 0.5f * uniPan[u]);
+                }
+                float x = (sl + srr) * 0.5f;
+                v.subPh += hz * 0.5 / sr; if (v.subPh >= 1.0) v.subPh -= 1.0;
+                const float subS = (float) std::sin (juce::MathConstants<double>::twoPi * v.subPh) * sub;
+                if ((i & 15) == 0 || i == from)
+                    v.f.set (cutoff * std::pow ((float) (hz / 261.63), key) * (0.6f + 0.4f * env), reso, sr);
+                const float y = v.f.process (x * uniGain + subS, 0);
+                const float side = (sl - srr) * uniGain * 0.5f;
+                const float g = env * (1.0f - velAmt + velAmt * v.vel) * 0.22f;
+                L += (y * (1.0f - v.pan * 0.5f) + side) * g;
+                R += (y * (1.0f + v.pan * 0.5f) - side) * g;
+            }
+            b.addSample (0, i, L);
+            b.addSample (1, i, R);
+        }
+        for (int k = 0; k < maxVoices; ++k)
+        {
+            auto& v = voices[(size_t) k];
+            livePitch[(size_t) k] = (float) v.pitch;
+            liveAmp[(size_t) k] = v.sounding() ? v.amp.level : 0.0f;
+            liveTarget[(size_t) k] = v.sounding() && v.note >= 0 ? v.note : -1;
+        }
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        chorus.process (b, n, sr, param ("chorus") * 0.01f, 0.6f, 0.45f);
+        const double d = beatsToSec (syncBeats ((int) param ("dlytime")));
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, d, d * 1.5, param ("dlyfb") * 0.01f, true, 4500.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f, 0.5f);
+    }
+};
+
+// ---- naming the chord on the screen ----
+juce::String chordName (std::vector<int> notes)
+{
+    static const char* names[] { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    if (notes.empty()) return {};
+    std::sort (notes.begin(), notes.end());
+    int pcs = 0;
+    for (int n : notes) pcs |= 1 << (n % 12);
+    const int bass = notes.front() % 12;
+    if (notes.size() == 1 || juce::BigInteger (pcs).countNumberOfSetBits() == 1) return names[bass];
+    struct T { const char* suffix; std::vector<int> iv; };
+    static const std::vector<T> types {
+        { "maj9", { 0, 4, 7, 11, 2 } }, { "m9", { 0, 3, 7, 10, 2 } }, { "9", { 0, 4, 7, 10, 2 } }, { "maj7", { 0, 4, 7, 11 } }, { "m7", { 0, 3, 7, 10 } },
+        { "7", { 0, 4, 7, 10 } }, { "m7b5", { 0, 3, 6, 10 } }, { "dim7", { 0, 3, 6, 9 } }, { "m(maj7)", { 0, 3, 7, 11 } }, { "6", { 0, 4, 7, 9 } },
+        { "m6", { 0, 3, 7, 9 } }, { "add9", { 0, 4, 7, 2 } }, { "m(add9)", { 0, 3, 7, 2 } }, { "", { 0, 4, 7 } }, { "m", { 0, 3, 7 } },
+        { "sus4", { 0, 5, 7 } }, { "sus2", { 0, 2, 7 } }, { "dim", { 0, 3, 6 } }, { "aug", { 0, 4, 8 } }, { "5", { 0, 7 } },
+        { "maj7(no5)", { 0, 4, 11 } }, { "7(no5)", { 0, 4, 10 } }, { "m7(no5)", { 0, 3, 10 } } };
+    juce::String best; int bestScore = -1000;
+    for (int root = 0; root < 12; ++root)
+        for (auto& t : types)
+        {
+            int mask = 0;
+            for (int iv : t.iv) mask |= 1 << ((root + iv) % 12);
+            if ((mask & pcs) != pcs) continue;                       // the chord has notes this type doesn't
+            const int missing = juce::BigInteger (mask & ~pcs).countNumberOfSetBits();
+            if (missing > 1) continue;
+            int score = (int) t.iv.size() * 2 - missing * 5 + (root == bass ? 4 : 0) - (int) std::strlen (t.suffix) / 4;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = juce::String (names[root]) + t.suffix + (root != bass ? juce::String ("/") + names[bass] : juce::String());
+            }
+        }
+    if (best.isEmpty()) { best = names[bass]; best << " (" << (int) notes.size() << " notes)"; }
+    return best;
+}
+
+juce::String noteName (int n)
+{
+    static const char* names[] { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+    return juce::String (names[((n % 12) + 12) % 12]) + juce::String (n / 12 - 1);
+}
+
+juce::AudioProcessorEditor* ribbonFace (RibbonFx& fx)
+{
+    using R = FaceSection::Role;
+    std::vector<FaceSection> s {
+        FaceSection { "GLIDE", G (0, 7.2f, 8, 4.4f), { { "glide", "TIME" }, { "window", "CHORD WINDOW" } }, { "curve", "hold" }, {}, 1 }
+            .as (R::Motion).extra ({ { "drift", "DRIFT" } }),
+        FaceSection { "SOUND", G (8, 7.2f, 8, 4.4f), { { "sub", "SUB" }, { "unison", "UNISON" }, { "detune", "DETUNE" }, { "width", "WIDTH" } }, {}, { "wave", "leading" }, 1 }
+            .as (R::Sound).extra ({ { "vib", "VIBRATO" }, { "vibrate", "VIB RATE" }, { "velocity", "VELOCITY" } }),
+        FaceSection { "FILTER", G (16, 7.2f, 8, 4.4f), { { "key", "KEY" } }, {}, {}, 1 }.filter ("cutoff", "reso").share (0.72f),
+        FaceSection { "AMP", G (0, 11.6f, 8, 4.4f) }.envelope ("aa", "ad", "as", "ar"),
+        FaceSection { "CHORUS  /  DELAY  /  REVERB", G (8, 11.6f, 11, 4.4f), { { "chorus", "CHORUS" }, { "dlymix", "DELAY" }, { "revmix", "REVERB" }, { "revsize", "SIZE" } },
+                      {}, { "dlytime" }, 1 }.as (R::Effects).extra ({ { "dlyfb", "FEEDBACK" } }),
+        FaceSection { "OUTPUT", G (19, 11.6f, 5, 4.4f), { { "volume", "VOLUME" } } } };
+
+    auto* raw = &fx;
+    auto paint = [raw] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx&)
+    {
+        auto& h = raw->history;
+        const int len = (int) h.pitch[0].size();
+        // a new column of history about 30 times a second
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (now - h.last > 28.0)
+        {
+            h.last = now;
+            h.head = (h.head + 1) % len;
+            for (int v = 0; v < RibbonFx::maxVoices; ++v)
+            {
+                h.pitch[(size_t) v][(size_t) h.head] = raw->livePitch[(size_t) v].load();
+                h.amp[(size_t) v][(size_t) h.head] = raw->liveAmp[(size_t) v].load();
+            }
+        }
+
+        // the night behind the ribbons
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff120a24), r.getX(), r.getY(), juce::Colour (0xff050b1a), r.getX(), r.getBottom(), false));
+        g.fillRect (r.expanded (10, 8));
+
+        // which notes to show: around the voices that are playing
+        float lo = 1e9f, hi = -1e9f;
+        for (int v = 0; v < RibbonFx::maxVoices; ++v)
+            for (int k = 0; k < len; ++k)
+                if (h.amp[(size_t) v][(size_t) k] > 0.01f) { lo = juce::jmin (lo, h.pitch[(size_t) v][(size_t) k]); hi = juce::jmax (hi, h.pitch[(size_t) v][(size_t) k]); }
+        if (lo > hi) { lo = 48; hi = 72; }
+        const float mid = 0.5f * (lo + hi), span = juce::jmax (18.0f, hi - lo + 8.0f);
+        const auto plot = r.withTrimmedLeft (120).withTrimmedRight (60);
+        auto yOf = [&] (float p) { return plot.getCentreY() - (p - mid) / span * plot.getHeight(); };
+        const float nowX = plot.getRight();
+
+        // octave lines
+        g.setFont (theme::font (10.0f, true));
+        for (int n = (int) (mid - span) / 12 * 12; n <= mid + span; n += 12)
+        {
+            const float y = yOf ((float) n);
+            if (y < plot.getY() || y > plot.getBottom()) continue;
+            g.setColour (juce::Colours::white.withAlpha (0.06f)); g.drawHorizontalLine ((int) y, plot.getX(), plot.getRight());
+            g.setColour (juce::Colours::white.withAlpha (0.25f)); g.drawText (noteName (n), juce::Rectangle<float> (plot.getX() - 34, y - 6, 30, 12), juce::Justification::centredRight);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.12f)); g.drawVerticalLine ((int) nowX, plot.getY(), plot.getBottom());
+
+        // the ribbons: brightest where they're loud, a glow underneath
+        static const juce::Colour hues[] { juce::Colour (0xffff5d8f), juce::Colour (0xffffb347), juce::Colour (0xfff9f871), juce::Colour (0xff6ff2b6),
+                                           juce::Colour (0xff59d2ff), juce::Colour (0xff8f8bff), juce::Colour (0xffd77bff), juce::Colour (0xffffffff) };
+        std::vector<std::pair<float, int>> order;   // colour by pitch, so the lowest is always the same colour
+        for (int v = 0; v < RibbonFx::maxVoices; ++v) order.push_back ({ h.pitch[(size_t) v][(size_t) h.head], v });
+        std::sort (order.begin(), order.end());
+        for (int rank = 0; rank < RibbonFx::maxVoices; ++rank)
+        {
+            const int v = order[(size_t) rank].second;
+            const auto col = hues[rank];
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                juce::Path p; bool open = false;
+                float maxAmp = 0;
+                for (int k = 0; k < len; ++k)
+                {
+                    const int idx = (h.head - (len - 1 - k) + len * 2) % len;
+                    const float a = h.amp[(size_t) v][(size_t) idx];
+                    const float x = plot.getX() + plot.getWidth() * k / (float) (len - 1);
+                    const float y = yOf (h.pitch[(size_t) v][(size_t) idx]);
+                    if (a < 0.01f) { open = false; continue; }
+                    maxAmp = juce::jmax (maxAmp, a);
+                    if (! open) { p.startNewSubPath (x, y); open = true; } else p.lineTo (x, y);
+                }
+                if (maxAmp <= 0) break;
+                if (pass == 0) { g.setColour (col.withAlpha (0.16f)); g.strokePath (p, juce::PathStrokeType (9.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); }
+                else           { g.setColour (col.withAlpha (0.9f));  g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); }
+            }
+            // where it is now, with its note
+            const float a = raw->liveAmp[(size_t) v].load();
+            if (a > 0.01f)
+            {
+                const float y = yOf (raw->livePitch[(size_t) v].load());
+                g.setColour (col.withAlpha (0.35f)); g.fillEllipse (juce::Rectangle<float> (16, 16).withCentre ({ nowX, y }));
+                g.setColour (col); g.fillEllipse (juce::Rectangle<float> (8, 8).withCentre ({ nowX, y }));
+                const int target = raw->liveTarget[(size_t) v].load();
+                if (target >= 0)
+                {
+                    g.setFont (theme::font (11.0f, true));
+                    g.drawText (noteName (target), juce::Rectangle<float> (nowX + 10, y - 7, 46, 14), juce::Justification::centredLeft);
+                }
+            }
+        }
+
+        // the chord's name, big
+        std::vector<int> chord;
+        for (int v = 0; v < RibbonFx::maxVoices; ++v) if (const int t = raw->liveTarget[(size_t) v].load(); t >= 0) chord.push_back (t);
+        const auto name = chordName (chord);
+        g.setColour (juce::Colours::white.withAlpha (0.92f));
+        g.setFont (theme::font (34.0f, true));
+        g.drawText (name.isNotEmpty() ? name : juce::String ("-"), r.withWidth (240).withHeight (44).translated (2, 0), juce::Justification::topLeft);
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        g.setFont (theme::font (10.0f, true));
+        g.drawText ("PLAY A CHORD, THEN THE NEXT", r.withWidth (240).withTrimmedTop (44).withHeight (14).translated (3, 0), juce::Justification::topLeft);
+    };
+    return new SynthFace (fx, "ribbon", s, G (0, 0, 24, 7.2f), paint, 1240, 820);
+}
+}
+
+// =============================================================================
 std::unique_ptr<BuiltinFx> createTwin()       { return std::make_unique<TwinFx>(); }
 std::unique_ptr<BuiltinFx> createNightshift() { return std::make_unique<NightshiftFx>(); }
 std::unique_ptr<BuiltinFx> createSketch()     { return std::make_unique<SketchFx>(); }
 std::unique_ptr<BuiltinFx> createRave()       { return std::make_unique<RaveFx>(); }
 std::unique_ptr<BuiltinFx> createPatchbay()   { return std::make_unique<PatchbayFx>(); }
+std::unique_ptr<BuiltinFx> createRibbon()     { return std::make_unique<RibbonFx>(); }
 
 juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx& fx)
 {
@@ -1420,6 +1906,7 @@ juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx& fx)
     if (dynamic_cast<SketchFx*> (&fx)) return sketchFace (fx);
     if (dynamic_cast<RaveFx*> (&fx)) return raveFace (fx);
     if (dynamic_cast<PatchbayFx*> (&fx)) return patchbayFace (fx);
+    if (auto* r = dynamic_cast<RibbonFx*> (&fx)) return ribbonFace (*r);
     return nullptr;
 }
 

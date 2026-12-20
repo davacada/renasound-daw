@@ -580,6 +580,76 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 3 && juce::String (argv[1]) == "--ribbonface")
+    {
+        // plays a progression in real time while drawing Ribbon's face, so the ribbons have history
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000;
+        auto fx = rs::createBuiltinFx ("ribbon");
+        fx->setPlayConfigDetails (2, 2, sr, 480); fx->prepareToPlay (sr, 480);
+        if (argc > 3) for (auto& pr : rs::factoryPresets ("ribbon")) if (pr.name == juce::String (argv[3])) rs::applyFactoryPreset (*fx, pr);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (fx->createEditor());
+        const std::vector<std::vector<int>> prog { { 55, 58, 62, 65 }, { 51, 58, 62, 67 }, { 48, 55, 62, 63, 70 }, { 50, 54, 60, 66, 69 }, { 55, 58, 62, 65 }, { 52, 56, 59, 63 } };
+        juce::AudioBuffer<float> b (2, 480);
+        const int blocksPerChord = 100;   // 1 s each
+        juce::Image img;
+        for (int blk = 0; blk < (int) prog.size() * blocksPerChord - 20; ++blk)
+        {
+            juce::MidiBuffer m;
+            const int c = blk / blocksPerChord, inChord = blk % blocksPerChord;
+            if (inChord == 0) { if (c > 0) for (int note : prog[(size_t) c - 1]) m.addEvent (juce::MidiMessage::noteOff (1, note), 0); for (int note : prog[(size_t) c]) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 1); }
+            fx->processBlock (b, m);
+            if (blk % 3 == 0) { img = ed->createComponentSnapshot (ed->getLocalBounds()); juce::Thread::sleep (29); }
+        }
+        juce::File f (argv[2]); f.deleteFile();
+        juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
+        return 0;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--chords")
+    {
+        // a chord progression played legato: --chords <device id> <out.wav> [preset...] (each preset plays it in turn)
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000, beat = 0.5;
+        const std::vector<std::vector<int>> prog { { 55, 58, 62, 65 }, { 51, 58, 62, 67 }, { 48, 55, 62, 63, 70 }, { 50, 54, 60, 66, 69 },
+                                                   { 55, 58, 62, 65 }, { 52, 56, 59, 63 }, { 57, 61, 64, 68 }, { 50, 57, 62, 66 } };
+        std::vector<juce::String> presets;
+        for (int k = 4; k < argc; ++k) presets.push_back (argv[k]);
+        if (presets.empty()) presets.push_back ({});
+        const int len = (int) (sr * (prog.size() * 2 * beat + 2.5));
+        juce::AudioBuffer<float> all (2, len * (int) presets.size()); all.clear();
+        for (size_t pi = 0; pi < presets.size(); ++pi)
+        {
+            auto fx = rs::createBuiltinFx (argv[2]);
+            fx->setPlayConfigDetails (2, 2, sr, 512); fx->prepareToPlay (sr, 512);
+            for (auto& pr : rs::factoryPresets (argv[2])) if (pr.name == presets[pi]) rs::applyFactoryPreset (*fx, pr);
+            juce::AudioBuffer<float> b (2, len); b.clear();
+            for (int pos = 0; pos < len; pos += 512)
+            {
+                const int n = juce::jmin (512, len - pos);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+                juce::MidiBuffer m;
+                for (size_t c = 0; c < prog.size(); ++c)
+                {
+                    const int on = (int) (c * 2 * beat * sr), off = (int) ((c + 1) * 2 * beat * sr) - 1;
+                    for (int note : prog[c])
+                    {
+                        if (on >= pos && on < pos + n) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), on - pos);
+                        if (off >= pos && off < pos + n) m.addEvent (juce::MidiMessage::noteOff (1, note), off - pos);
+                    }
+                }
+                fx->processBlock (view, m);
+            }
+            std::cout << (presets[pi].isEmpty() ? juce::String ("(default)") : presets[pi]) << " peak " << juce::Decibels::gainToDecibels (b.getMagnitude (0, len))
+                      << " rms " << juce::Decibels::gainToDecibels (b.getRMSLevel (0, 0, len)) << "\n";
+            for (int c = 0; c < 2; ++c) all.copyFrom (c, (int) pi * len, b, c, 0, len);
+        }
+        juce::WavAudioFormat wav; juce::File f (argv[3]); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        return 0;
+    }
+
     if (argc >= 4 && juce::String (argv[1]) == "--phrase")
     {
         // a low bass phrase (the end of the user's song "Voda"): --phrase <device id> <out.wav> [preset]
@@ -766,7 +836,7 @@ int main (int argc, char** argv)
         juce::ScopedJuceInitialiser_GUI gui;
         juce::StringArray ids;
         for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
-        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay" }) ids.add (id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay", "ribbon" }) ids.add (id);
         int bad = 0, total = 0, none = 0;
         for (auto& id : ids)
         {

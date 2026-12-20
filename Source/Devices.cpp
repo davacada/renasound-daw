@@ -1936,7 +1936,8 @@ const std::vector<BuiltinFxInfo>& getBuiltinInstrumentList()
         { "nightshift", "Nightshift",  "Three oscillators, an arpeggiator and a step filter that run with the song" },
         { "sketch",  "Sketch",         "Three oscillators that morph through hand-drawn waves, with bits and crush" },
         { "rave",    "Rave",           "Supersaws, FM and a full FX rack: trance leads, plucks and gated pads" },
-        { "patchbay", "Patchbay",      "A semi-modular voice: two VCOs from 32' to 2', a VCF and six patch cables" } };
+        { "patchbay", "Patchbay",      "A semi-modular voice: two VCOs from 32' to 2', a VCF and six patch cables" },
+        { "ribbon",  "Ribbon",         "Chords that glide: every voice slides to the next chord's nearest note" } };
     return list;
 }
 
