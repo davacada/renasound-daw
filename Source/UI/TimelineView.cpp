@@ -846,6 +846,7 @@ public:
         }
         owner.ctx.selectTrack (track->id);
         owner.ctx.clearClipSelection();   // so Cmd+D copies the track
+        owner.ctx.trackPicked = ! e.mods.isPopupMenu();
         owner.repaint();
         if (e.mods.isPopupMenu())
         {
@@ -894,11 +895,10 @@ public:
             menu.addItem (itemWithKey ("Duplicate track", juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons(), true,
                                        [&o = owner, id = track->id] { o.duplicateTrack (id); }));
             menu.addSeparator();
-            menu.addItem ("Delete track", [&o = owner, id = track->id]
-            {
-                o.ctx.project.beginEdit();
-                o.ctx.project.removeTrack (id);
-            });
+            juce::PopupMenu::Item delTrack ("Delete track");
+            delTrack.shortcutKeyDescription = juce::KeyPress (juce::KeyPress::deleteKey).getTextDescriptionWithIcons();
+            delTrack.action = [&o = owner, id = track->id] { o.deleteTrack (id); };
+            menu.addItem (delTrack);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
         }
     }
@@ -1099,7 +1099,7 @@ public:
 // =============================================================================
 //  Lanes: grid, clips, playhead. Handles moving / resizing / creating clips.
 // =============================================================================
-class TimelineView::Lanes : public juce::Component
+class TimelineView::Lanes : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit Lanes (TimelineView& o) : owner (o) {}
@@ -1440,9 +1440,53 @@ public:
         repaint();
     }
 
+    // the play and mute buttons in a clip's title bar (none on clips too narrow to hold them)
+    static bool clipButtons (juce::Rectangle<float> clip, juce::Rectangle<float>& play, juce::Rectangle<float>& mute)
+    {
+        if (clip.getWidth() < 74.0f || clip.getHeight() < 22.0f) return false;
+        auto bar = clip.withHeight (16.0f).reduced (3.0f, 1.5f);
+        mute = bar.removeFromRight (17.0f);
+        bar.removeFromRight (3.0f);
+        play = bar.removeFromRight (17.0f);
+        return true;
+    }
+
+    void drawClipButtons (juce::Graphics& g, const Track& t, const Clip& c, juce::Rectangle<float> r)
+    {
+        juce::Rectangle<float> play, mute;
+        if (! clipButtons (r, play, mute)) return;
+        const bool playingThis = owner.ctx.engine.isPlaying() && owner.ctx.engine.getPlayingClipId() == c.id;
+        auto button = [&] (juce::Rectangle<float> b, bool lit, juce::Colour litColour)
+        {
+            g.setColour (lit ? litColour : juce::Colours::black.withAlpha (0.35f));
+            g.fillRoundedRectangle (b, 3.5f);
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 3.5f, 1.0f);
+        };
+        // play this clip on its own (stop while it plays)
+        button (play, playingThis, juce::Colour (0xff47d16c));
+        g.setColour (playingThis ? juce::Colours::black : juce::Colours::white.withAlpha (0.92f));
+        if (playingThis) g.fillRect (play.withSizeKeepingCentre (7.0f, 7.0f));
+        else
+        {
+            juce::Path tri;
+            const auto cc = play.getCentre();
+            tri.addTriangle (cc.x - 3.0f, cc.y - 4.5f, cc.x - 3.0f, cc.y + 4.5f, cc.x + 4.5f, cc.y);
+            g.fillPath (tri);
+        }
+        // mute this clip
+        button (mute, c.muted, juce::Colour (0xffffc23a));
+        g.setColour (c.muted ? juce::Colours::black : juce::Colours::white.withAlpha (0.92f));
+        g.setFont (theme::font (10.5f, true));
+        g.drawText ("M", mute, juce::Justification::centred);
+        juce::ignoreUnused (t);
+    }
+
     void drawClip (juce::Graphics& g, const Track& t, const Clip& c, juce::Rectangle<float> r)
     {
         if (r.getRight() < 0 || r.getX() > getWidth()) return;
+        const auto whole = r;
+        if (c.muted) g.beginTransparencyLayer (0.38f);   // a muted clip fades back, its buttons stay clear
         const bool selected = owner.ctx.isClipSelected (c.id);
         auto body = t.colour.withMultipliedSaturation (c.locked ? 0.35f : 0.75f).withMultipliedBrightness (0.55f);
 
@@ -1480,6 +1524,7 @@ public:
         }
 
         auto titleText = title.reduced (6, 0);
+        { juce::Rectangle<float> pb, mb; if (clipButtons (whole, pb, mb)) titleText.setRight (pb.getX() - 3.0f); }
         if (c.locked)
         {
             // padlock
@@ -1546,6 +1591,14 @@ public:
             g.fillRoundedRectangle (full.getX() + 2, full.getCentreY() - 9, 3, 18, 1.5f);
             g.fillRoundedRectangle (full.getRight() - 5, full.getCentreY() - 9, 3, 18, 1.5f);
         }
+        if (c.muted)
+        {
+            g.endTransparencyLayer();
+            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.setFont (theme::font (10.0f, true));
+            g.drawText ("MUTED", whole.withTrimmedTop (16).reduced (6, 2), juce::Justification::bottomLeft);
+        }
+        drawClipButtons (g, t, c, whole);
     }
 
     void drawNotes (juce::Graphics& g, const std::vector<MidiNote>& notes, double lengthBeats, juce::Rectangle<float> content, juce::Colour col)
@@ -1648,6 +1701,15 @@ public:
     void mouseMove (const juce::MouseEvent& e) override
     {
         auto h = hitTestClip (e.getPosition());
+        juce::Rectangle<float> pb, mb;
+        if (h.clip != nullptr && clipButtons (getClipBounds (h.trackIndex, *h.clip), pb, mb)
+            && (pb.expanded (1.5f).contains (e.position) || mb.expanded (1.5f).contains (e.position)))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setTooltip (pb.expanded (1.5f).contains (e.position) ? "Play this clip on its own" : "Mute this clip");
+            return;
+        }
+        setTooltip ({});
         if (h.clip == nullptr)          setMouseCursor (juce::MouseCursor::NormalCursor);
         else if (h.clip->locked)        setMouseCursor (juce::MouseCursor::NormalCursor);
         else if (h.edge != Edge::None)  setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
@@ -1738,6 +1800,32 @@ public:
             downGlobalLane = (h.trackIndex >= 0 && rh.lane < 0) ? owner.globalLane (h.trackIndex, rh.clipLane) : -1;
         }
 
+        if (h.clip != nullptr && ! e.mods.isPopupMenu())
+        {
+            juce::Rectangle<float> pb, mb;
+            if (clipButtons (getClipBounds (h.trackIndex, *h.clip), pb, mb))
+            {
+                if (pb.expanded (1.5f).contains (e.position))
+                {
+                    ctx.engine.playClip (h.clip->id);   // a second press stops it
+                    owner.repaint();
+                    return;
+                }
+                if (mb.expanded (1.5f).contains (e.position))
+                {
+                    p.beginEdit();
+                    {
+                        const juce::ScopedLock sl (p.lock);
+                        h.clip->muted = ! h.clip->muted;
+                    }
+                    p.changed();
+                    if (ctx.notify) ctx.notify (h.clip->muted ? "Clip muted" : "Clip unmuted");
+                    owner.repaint();
+                    return;
+                }
+            }
+        }
+        ctx.trackPicked = false;
         if (h.clip != nullptr)
         {
             if (e.mods.isPopupMenu())
@@ -2635,11 +2723,31 @@ void TimelineView::deletePart()
 void TimelineView::deleteSelection()
 {
     if (ctx.hasPartSelection()) { deletePart(); return; }
+    if (ctx.getSelectedClips().empty())
+    {
+        // no clip selected: the track whose header was clicked last goes
+        if (ctx.trackPicked) deleteTrack (ctx.selectedTrackId);
+        return;
+    }
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
-    if (ids.empty()) return;
+    if (ids.empty()) { if (ctx.notify) ctx.notify ("That clip is locked: unlock it first (Cmd+L)"); return; }
     ctx.project.beginEdit();
     for (int id : ids) ctx.project.removeClip (id);
     ctx.clearClipSelection();
+}
+
+void TimelineView::deleteTrack (int trackId)
+{
+    auto t = ctx.project.findTrack (trackId);
+    if (t == nullptr || t->isMaster) return;
+    const auto name = t->name;
+    ctx.project.beginEdit();
+    ctx.project.removeTrack (trackId);
+    ctx.trackPicked = false;
+    ctx.selectedTrackId = -1;
+    if (ctx.onSelectionChanged) ctx.onSelectionChanged();
+    if (ctx.notify) ctx.notify ("Deleted the track \"" + name + "\" (Undo brings it back)");
+    repaint();
 }
 
 void TimelineView::duplicateSelection()

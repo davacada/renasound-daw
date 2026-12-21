@@ -40,6 +40,7 @@ public:
     // clip editing, shared by the right-click menus and the keyboard commands
     bool hasClipSelection() const { return ! ctx.getSelectedClips().empty(); }
     void deleteSelection();
+    void deleteTrack (int trackId);
     void deletePart();   // cuts the selected part (a range on some tracks) out of their clips
     void duplicateSelection();
     void splitSelection (double beat);

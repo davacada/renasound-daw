@@ -266,6 +266,7 @@ MainComponent::MainComponent()
     };
 
     engine.onRecordingFinished = [this] { library.refresh(); };
+    engine.onNotice = [this] (const juce::String& t) { if (ctx.notify) ctx.notify (t); };
     project.addChangeListener (this);
 
     // ---- commands & shortcuts ----
@@ -538,6 +539,12 @@ void MainComponent::resized()
 void MainComponent::timerCallback()
 {
     engine.updateClipPlayback();
+    {
+        // a clip's play button shows a stop square while that clip plays
+        static int shownClip = 0;
+        const int nowClip = engine.isPlaying() ? engine.getPlayingClipId() : 0;
+        if (nowClip != shownClip) { shownClip = nowClip; timeline.repaint(); }
+    }
 
     // ticks come every 50 ms; a gap of over a second means the Mac slept or macOS paused the window
     // (App Nap). Its picture may be gone by then, so draw all of it again rather than only what changed.
@@ -1439,7 +1446,8 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdNudgeRight: info.setInfo ("Nudge clips right", "", "Edit", 0); info.addDefaultKeypress (KP::rightKey, 0); break;
         case cmdDeselect:  info.setInfo ("Deselect", "", "Edit", 0); info.addDefaultKeypress (KP::escapeKey, 0); break;
         case cmdDeleteClip:
-            info.setInfo (ctx.hasPartSelection() ? "Delete selected part" : "Delete clip", "", "Edit", 0);
+            info.setInfo (ctx.hasPartSelection() ? "Delete selected part"
+                          : ctx.getSelectedClips().empty() && ctx.trackPicked ? "Delete track" : "Delete clip", "", "Edit", 0);
             info.addDefaultKeypress (KP::deleteKey, 0);
             info.addDefaultKeypress (KP::backspaceKey, 0);
             break;

@@ -17,6 +17,7 @@ struct AppContext
     AudioEngine& engine;
 
     int selectedTrackId = -1;
+    bool trackPicked = false;   // the track itself was the last thing clicked (its header): Delete removes the track
     bool showTime = false;   // clock and ruler: minutes:seconds instead of bars and beats
     int selectedClipId = -1;
 

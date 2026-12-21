@@ -1,5 +1,6 @@
 #include <thread>
 #include "AudioEngine.h"
+#include "BleedRemover.h"
 #include "MultiSampler.h"
 #include "Export.h"
 #include "Devices.h"
@@ -173,6 +174,8 @@ juce::File AudioEngine::getRecordingsFolder()
 void AudioEngine::play()
 {
     soloClipId = 0;
+    playStartBeat = getPositionBeats();
+    quietTicks = 0;
     playing = true;
 }
 
@@ -224,7 +227,19 @@ void AudioEngine::playClip (int clipId)
 void AudioEngine::updateClipPlayback()
 {
     const int id = soloClipId.load();
-    if (id == 0) return;
+    if (id == 0)
+    {
+        // the song: once the playhead is past the last clip and its sound has died away (reverb tails,
+        // released notes), stop there. Not while recording or looping, and not if play started past the end.
+        if (! playing || recording || countInLeft.load() > 0 || project.loopEnabled) { quietTicks = 0; return; }
+        const double end = project.getEndBeat(), pos = getPositionBeats();
+        if (end <= 0 || playStartBeat >= end - 1.0e-6 || pos < end) { quietTicks = 0; return; }
+        const float level = juce::jmax (project.masterMeterL.load(), project.masterMeterR.load());
+        quietTicks = level < 0.0008f ? quietTicks + 1 : 0;           // about -62 dB
+        const double maxTailBeats = 12.0 * project.bpm / 60.0;        // never more than 12 s past the end
+        if (quietTicks >= 5 || pos > end + maxTailBeats) { quietTicks = 0; playing = false; }
+        return;
+    }
     auto c = project.findClip (id);
     if (c == nullptr || ! playing || getPositionBeats() >= c->getEndBeat (project.bpm)) stop();
 }
@@ -287,6 +302,7 @@ void AudioEngine::startRecording()
         return;
 
     recordStartBeat = getPositionBeats();
+    recordFirstSec = -1.0;
 
     // one file per armed audio track, each from its own input
     takes.clear();
@@ -308,8 +324,21 @@ void AudioEngine::startRecording()
         takes.push_back (std::move (take));
     }
 
+    // and the outputs, while it records
+    playbackWriter.reset();
+    if (! takes.empty() && removePlaybackFromTakes.load())
+    {
+        playbackFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("renasound-playback", ".wav");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (playbackFile.createOutputStream());
+        if (stream != nullptr)
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sampleRate).withNumChannels (2).withBitsPerSample (24)))
+                playbackWriter = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 18);
+    }
+
     {
         const juce::SpinLock::ScopedLockType sl (previewLock);
+        playbackSlot = playbackWriter.get();
         int n = 0;
         for (auto& t : takes)
             if (n < (int) recSlots.size())
@@ -327,7 +356,8 @@ void AudioEngine::startRecording()
         heldNoteStart.fill (-1.0);
     }
 
-    const int beats = project.countInBeats();
+    // already playing: punch in right here, no count-in (the song is the count-in)
+    const int beats = playing.load() ? 0 : project.countInBeats();
     if (beats > 0)
     {
         // count in first; the audio thread starts recording when the last click is done
@@ -345,12 +375,33 @@ void AudioEngine::finishRecording()
 {
     recording = false;
     const double endBeat = getPositionBeats();
+    // the clip goes where the first sample was really recorded (a block after the button press, at most)
+    if (const double first = recordFirstSec.load(); first >= 0.0) recordStartBeat = first * project.bpm / 60.0;
 
     {
         const juce::SpinLock::ScopedLockType sl (previewLock);
         numRecSlots = 0;
+        playbackSlot = nullptr;
     }
     for (auto& t : takes) t.writer.reset();   // flushes and closes the files
+    const bool havePlayback = playbackWriter != nullptr;
+    playbackWriter.reset();
+
+    // the song leaking into the input (an interface's loopback, a mic hearing the headphones): take it out
+    if (havePlayback)
+    {
+        juce::StringArray notes;
+        for (auto& t : takes)
+            if (t.file.existsAsFile() && t.file.getSize() > 100)
+            {
+                const auto r = bleed::removePlayback (t.file, playbackFile);
+                if (r.removed)
+                    notes.add ("The take picked up the song playing back (" + juce::String (r.bleedDb, 0) + " dB): RENASOUND took it out.");
+            }
+        playbackFile.deleteFile();
+        if (! notes.isEmpty() && onNotice)
+            onNotice (notes[0] + " The original is kept beside it, ending \"(with playback)\". To stop it at the source: switch off \"Loopback\" (or direct monitoring of the computer) in your interface's settings app, and keep the headphones from leaking into the mic.");
+    }
 
     bool added = false;
     project.beginEdit();
@@ -695,11 +746,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const double startPos = positionSeconds.load();
 
     // ---- recording ----
+    capturedThisBlock = false;
     if (recording && run)
     {
         const juce::SpinLock::ScopedTryLockType sl (previewLock);
         if (sl.isLocked())
         {
+            capturedThisBlock = numSamples <= 16384 && numRecSlots.load() > 0;
+            if (recordFirstSec.load() < 0.0) recordFirstSec = startPos;   // the take starts exactly here
+            capturePlaybackTo = capturedThisBlock ? playbackSlot : nullptr;
             auto chan = [&] (int hw) -> const float*
             {
                 const int p = hw >= 0 && hw < (int) inputPos.size() ? inputPos[(size_t) hw] : -1;
@@ -751,6 +806,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             }
         lastOut[0] = lastOut[1] = 0.0f;
         needsFadeIn = true;
+        capturePlayback (out, numOut, numSamples);
         return;
     }
     struct Unlocker { juce::CriticalSection& c; ~Unlocker() { c.exit(); } } unlocker { project.lock };
@@ -842,6 +898,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     for (int ch = 0; ch < numOut; ++ch)
         if (out[ch] != nullptr)
             juce::FloatVectorOperations::copy (out[ch], mix.getReadPointer (juce::jmin (ch, 1)), numSamples);
+    capturePlayback (out, numOut, numSamples);
+}
+
+void AudioEngine::capturePlayback (float* const* out, int numOut, int numSamples)
+{
+    // what went out, sample for sample with what came in this block
+    if (! capturedThisBlock) return;
+    capturedThisBlock = false;
+    const juce::SpinLock::ScopedLockType sl (previewLock);   // held only for moments: the writer can't close meanwhile
+    if (playbackSlot == nullptr || playbackSlot != capturePlaybackTo) return;
+    const float* chans[2] = { numOut > 0 && out[0] != nullptr ? out[0] : silence.get(),
+                              numOut > 1 && out[1] != nullptr ? out[1] : (numOut > 0 && out[0] != nullptr ? out[0] : silence.get()) };
+    capturePlaybackTo->write (chans, numSamples);
 }
 
 // =============================================================================
@@ -1140,7 +1209,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
         for (auto& c : t.clips)
         {
             if (soloClip != 0 && c->id != soloClip) continue;
-            if (soloClip == 0 && t.laneMuted (c->lane)) continue;
+            if (soloClip == 0 && (t.laneMuted (c->lane) || c->muted)) continue;
             const AudioData* data = c->getPlaybackAudio();
             if (data == nullptr) continue;
             const double cs = c->startBeat * spb;
@@ -1205,7 +1274,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             for (auto& c : t.clips)
             {
                 if (soloClip != 0 && c->id != soloClip) continue;
-                if (soloClip == 0 && t.laneMuted (c->lane)) continue;
+                if (soloClip == 0 && (t.laneMuted (c->lane) || c->muted)) continue;
                 const double cs = c->startBeat * spb, ce = cs + c->lengthBeats * spb;
                 if (startSec <= cs + 1.0e-9 || startSec >= ce) continue;
                 for (auto& n : c->notes)
@@ -1224,7 +1293,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             for (auto& c : t.clips)
             {
                 if (soloClip != 0 && c->id != soloClip) continue;
-                if (soloClip == 0 && pass == 1 && t.laneMuted (c->lane)) continue;   // note-offs still go out
+                if (soloClip == 0 && pass == 1 && (t.laneMuted (c->lane) || c->muted)) continue;   // note-offs still go out
                 const double cs = c->startBeat * spb;
                 if (cs >= endSec || cs + c->lengthBeats * spb < startSec - 1.0) continue;
 

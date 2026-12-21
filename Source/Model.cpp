@@ -622,6 +622,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
             ce->setAttribute ("name", c->name);
             ce->setAttribute ("start", c->startBeat);
             if (c->locked) ce->setAttribute ("locked", true);
+            if (c->muted) ce->setAttribute ("muted", true);
             if (c->lane > 0) ce->setAttribute ("lane", c->lane);
             if (c->type == Clip::Type::Audio)
             {
@@ -868,6 +869,7 @@ void Project::fromXml (const juce::XmlElement& root)
             c->name = ce->getStringAttribute ("name");
             c->startBeat = ce->getDoubleAttribute ("start");
             c->locked = ce->getBoolAttribute ("locked");
+            c->muted = ce->getBoolAttribute ("muted");
             c->lane = juce::jlimit (0, t->numLanes - 1, ce->getIntAttribute ("lane", 0));
             if (t->type == Track::Type::Audio)
             {

@@ -724,6 +724,10 @@ std::unique_ptr<BuiltinFx> createBuiltinFx (const juce::String& id)
     if (id == "rave")       return createRave();
     if (id == "patchbay")   return createPatchbay();
     if (id == "ribbon")     return createRibbon();
+    if (id == "trombone")   return createTrombone();
+    if (id == "trumpet")    return createTrumpet();
+    if (id == "mutedtrumpet") return createMutedTrumpet();
+    if (id == "sax")        return createSax();
     return nullptr;
 }
 

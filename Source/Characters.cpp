@@ -1907,12 +1907,356 @@ juce::AudioProcessorEditor* ribbonFace (RibbonFx& fx)
 }
 
 // =============================================================================
+//  HORNS: trombone, trumpet, muted trumpet and sax. One breath model for all four:
+//  a band-limited buzz whose brightness follows how hard the note is blown, the
+//  horn's own body resonances on top, a scoop into each note, a fall at the end,
+//  breath noise, growl, a vibrato that comes in late, and mutes for the brass.
+// =============================================================================
+namespace
+{
+class HornFx : public CharacterSynth
+{
+public:
+    enum Kind { Trombone, Trumpet, MutedTrumpet, Sax };
+    static constexpr int maxVoices = 6;
+
+    static const char* idOf (Kind k)   { return k == Trombone ? "trombone" : k == Trumpet ? "trumpet" : k == MutedTrumpet ? "mutedtrumpet" : "sax"; }
+    static const char* nameOf (Kind k) { return k == Trombone ? "Trombone" : k == Trumpet ? "Trumpet" : k == MutedTrumpet ? "Muted Trumpet" : "Sax"; }
+
+    explicit HornFx (Kind k) : CharacterSynth (idOf (k), nameOf (k), layout (k)), kind (k) {}
+
+    static APVTS::ParameterLayout layout (Kind k)
+    {
+        const bool sax = k == Sax, bone = k == Trombone, muted = k == MutedTrumpet;
+        APVTS::ParameterLayout l;
+        // the breath
+        l.add (floatParam ("bright", "Brightness", Range (0, 100), bone ? 55 : sax ? 50 : muted ? 45 : 70, "%"));
+        l.add (floatParam ("dynamics", "Dynamics", Range (0, 100), 70, "%"));
+        l.add (floatParam ("breath", "Breath Noise", Range (0, 100), sax ? 30 : muted ? 22 : 12, "%"));
+        l.add (floatParam ("growl", "Growl", Range (0, 100), 0, "%"));
+        l.add (floatParam ("body", "Body", Range (0, 100), sax ? 70 : 60, "%"));
+        l.add (floatParam ("size", "Horn Size", Range (-100, 100), 0, "%"));
+        // articulation
+        l.add (floatParam ("scoop", "Scoop", Range (0, 100), bone ? 35 : sax ? 30 : 20, "%"));
+        l.add (floatParam ("bite", "Bite", Range (0, 100), bone ? 45 : sax ? 25 : 50, "%"));
+        l.add (floatParam ("fall", "Fall", Range (0, 100), 0, "%"));
+        l.add (floatParam ("glide", "Legato Glide", skewed (0, 800, 120), bone ? 70 : 35, "ms"));
+        // vibrato
+        l.add (floatParam ("vib", "Vibrato", Range (0, 100), k == Trumpet ? 45 : sax ? 30 : muted ? 8 : 15, "%"));
+        l.add (floatParam ("vibrate", "Vibrato Rate", Range (2.0f, 9.0f), k == Trumpet ? 6.2f : 5.3f, "Hz"));
+        l.add (floatParam ("vibdelay", "Vibrato Delay", Range (0, 1000), 250, "ms"));
+        // mute (brass)
+        l.add (choiceP ("mute", "Mute", { "Open", "Harmon", "Cup", "Plunger" }, muted ? 1 : 0));
+        // players
+        l.add (floatParam ("voices", "Players", Range (1, (float) maxVoices, 1), 1, ""));
+        l.add (floatParam ("spread", "Section Spread", Range (0, 100), 35, "%"));
+        addAdsr (l, "a", "Amp", sax ? 25 : 18, 300, 85, bone ? 140 : 110);
+        l.add (floatParam ("velocity", "Velocity", Range (0, 100), 55, "%"));
+        // the room
+        l.add (floatParam ("dlymix", "Delay", Range (0, 100), 0, "%"));
+        l.add (choiceP ("dlytime", "Delay Time", syncNames(), 7));
+        l.add (floatParam ("dlyfb", "Delay Feedback", Range (0, 95), 30, "%"));
+        l.add (floatParam ("revmix", "Reverb", Range (0, 100), 22, "%"));
+        l.add (floatParam ("revsize", "Reverb Size", Range (0, 100), 55, "%"));
+        l.add (floatParam ("volume", "Volume", Range (-36, 6), 0, "dB"));
+        return l;
+    }
+
+    const Kind kind;
+    // what the screen reads
+    std::atomic<float> liveTone { 0.5f }, livePress { 0 }, liveNote { -1 }, liveCents { 0 };
+
+    void prepareToPlay (double sr, int) override
+    {
+        currentSampleRate = sr;
+        delay.prepare (sr); room.prepare (sr);
+        for (auto& v : voices) v = Voice();
+        held.clear();
+    }
+
+private:
+    struct Voice
+    {
+        int note = -1; float vel = 0.8f; juce::int64 age = 0;
+        double pitch = 60, target = 60, ph = 0, vibPh = 0, growlPh = 0;
+        int since = 0, wait = 0;       // samples since the note started; samples before it speaks (a section's players aren't exact)
+        float press = 0, detune = 0, pan = 0, fallSemis = 0, wah = 0;
+        bool releasing = false;
+        juce::uint32 seed = 1;
+        Svf f1, f2, f3, hp, lp, nf, m1, m2, m3;
+        float dcX = 0, dcY = 0;
+        Adsr amp;
+        float noteLevel() const { return amp.level; }
+        float noise() { seed = seed * 1664525u + 1013904223u; return (float) (seed >> 8) * (2.0f / 16777216.0f) - 1.0f; }
+    };
+    std::array<Voice, maxVoices> voices;
+    std::vector<int> held;     // keys down, in order: a solo horn goes back to the last one still held
+    juce::Random rnd;
+    Delay delay; Room room;
+
+    bool solo() const { return param ("voices") < 1.5f; }
+
+    void start (Voice& v, int note, float vel, bool legato)
+    {
+        v.note = note; v.vel = vel; v.target = note;
+        v.releasing = false; v.fallSemis = 0;
+        if (! legato)
+        {
+            v.pitch = note; v.since = 0; v.press = 0; v.wah = 0;
+            v.amp = {}; v.amp.on();
+            v.seed = (juce::uint32) rnd.nextInt() | 1u;
+            for (auto* f : { &v.f1, &v.f2, &v.f3, &v.hp, &v.lp, &v.nf, &v.m1, &v.m2, &v.m3 }) f->reset();
+            v.dcX = v.dcY = 0;
+        }
+    }
+
+    void noteOn (int note, float vel) override
+    {
+        held.erase (std::remove (held.begin(), held.end(), note), held.end());
+        held.push_back (note);
+        if (solo())
+        {
+            auto& v = voices[0];
+            const bool legato = v.amp.active() && ! v.releasing;
+            start (v, note, legato ? juce::jmax (vel, v.vel * 0.9f) : vel, legato);
+            v.detune = 0; v.pan = 0; v.wait = 0;
+            return;
+        }
+        auto& v = allocateVoice (voices, note, ageCounter, (int) param ("voices"));
+        const float spread = param ("spread") * 0.01f;
+        start (v, note, vel, false);
+        // a section: every player a little off in pitch, time and place
+        v.detune = (rnd.nextFloat() * 2 - 1) * 14.0f * spread;
+        v.wait = (int) (rnd.nextFloat() * 0.028 * spread * currentSampleRate);
+        v.pan = (rnd.nextFloat() * 2 - 1) * 0.7f * spread;
+    }
+
+    void noteOff (int note) override
+    {
+        held.erase (std::remove (held.begin(), held.end(), note), held.end());
+        if (solo())
+        {
+            auto& v = voices[0];
+            if (v.note != note || ! v.amp.active()) return;
+            if (! held.empty()) { start (v, held.back(), v.vel, true); return; }   // slur back to the key still down
+            v.amp.off(); v.releasing = true;
+            return;
+        }
+        for (auto& v : voices) if (v.note == note && v.amp.active() && ! v.releasing) { v.amp.off(); v.releasing = true; }
+    }
+
+    void allNotesOff() override
+    {
+        held.clear();
+        for (auto& v : voices) if (v.amp.active()) { v.amp.off(); v.releasing = true; }
+    }
+
+    struct Shape { float aSoft, aLoud, hpHz, lpHz; std::array<float, 3> fHz, fGain; float fQ; };
+    Shape shape() const
+    {
+        switch (kind)
+        {
+            case Trombone: return { 0.42f, 0.80f,  55.0f, 5200.0f, { 520.0f, 1150.0f, 2400.0f }, { 0.9f, 0.55f, 0.25f }, 0.55f };
+            case Sax:      return { 0.50f, 0.84f,  80.0f, 7500.0f, { 560.0f, 1500.0f, 2900.0f }, { 0.8f, 0.7f, 0.45f }, 0.62f };
+            default:       return { 0.55f, 0.88f, 300.0f, 9500.0f, { 1150.0f, 2300.0f, 4200.0f }, { 0.8f, 0.75f, 0.35f }, 0.55f };
+        }
+    }
+
+    void render (juce::AudioBuffer<float>& b, int from, int to) override
+    {
+        const double sr = currentSampleRate;
+        const auto sh = shape();
+        const float bright = param ("bright") * 0.01f, dynAmt = param ("dynamics") * 0.01f, breath = param ("breath") * 0.01f;
+        const float growl = param ("growl") * 0.01f, body = param ("body") * 0.01f, size = std::pow (2.0f, -param ("size") * 0.006f);
+        const float scoop = param ("scoop") * 0.01f, bite = param ("bite") * 0.01f, fall = param ("fall") * 0.01f;
+        const float vib = param ("vib") * 0.01f, vibRate = param ("vibrate"), vibDelay = param ("vibdelay") * 0.001f;
+        const int mute = kind == Sax ? 0 : (int) param ("mute");
+        const float aa = param ("aa"), ad = param ("ad"), as = param ("as") * 0.01f, ar = param ("ar");
+        const float velAmt = param ("velocity") * 0.01f;
+        const float gk = glideK (param ("glide"));
+        const float pressK = 1.0f - std::exp (-1.0f / (0.012f * (float) sr));
+        const float scoopTau = 0.045f * (float) sr, biteTau = 0.06f * (float) sr;
+        const float twoPi = juce::MathConstants<float>::twoPi;
+        float toneShown = 0, pressShown = 0; int noteShown = -1; float centsShown = 0;
+
+        for (auto& v : voices)
+        {
+            if (! v.amp.active()) continue;
+            int i = from;
+            if (v.wait > 0) { const int skip = juce::jmin (v.wait, to - from); v.wait -= skip; i += skip; }
+            float a = 0.5f, c1 = 0, c2 = 0, c3 = 0;
+            int N = 1;
+            for (; i < to; ++i)
+            {
+                const float env = v.amp.next (aa, ad, as, ar, sr);
+                if (! v.amp.active()) break;
+                v.press += pressK * (env - v.press);
+                v.pitch += gk * (v.target - v.pitch);
+                const float t = (float) v.since++;
+
+                // pitch: a scoop up into the note, the vibrato coming in late, a fall away at the end
+                float cents = -scoop * 140.0f * std::exp (-t / scoopTau) + v.detune;
+                const float vibIn = juce::jlimit (0.0f, 1.0f, (t / (float) sr - vibDelay) / 0.35f);
+                v.vibPh += vibRate / sr; if (v.vibPh >= 1) v.vibPh -= 1;
+                cents += (vib * 38.0f * vibIn + modWheel * 25.0f) * std::sin (twoPi * (float) v.vibPh);
+                if (v.releasing && fall > 0) v.fallSemis += fall * 14.0f / (float) sr * (1.0f + v.fallSemis * 2.0f);
+                const double note = v.pitch + cents / 100.0 - v.fallSemis;
+                const double hz = midiHz (note);
+
+                // how hard it's blown sets how bright it is; the start of a note bites
+                const float vel = 1.0f - velAmt + velAmt * v.vel;
+                const float biteNow = bite * std::exp (-t / biteTau);
+                const float dyn = juce::jlimit (0.0f, 1.0f, v.press * (1.0f - dynAmt + dynAmt * vel) + biteNow * 0.5f);
+                if ((i & 15) == 0 || i == from)
+                {
+                    const float tone = juce::jlimit (0.05f, 0.95f, 0.6f * bright + 0.4f * dyn);
+                    a = juce::jlimit (0.1f, 0.955f, sh.aSoft + (sh.aLoud - sh.aSoft) * tone + (bright - 0.5f) * 0.25f);
+                    N = juce::jlimit (1, 80, (int) (sr * 0.45 / hz));
+                    toneShown = juce::jmax (toneShown, a);
+                    // the horn's body, sized
+                    v.f1.set (sh.fHz[0] * size, sh.fQ, sr); v.f2.set (sh.fHz[1] * size, sh.fQ, sr); v.f3.set (sh.fHz[2] * size, sh.fQ, sr);
+                    v.hp.set (sh.hpHz * size, 0.0f, sr);
+                    v.lp.set (juce::jmin (sh.lpHz * (0.3f + 0.6f * dyn + 0.6f * bright), 18000.0f), 0.1f, sr);
+                    v.nf.set (sh.fHz[1] * 1.6f * size, 0.3f, sr);
+                    c1 = sh.fGain[0]; c2 = sh.fGain[1]; c3 = sh.fGain[2];
+                    // mutes
+                    if (mute == 1) { v.m1.set (1750, 0.86f, sr); v.m2.set (3500, 0.7f, sr); v.m3.set (900, 0.0f, sr); }
+                    else if (mute == 2) { v.m1.set (1050, 0.55f, sr); v.m3.set (1900, 0.1f, sr); }
+                    else if (mute == 3)
+                    {
+                        // the plunger opens as the note speaks (doo-wah), or by the mod wheel
+                        v.wah += (juce::jlimit (0.0f, 1.0f, juce::jmax (modWheel, t / (0.18f * (float) sr))) - v.wah) * 0.2f;
+                        v.m1.set (500.0f * std::pow (7.0f, v.wah), 0.6f, sr);
+                    }
+                }
+                // the buzz: harmonics 1..N falling off by a, band-limited (a closed form, not N oscillators)
+                v.ph += hz / sr; if (v.ph >= 1) v.ph -= 1;
+                const double th = juce::MathConstants<double>::twoPi * v.ph;
+                const double aN = std::pow ((double) a, (double) N);
+                const double den = 1.0 - 2.0 * a * std::cos (th) + (double) a * a;
+                float x = (float) ((std::sin (th) - aN * (std::sin ((N + 1) * th) - a * std::sin (N * th))) / juce::jmax (1.0e-9, den)) * (1.0f - a);
+                // lips pushed harder: more edge (and even harmonics on a reed)
+                const float drive = 1.0f + 2.2f * dyn * (0.4f + bright);
+                x = kind == Sax ? fastTanh (x * drive + 0.25f) - fastTanh (0.25f) : fastTanh (x * drive);
+                x /= juce::jmax (0.6f, fastTanh (drive));
+                // growl: the throat buzzing with the note
+                if (growl > 0)
+                {
+                    v.growlPh += (28.0 + 6.0 * v.noise()) / sr; if (v.growlPh >= 1) v.growlPh -= 1;
+                    x *= 1.0f + growl * (0.55f * std::sin (twoPi * (float) v.growlPh) + 0.25f * v.noise());
+                }
+                // breath through the horn
+                const float n = v.nf.process (v.noise(), 1) * breath * (0.25f + 0.75f * v.press) * (1.0f + 3.0f * biteNow);
+                x += n * 0.6f;
+                // the body
+                float y = x * (1.0f - body * 0.6f) + body * 1.4f * (c1 * v.f1.process (x, 1) + c2 * v.f2.process (x, 1) + c3 * v.f3.process (x, 1));
+                y = v.hp.process (y, 2);
+                y = v.lp.process (y, 0);
+                if (mute == 1) y = 1.6f * v.m1.process (y, 1) + 0.5f * v.m2.process (y, 1) + 0.12f * v.m3.process (y, 2);
+                else if (mute == 2) y = 0.9f * v.m3.process (y, 0) + 0.6f * v.m1.process (y, 1);
+                else if (mute == 3) y = v.m1.process (y, 0) * 1.1f;
+                // DC away
+                const float dc = y - v.dcX + 0.995f * v.dcY; v.dcX = y; v.dcY = dc; y = dc;
+
+                const float g = env * (0.35f + 0.65f * vel) * 0.12f * (mute == 1 ? 1.4f : 1.0f);
+                b.addSample (0, i, y * g * (1.0f - juce::jmax (0.0f, v.pan)));
+                b.addSample (1, i, y * g * (1.0f + juce::jmin (0.0f, v.pan)));
+                if (v.press > pressShown) { pressShown = v.press; noteShown = v.note; centsShown = (float) (note - v.note) * 100.0f; }
+            }
+        }
+        liveTone = toneShown; livePress = pressShown; liveNote = (float) noteShown; liveCents = centsShown;
+    }
+
+    void effects (juce::AudioBuffer<float>& b, int n) override
+    {
+        const double sr = currentSampleRate;
+        const double d = beatsToSec (syncBeats ((int) param ("dlytime")));
+        delay.process (b, n, sr, param ("dlymix") * 0.01f, d, d * 1.5, param ("dlyfb") * 0.01f, true, 5000.0f);
+        room.process (b, n, param ("revmix") * 0.01f, param ("revsize") * 0.01f, 0.5f);
+    }
+};
+
+juce::AudioProcessorEditor* hornFace (HornFx& fx)
+{
+    using R = FaceSection::Role;
+    const bool sax = fx.kind == HornFx::Sax;
+    std::vector<FaceSection> s {
+        FaceSection { "BREATH", G (0, 6.4f, 9, 4.6f), { { "bright", "BRIGHT" }, { "dynamics", "DYNAMICS" }, { "breath", "BREATH" }, { "growl", "GROWL" } } }
+            .as (R::Sound).extra ({ { "body", "BODY" }, { "size", "HORN SIZE" } }),
+        FaceSection { "ATTACK  /  RELEASE", G (9, 6.4f, 9, 4.6f), { { "scoop", "SCOOP" }, { "bite", "BITE" }, { "fall", "FALL" }, { "glide", "GLIDE" } } }.as (R::Motion),
+        FaceSection { "VIBRATO", G (18, 6.4f, 6, 4.6f), { { "vib", "DEPTH" }, { "vibrate", "RATE" } } }.as (R::Motion).extra ({ { "vibdelay", "DELAY" } }),
+        FaceSection { "AMP", G (0, 11.0f, 6, 4.6f) }.envelope ("aa", "ad", "as", "ar"),
+        FaceSection { "SECTION", G (6, 11.0f, 5, 4.6f), { { "voices", "PLAYERS" }, { "spread", "SPREAD" } } }.as (R::Sound),
+        FaceSection { "ROOM  /  DELAY", G (11, 11.0f, 8, 4.6f), { { "revmix", "REVERB" }, { "revsize", "SIZE" }, { "dlymix", "DELAY" } }, {}, { "dlytime" }, 1 }
+            .as (R::Effects).extra ({ { "dlyfb", "FEEDBACK" } }),
+        FaceSection { "OUTPUT", G (19, 11.0f, 5, 4.6f), { { "velocity", "VEL" }, { "volume", "VOLUME" } } } };
+    if (! sax)   // brass get their mutes on the screen row
+    {
+        s[2].grid = G (18, 6.4f, 6, 4.6f);
+        s.push_back (FaceSection { "MUTE", G (18, 0, 6, 6.4f), {}, { "mute" }, {}, 1 }.as (R::Sound));
+    }
+
+    auto* raw = &fx;
+    auto paint = [raw, sax] (juce::Graphics& g, juce::Rectangle<float> r, BuiltinFx& f)
+    {
+        const auto accent = gear::spec (raw->getFxId()).accent;
+        const float a = raw->liveTone.load(), press = raw->livePress.load();
+        const int note = (int) raw->liveNote.load();
+        // the harmonics as they are now: the louder it's blown, the further up they reach
+        auto bars = r.reduced (14, 10);
+        bars.removeFromRight (bars.getWidth() * 0.32f);
+        auto label = bars.removeFromBottom (16);
+        const int H = 24;
+        const float bw = bars.getWidth() / H;
+        const int mute = sax ? 0 : (int) f.param ("mute");
+        for (int h = 1; h <= H; ++h)
+        {
+            float amp = press <= 0.001f ? 0.0f : press * std::pow (a, (float) (h - 1));
+            if (mute == 1) amp *= h < 3 ? 0.3f : 1.2f;
+            const float hgt = juce::jlimit (0.0f, 1.0f, (20.0f * std::log10 (amp + 1.0e-4f) + 48.0f) / 48.0f) * bars.getHeight();
+            auto bar = juce::Rectangle<float> (bars.getX() + (h - 1) * bw + 1.5f, bars.getBottom() - hgt, bw - 3.0f, hgt);
+            g.setColour (accent.withAlpha (0.18f + 0.8f * (1.0f - (float) h / H)));
+            g.fillRoundedRectangle (bar, 2.0f);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.setFont (theme::font (10.0f, true));
+        g.drawText ("HARMONICS  -  BLOW HARDER (VELOCITY) FOR A BRIGHTER HORN", label, juce::Justification::centredLeft);
+
+        // a big note name and how far off it is right now (scoops, vibrato, falls)
+        auto right = r.reduced (10).removeFromRight (r.getWidth() * 0.3f);
+        g.setColour (juce::Colours::white.withAlpha (0.92f));
+        g.setFont (theme::font (40.0f, true));
+        g.drawText (note >= 0 ? noteName (note) : juce::String ("-"), right.removeFromTop (54), juce::Justification::centred);
+        const float cents = juce::jlimit (-100.0f, 100.0f, raw->liveCents.load());
+        auto meter = right.removeFromTop (18).reduced (8, 6);
+        g.setColour (juce::Colours::white.withAlpha (0.15f)); g.fillRoundedRectangle (meter, 3.0f);
+        g.setColour (accent);
+        const float cx = meter.getCentreX() + cents / 100.0f * meter.getWidth() * 0.5f;
+        g.fillRoundedRectangle (juce::Rectangle<float> (6, meter.getHeight() + 6).withCentre ({ cx, meter.getCentreY() }), 2.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.4f)); g.setFont (theme::font (9.0f, true));
+        g.drawText ("PITCH BEND OF THE PLAYER", right.removeFromTop (14), juce::Justification::centred);
+        // breath gauge
+        auto gauge = right.removeFromTop (22).reduced (8, 6);
+        g.setColour (juce::Colours::white.withAlpha (0.15f)); g.fillRoundedRectangle (gauge, 3.0f);
+        g.setColour (accent.withAlpha (0.9f)); g.fillRoundedRectangle (gauge.withWidth (gauge.getWidth() * juce::jlimit (0.0f, 1.0f, press)), 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        g.drawText ("BREATH", right.removeFromTop (14), juce::Justification::centred);
+    };
+    return new SynthFace (fx, fx.getFxId(), s, sax ? G (0, 0, 24, 6.4f) : G (0, 0, 18, 6.4f), paint, 1240, 820);
+}
+}
+
+// =============================================================================
 std::unique_ptr<BuiltinFx> createTwin()       { return std::make_unique<TwinFx>(); }
 std::unique_ptr<BuiltinFx> createNightshift() { return std::make_unique<NightshiftFx>(); }
 std::unique_ptr<BuiltinFx> createSketch()     { return std::make_unique<SketchFx>(); }
 std::unique_ptr<BuiltinFx> createRave()       { return std::make_unique<RaveFx>(); }
 std::unique_ptr<BuiltinFx> createPatchbay()   { return std::make_unique<PatchbayFx>(); }
 std::unique_ptr<BuiltinFx> createRibbon()     { return std::make_unique<RibbonFx>(); }
+std::unique_ptr<BuiltinFx> createTrombone()   { return std::make_unique<HornFx> (HornFx::Trombone); }
+std::unique_ptr<BuiltinFx> createTrumpet()    { return std::make_unique<HornFx> (HornFx::Trumpet); }
+std::unique_ptr<BuiltinFx> createMutedTrumpet() { return std::make_unique<HornFx> (HornFx::MutedTrumpet); }
+std::unique_ptr<BuiltinFx> createSax()        { return std::make_unique<HornFx> (HornFx::Sax); }
 
 juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx& fx)
 {
@@ -1922,6 +2266,7 @@ juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx& fx)
     if (dynamic_cast<RaveFx*> (&fx)) return raveFace (fx);
     if (dynamic_cast<PatchbayFx*> (&fx)) return patchbayFace (fx);
     if (auto* r = dynamic_cast<RibbonFx*> (&fx)) return ribbonFace (*r);
+    if (auto* h = dynamic_cast<HornFx*> (&fx)) return hornFace (*h);
     return nullptr;
 }
 

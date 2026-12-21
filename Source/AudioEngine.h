@@ -97,6 +97,8 @@ public:
 
     // Fired on the message thread when a recording has become a clip.
     std::function<void()> onRecordingFinished;
+    std::function<void (const juce::String&)> onNotice;   // a short message for the person (message thread)
+    std::atomic<bool> removePlaybackFromTakes { true };   // clean the song out of takes when it leaked into the input
 
     // ---- AudioIODeviceCallback ----
     void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
@@ -109,6 +111,8 @@ private:
     Project& project;
 
     std::atomic<bool> playing { false }, recording { false };
+    double playStartBeat = 0;   // where play was pressed (message thread)
+    int quietTicks = 0;         // timer ticks past the song's end with the output silent
     std::atomic<double> positionSeconds { 0 };
     double sampleRate = 44100.0;
     int blockSize = 512;
@@ -152,6 +156,13 @@ private:
     juce::TimeSliceThread writerThread { "Renasound recorder" };
     struct Take { int trackId; int left, right; juce::File file; std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer; std::vector<float> peaks; };
     std::vector<Take> takes;                         // one per armed audio track (message thread)
+    // what was sent to the outputs while recording, to find and remove playback that leaks into takes
+    juce::File playbackFile;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> playbackWriter;
+    juce::AudioFormatWriter::ThreadedWriter* playbackSlot = nullptr;   // audio thread's copy, set under previewLock
+    void capturePlayback (float* const* out, int numOut, int numSamples);
+    bool capturedThisBlock = false;                                       // audio thread
+    juce::AudioFormatWriter::ThreadedWriter* capturePlaybackTo = nullptr;  // audio thread
     struct RecSlot { juce::AudioFormatWriter::ThreadedWriter* writer = nullptr; int left = 0, right = 0; float* peaks = nullptr; int peakCap = 0; };
     std::array<RecSlot, 64> recSlots;                // what the audio thread writes
     std::array<std::atomic<int>, 64> recPeakCount {};
@@ -166,6 +177,7 @@ private:
     double soloClipReturnBeat = 0;
     std::atomic<int> numRecSlots { 0 };
     double recordStartBeat = 0;
+    std::atomic<double> recordFirstSec { -1.0 };   // where the first recorded block really was (audio thread)
     int recordInstrumentTrackId = -1;
     int recordMidiSource = -1;
     std::vector<MidiNote> recordedNotes;            // audio thread fills, message thread reads after stop

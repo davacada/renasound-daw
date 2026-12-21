@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.40: horns, clip buttons, punch-in
+
+- Four new instruments: **Trombone**, **Trumpet**, **Muted Trumpet** and **Sax**. Blow harder (velocity) for a brighter horn; scoops into notes, falls, breath, growl, a late vibrato, Harmon / cup / plunger mutes and a section of up to six players. Eight presets each.
+- Every clip has its own play button (hear that clip on its own) and mute button.
+- The playhead stops by itself when the last clip's sound has ended.
+- Delete removes the selected clip, or the track whose header you clicked last (Undo brings it back).
+- Pressing record while the song plays starts recording right there, with no count-in, and the take lines up exactly.
+- When a vocal take picks up the song playing back (an interface's loopback, leaky headphones), RENASOUND takes it out and keeps the original beside it.
+
 ## What's new in 0.39: Ribbon lets go
 
 - Ribbon's voices no longer keep ringing after a quick chord, and a held chord stops when the song stops or a loop jumps back.

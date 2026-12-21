@@ -580,6 +580,52 @@ namespace
     // ---- Patchbay: c*src 0 Off 1 LFO 2 S&H 3 Env1 4 Env2 5 VCO2 6 Noise 7 Velocity 8 Mod wheel 9 Key;
     //                c*dst 0 VCO1 pitch 1 VCO2 pitch 2 PW 3 Cutoff 4 Reso 5 VCA 6 LFO rate 7 Pan; ranges 0 32' .. 4 2' ----
     // ---- Ribbon: chords that glide ----
+    // ---- Horns: mute 0 open / 1 Harmon / 2 cup / 3 plunger; voices 1 = a solo player (legato), more = a section ----
+    const std::vector<P> trombone {
+        { "Salsa Bone",        { } },
+        { "Ballad Bone",       { { "bright", 30 }, { "dynamics", 50 }, { "bite", 10 }, { "scoop", 15 }, { "breath", 18 }, { "vib", 25 }, { "vibrate", 4.8f }, { "aa", 60 }, { "ar", 380 },
+                                 { "glide", 140 }, { "revmix", 38 }, { "revsize", 75 } } },
+        { "Bone Section",      { { "voices", 3 }, { "spread", 55 }, { "bright", 62 }, { "bite", 55 }, { "vib", 8 }, { "revmix", 28 } } },
+        { "Big Band Blast",    { { "bright", 85 }, { "dynamics", 90 }, { "bite", 80 }, { "scoop", 20 }, { "growl", 12 }, { "voices", 4 }, { "spread", 40 }, { "fall", 35 }, { "revmix", 30 } } },
+        { "Slide Glide",       { { "glide", 450 }, { "scoop", 60 }, { "bite", 20 }, { "bright", 48 }, { "vib", 30 }, { "vibdelay", 500 } } },
+        { "Plunger Wah Bone",  { { "mute", 3 }, { "growl", 30 }, { "bright", 70 }, { "bite", 40 }, { "scoop", 45 }, { "vib", 10 }, { "volume", 2 } } },
+        { "Dark Bass Bone",    { { "size", 60 }, { "bright", 25 }, { "dynamics", 60 }, { "bite", 35 }, { "breath", 8 }, { "vib", 5 }, { "ar", 90 }, { "revmix", 15 } } },
+        { "Falling Shouts",    { { "fall", 75 }, { "bite", 70 }, { "bright", 75 }, { "scoop", 25 }, { "growl", 18 }, { "ar", 260 } } } };
+
+    const std::vector<P> trumpet {
+        { "Mariachi Gold",     { } },
+        { "Salsa Lead",        { { "vib", 10 }, { "bright", 80 }, { "bite", 70 }, { "scoop", 15 }, { "fall", 30 }, { "revmix", 20 } } },
+        { "Jazz Ballad",       { { "bright", 42 }, { "dynamics", 55 }, { "bite", 15 }, { "breath", 22 }, { "vib", 30 }, { "vibrate", 5.0f }, { "vibdelay", 450 }, { "aa", 45 },
+                                 { "ar", 300 }, { "glide", 60 }, { "revmix", 40 }, { "revsize", 75 } } },
+        { "Horn Section Hits", { { "voices", 4 }, { "spread", 45 }, { "bright", 82 }, { "bite", 85 }, { "vib", 0 }, { "fall", 20 }, { "ar", 70 } } },
+        { "Fanfare",           { { "voices", 3 }, { "spread", 30 }, { "bright", 90 }, { "dynamics", 85 }, { "bite", 60 }, { "vib", 12 }, { "revmix", 45 }, { "revsize", 85 } } },
+        { "Soft Flugel",       { { "size", 45 }, { "bright", 22 }, { "dynamics", 40 }, { "bite", 5 }, { "breath", 26 }, { "scoop", 10 }, { "vib", 18 }, { "aa", 70 }, { "ar", 420 },
+                                 { "revmix", 36 } } },
+        { "Shake And Fall",    { { "vib", 75 }, { "vibrate", 8.5f }, { "vibdelay", 120 }, { "fall", 80 }, { "bite", 60 }, { "ar", 280 } } },
+        { "Piccolo Brilliance",{ { "size", -60 }, { "bright", 88 }, { "bite", 40 }, { "vib", 15 }, { "scoop", 8 }, { "revmix", 30 } } } };
+
+    const std::vector<P> mutedtrumpet {
+        { "Harmon Night",      { } },
+        { "Harmon Up Close",   { { "breath", 35 }, { "bright", 35 }, { "bite", 20 }, { "vib", 0 }, { "revmix", 10 }, { "dlymix", 18 }, { "dlytime", 8 } } },
+        { "Cup Mute Croon",    { { "mute", 2 }, { "bright", 50 }, { "vib", 25 }, { "vibrate", 5.0f }, { "bite", 25 }, { "revmix", 30 } } },
+        { "Talking Plunger",   { { "mute", 3 }, { "growl", 20 }, { "bright", 70 }, { "scoop", 35 }, { "vib", 10 } } },
+        { "Muted Section",     { { "voices", 3 }, { "spread", 40 }, { "mute", 2 }, { "bright", 60 }, { "bite", 50 } } },
+        { "Smoky Club",        { { "breath", 40 }, { "bright", 30 }, { "dynamics", 45 }, { "glide", 80 }, { "vib", 12 }, { "vibdelay", 600 }, { "aa", 55 }, { "ar", 350 },
+                                 { "revmix", 42 }, { "revsize", 70 } } },
+        { "Harmon Echo",       { { "bite", 35 }, { "dlymix", 35 }, { "dlytime", 7 }, { "dlyfb", 45 }, { "revmix", 30 } } },
+        { "Wah Doo Section",   { { "mute", 3 }, { "voices", 4 }, { "spread", 50 }, { "bright", 65 }, { "bite", 45 } } } };
+
+    const std::vector<P> sax {
+        { "Tenor Breath",      { } },
+        { "Alto Bright",       { { "size", -40 }, { "bright", 68 }, { "breath", 22 }, { "vib", 25 }, { "vibrate", 5.6f }, { "bite", 35 } } },
+        { "Soul Growl",        { { "growl", 45 }, { "bright", 72 }, { "dynamics", 85 }, { "bite", 45 }, { "scoop", 45 }, { "fall", 25 }, { "revmix", 25 } } },
+        { "Baritone Low",      { { "size", 80 }, { "bright", 42 }, { "breath", 25 }, { "bite", 40 }, { "vib", 8 }, { "ar", 90 }, { "revmix", 15 } } },
+        { "Soprano Sweet",     { { "size", -80 }, { "bright", 45 }, { "breath", 18 }, { "vib", 32 }, { "vibrate", 5.8f }, { "scoop", 15 }, { "revmix", 40 } } },
+        { "Late Night Ballad", { { "bright", 32 }, { "dynamics", 55 }, { "breath", 50 }, { "bite", 10 }, { "vib", 35 }, { "vibdelay", 450 }, { "aa", 60 }, { "ar", 450 },
+                                 { "glide", 70 }, { "revmix", 45 }, { "revsize", 80 } } },
+        { "Sax Section",       { { "voices", 4 }, { "spread", 45 }, { "bright", 58 }, { "bite", 45 }, { "vib", 12 } } },
+        { "Honker",            { { "growl", 70 }, { "bright", 85 }, { "dynamics", 95 }, { "bite", 75 }, { "size", 20 }, { "fall", 40 }, { "breath", 15 } } } };
+
     const std::vector<P> ribbon {
         { "Morning Glide",    { } },
         { "Velvet Strings",   { { "wave", 0 }, { "unison", 5 }, { "detune", 50 }, { "width", 95 }, { "sub", 10 }, { "cutoff", 2000 }, { "reso", 5 }, { "glide", 600 },
@@ -724,6 +770,10 @@ const std::vector<FactoryPreset>& factoryPresets (const juce::String& id)
     if (id == "rave") return rave;
     if (id == "patchbay") return patchbay;
     if (id == "ribbon") return ribbon;
+    if (id == "trombone") return trombone;
+    if (id == "trumpet") return trumpet;
+    if (id == "mutedtrumpet") return mutedtrumpet;
+    if (id == "sax") return sax;
     if (id == "eq") return eq;
     if (id == "dyneq") return dyneq;
     if (id == "tubeeq") return tubeeq;

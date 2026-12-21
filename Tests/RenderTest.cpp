@@ -1,3 +1,4 @@
+#include "../Source/BleedRemover.h"
 #include "FxMatch.h"
 #include "../Source/Effects.h"
 #include "../Source/Devices.h"
@@ -580,6 +581,14 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 4 && juce::String (argv[1]) == "--bleed")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        const auto r = rs::bleed::removePlayback (juce::File (argv[2]), juce::File (argv[3]));
+        std::cout << "removed " << r.removed << " bleed " << r.bleedDb << " dB after " << r.afterDb << " dB delay " << r.delayMs << " ms digital " << r.looksDigital << "\n";
+        return 0;
+    }
+
     if (argc >= 2 && juce::String (argv[1]) == "--ribbonstuck")
     {
         // voices must stop: a quick stab (keys up inside the chord window), and a held chord when the transport stops
@@ -682,6 +691,115 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 4 && juce::String (argv[1]) == "--hornface")
+    {
+        // a horn's face while it plays a held note: --hornface <id> <out.png>
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000;
+        auto fx = rs::createBuiltinFx (argv[2]);
+        fx->setPlayConfigDetails (2, 2, sr, 480); fx->prepareToPlay (sr, 480);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (fx->createEditor());
+        juce::AudioBuffer<float> b (2, 480);
+        const int note = juce::String (argv[2]) == "trombone" ? 58 : juce::String (argv[2]) == "sax" ? 63 : 70;
+        for (int blk = 0; blk < 70; ++blk)
+        {
+            juce::MidiBuffer m;
+            if (blk == 0) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.9f), 0);
+            fx->processBlock (b, m);
+        }
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds());
+        juce::File f (argv[3]); f.deleteFile();
+        juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
+        return 0;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--punchin")
+    {
+        // record pressed while the song plays (with a 1-bar count-in set): the take must start where the playhead was
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        project.bpm = 120; project.countIn = 101;
+        auto t = project.addTrack (rs::Track::Type::Audio);
+        t->audioInput = 0; t->armed = true;
+        rs::AudioEngine engine (project);
+        const double sr = engine.getSampleRate();
+        juce::AudioBuffer<float> live (2, 480), inBuf (2, 480);
+        inBuf.clear();
+        const float* ins[2] = { inBuf.getReadPointer (0), inBuf.getReadPointer (1) };
+        auto run = [&] (double seconds)
+        {
+            for (int k = 0; k < (int) (seconds * sr / 480); ++k)
+                engine.audioDeviceIOCallbackWithContext (ins, 2, live.getArrayOfWritePointers(), 2, 480, {});
+        };
+        engine.setPositionBeats (0); engine.play();
+        run (1.5);
+        const double pressed = engine.getPositionBeats();
+        engine.startRecording();
+        std::cout << "record pressed at beat " << pressed << ", counting in: " << engine.isCountingIn() << ", recording: " << engine.isRecording() << "\n";
+        run (2.0);
+        engine.stop();
+        juce::Thread::sleep (300);
+        for (auto& c : t->clips) std::cout << "take placed at beat " << c->startBeat << ", length " << c->lengthSeconds << " s\n";
+        if (t->clips.empty()) std::cout << "no take\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--endtest")
+    {
+        // 1) the transport stops by itself once the last clip's sound is gone; 2) a muted clip is silent;
+        // 3) saves a small project with horns to look at: --endtest <out.renasound>
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        project.bpm = 120;
+        auto t = project.addTrack (rs::Track::Type::Instrument);
+        auto c = project.addMidiClip (t->id, 0, 4);
+        const int line[] { 58, 60, 62, 65, 67, 65, 62, 60 };
+        for (int k = 0; k < 8; ++k) { rs::MidiNote n; n.pitch = line[k]; n.start = k * 0.5; n.length = 0.45; n.velocity = 0.85f; c->notes.push_back (n); }
+        c->name = "Trombone line";
+        rs::AudioEngine engine (project);
+        juce::String e;
+        if (auto slot = engine.createFx ("builtin:trombone", nullptr, e)) project.setInstrument (t->id, slot);
+        const double sr = engine.getSampleRate();
+        engine.setPositionBeats (0); engine.play();
+        juce::AudioBuffer<float> live (2, 480);
+        double stoppedAt = -1; int samples = 0, sinceTick = 0;
+        while (samples < sr * 20)
+        {
+            live.clear();
+            engine.audioDeviceIOCallbackWithContext (nullptr, 0, live.getArrayOfWritePointers(), 2, 480, {});
+            samples += 480; sinceTick += 480;
+            if (sinceTick >= (int) (0.05 * sr)) { sinceTick = 0; engine.updateClipPlayback(); }
+            if (! engine.isPlaying()) { stoppedAt = samples / sr; break; }
+        }
+        std::cout << "clip ends at 2.0 s; the transport stopped at " << stoppedAt << " s (playhead at beat " << engine.getPositionBeats() << ")\n";
+        // pressed play past the end: keeps going (nothing to wait for)
+        engine.setPositionBeats (10); engine.play();
+        for (int k = 0; k < 40; ++k) { engine.audioDeviceIOCallbackWithContext (nullptr, 0, live.getArrayOfWritePointers(), 2, 480, {}); if (k % 5 == 0) engine.updateClipPlayback(); }
+        std::cout << "play pressed past the end: still playing = " << engine.isPlaying() << "\n";
+        engine.stop();
+
+        juce::AudioBuffer<float> out; juce::String err;
+        engine.renderMix (out, 0, false, {}, err);
+        std::cout << "unmuted render level: " << juce::Decibels::gainToDecibels (out.getRMSLevel (0, 0, out.getNumSamples())) << " dB\n";
+        c->muted = true;
+        engine.renderMix (out, 0, false, {}, err);
+        std::cout << "muted render level: " << juce::Decibels::gainToDecibels (out.getRMSLevel (0, 0, juce::jmax (1, out.getNumSamples()))) << " dB\n";
+
+        // a second clip and a sax track, for the screenshots
+        auto c2 = project.addMidiClip (t->id, 6, 4);
+        for (int k = 0; k < 8; ++k) { rs::MidiNote n; n.pitch = line[7 - k]; n.start = k * 0.5; n.length = 0.45; n.velocity = 0.8f; c2->notes.push_back (n); }
+        c2->name = "Trombone answer";
+        auto t2 = project.addTrack (rs::Track::Type::Instrument);
+        if (auto slot = engine.createFx ("builtin:sax", nullptr, e)) project.setInstrument (t2->id, slot);
+        auto c3 = project.addMidiClip (t2->id, 2, 8);
+        for (int k = 0; k < 6; ++k) { rs::MidiNote n; n.pitch = 63 + (k % 3) * 2; n.start = k * 1.25; n.length = 1.0; n.velocity = 0.8f; c3->notes.push_back (n); }
+        c3->name = "Sax";
+        std::cout << "saved " << project.save (juce::File (argv[2])) << "\n";
+        return 0;
+    }
+
     if (argc >= 3 && juce::String (argv[1]) == "--ribbonface")
     {
         // plays a progression in real time while drawing Ribbon's face, so the ribbons have history
@@ -748,6 +866,58 @@ int main (int argc, char** argv)
         }
         juce::WavAudioFormat wav; juce::File f (argv[3]); f.deleteFile();
         std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 16, {}, 0));
+        w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
+        return 0;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--horn")
+    {
+        // a salsa-ish horn line in the instrument's range: --horn <id> <out.wav> [preset...] (each preset plays it in turn)
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000, beat = 60.0 / 100.0;
+        struct N { double at, len; int note; float vel; };
+        const std::vector<N> line { { 0, 0.45, 0, 0.9f }, { 0.5, 0.45, 2, 0.7f }, { 1, 0.45, 4, 0.8f }, { 1.5, 1.4, 7, 1.0f },
+                                    { 3, 0.25, 9, 0.6f }, { 3.5, 0.25, 7, 0.6f }, { 4, 2.9, 4, 0.95f },
+                                    { 7.5, 0.4, 2, 0.7f }, { 8, 0.4, 4, 0.75f }, { 8.5, 0.4, 5, 0.8f }, { 9, 0.4, 7, 0.85f }, { 9.5, 0.4, 9, 0.9f },
+                                    { 10, 0.95, 12, 1.0f }, { 11, 0.2, 12, 0.5f }, { 11.5, 2.4, 11, 0.8f }, { 14, 1.8, 7, 0.45f } };
+        const juce::String id (argv[2]);
+        const int root = id == "trombone" ? 50 : id == "sax" ? 58 : 64;
+        std::vector<juce::String> presets;
+        for (int k = 4; k < argc; ++k) presets.push_back (argv[k]);
+        if (presets.empty()) presets.push_back ({});
+        const int len = (int) (sr * (16.5 * beat + 1.5));
+        juce::AudioBuffer<float> all (2, len * (int) presets.size()); all.clear();
+        for (size_t pi = 0; pi < presets.size(); ++pi)
+        {
+            auto fx = rs::createBuiltinFx (id);
+            fx->setPlayConfigDetails (2, 2, sr, 512); fx->prepareToPlay (sr, 512);
+            if (presets[pi].isNotEmpty())
+            {
+                bool found = false;
+                for (auto& pr : rs::factoryPresets (id)) if (pr.name == presets[pi]) { rs::applyFactoryPreset (*fx, pr); found = true; }
+                if (! found) std::cout << "no preset " << presets[pi] << "\n";
+            }
+            juce::AudioBuffer<float> b (2, 512);
+            for (int pos = 0; pos < len; pos += 512)
+            {
+                juce::MidiBuffer m;
+                for (auto& n : line)
+                {
+                    const int on = (int) (n.at * beat * sr), off = (int) ((n.at + n.len) * beat * sr);
+                    if (on >= pos && on < pos + 512) m.addEvent (juce::MidiMessage::noteOn (1, root + n.note, n.vel), on - pos);
+                    if (off >= pos && off < pos + 512) m.addEvent (juce::MidiMessage::noteOff (1, root + n.note), off - pos);
+                }
+                fx->processBlock (b, m);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, (int) pi * len + pos, b, c, 0, juce::jmin (512, len - pos));
+            }
+            double e = 0; for (int i = 0; i < len; ++i) e += (double) all.getSample (0, (int) pi * len + i) * all.getSample (0, (int) pi * len + i);
+            std::cout << (presets[pi].isEmpty() ? juce::String ("(default)") : presets[pi]) << ": rms " << juce::Decibels::gainToDecibels (std::sqrt (e / len)) << " dB, peak "
+                      << juce::Decibels::gainToDecibels (all.getMagnitude ((int) pi * len, len)) << " dB\n";
+        }
+        juce::File out (argv[3]); out.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (out.createOutputStream());
+        auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
         w->writeFromAudioSampleBuffer (all, 0, all.getNumSamples());
         return 0;
     }
@@ -938,7 +1108,7 @@ int main (int argc, char** argv)
         juce::ScopedJuceInitialiser_GUI gui;
         juce::StringArray ids;
         for (auto& i : rs::getBuiltinFxList()) ids.add (i.id);
-        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay", "ribbon" }) ids.add (id);
+        for (auto id : { "synth", "organ", "epiano", "acid", "kick", "vocoder", "sampler", "multisampler", "prism", "twin", "nightshift", "sketch", "rave", "patchbay", "ribbon", "trombone", "trumpet", "mutedtrumpet", "sax" }) ids.add (id);
         int bad = 0, total = 0, none = 0;
         for (auto& id : ids)
         {

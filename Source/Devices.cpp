@@ -1937,7 +1937,11 @@ const std::vector<BuiltinFxInfo>& getBuiltinInstrumentList()
         { "sketch",  "Sketch",         "Three oscillators that morph through hand-drawn waves, with bits and crush" },
         { "rave",    "Rave",           "Supersaws, FM and a full FX rack: trance leads, plucks and gated pads" },
         { "patchbay", "Patchbay",      "A semi-modular voice: two VCOs from 32' to 2', a VCF and six patch cables" },
-        { "ribbon",  "Ribbon",         "Chords that glide: every voice slides to the next chord's nearest note" } };
+        { "ribbon",  "Ribbon",         "Chords that glide: every voice slides to the next chord's nearest note" },
+        { "trombone", "Trombone",      "A breathing trombone: scoops, slides, falls, growl and a whole section" },
+        { "trumpet", "Trumpet",        "A bright open trumpet with a singing vibrato: lead lines, fanfares, salsa and mariachi" },
+        { "mutedtrumpet", "Muted Trumpet", "Trumpet with a mute in: Harmon, cup or a plunger that talks" },
+        { "sax",     "Sax",            "Saxophone with breath, growl and a reed's edge, from soprano to baritone" } };
     return list;
 }
 

@@ -134,6 +134,10 @@ std::unique_ptr<BuiltinFx> createSketch();
 std::unique_ptr<BuiltinFx> createRave();
 std::unique_ptr<BuiltinFx> createPatchbay();
 std::unique_ptr<BuiltinFx> createRibbon();
+std::unique_ptr<BuiltinFx> createTrombone();
+std::unique_ptr<BuiltinFx> createTrumpet();
+std::unique_ptr<BuiltinFx> createMutedTrumpet();
+std::unique_ptr<BuiltinFx> createSax();
 juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx&);
 
 } // namespace rs

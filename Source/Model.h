@@ -97,6 +97,7 @@ struct Clip
     juce::String name;
     double startBeat = 0;
     bool locked = false;        // can't be moved, trimmed or deleted until unlocked
+    bool muted = false;         // silent in the song (its own play button still plays it)
     int lane = 0;               // which of the track's lanes it sits in (all lanes play, unless a lane is muted)
 
     // Audio clips
