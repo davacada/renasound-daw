@@ -311,6 +311,12 @@ public:
     float masterVolume = 0.9f;
     std::vector<FxPtr> masterFx;
     std::atomic<float> masterMeterL { 0 }, masterMeterR { 0 };
+    std::atomic<float> masterRmsL { 0 }, masterRmsR { 0 };   // the last block's loudness
+    // the latest master output (mono), for the LED spectrum beside the clock: written by the audio thread
+    static constexpr int scopeSize = 4096;
+    std::array<float, scopeSize> scope {};
+    std::atomic<int> scopePos { 0 };
+    std::atomic<double> scopeRate { 48000.0 };
 
     // The master track: shown in the timeline with "+ Master", for master volume / effect automation
     TrackPtr master;

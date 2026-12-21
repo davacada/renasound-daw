@@ -74,6 +74,7 @@ MainComponent::MainComponent()
     clickButton.setTooltip ("Metronome (C)");
 
     addAndMakeVisible (timeDisplay);
+    addAndMakeVisible (vuMeter);
     timeDisplay.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 20.0f, juce::Font::bold)));
     timeDisplay.setJustificationType (juce::Justification::centred);
     timeDisplay.setTooltip ("Click to switch between bars / beats and minutes / seconds");
@@ -508,6 +509,8 @@ void MainComponent::resized()
     }
     bar.removeFromLeft (6);
     timeDisplay.setBounds (bar.removeFromLeft (tight ? 128 : 170));
+    bar.removeFromLeft (6);
+    vuMeter.setBounds (bar.removeFromLeft (tight ? 96 : 128));
     bar.removeFromLeft (8);
     loopButton.setBounds (bar.removeFromLeft (38));  bar.removeFromLeft (3);
     clickButton.setBounds (bar.removeFromLeft (38)); bar.removeFromLeft (2);

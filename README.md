@@ -6,6 +6,10 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.41: an LED spectrum beside the clock
+
+- Beside the clock, the song's sound as a 16-band LED spectrum (lows left, highs right), green to yellow to red, with peak LEDs that hang a moment and a clip light (click it to clear).
+
 ## What's new in 0.40: horns, clip buttons, punch-in
 
 - Four new instruments: **Trombone**, **Trumpet**, **Muted Trumpet** and **Sax**. Blow harder (velocity) for a brighter horn; scoops into notes, falls, breath, growl, a late vibrato, Harmon / cup / plunger mutes and a section of up to six players. Eight presets each.

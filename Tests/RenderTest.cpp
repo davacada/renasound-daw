@@ -1,4 +1,5 @@
 #include "../Source/BleedRemover.h"
+#include "../Source/UI/VuMeter.h"
 #include "FxMatch.h"
 #include "../Source/Effects.h"
 #include "../Source/Devices.h"
@@ -710,6 +711,41 @@ int main (int argc, char** argv)
         auto img = ed->createComponentSnapshot (ed->getLocalBounds());
         juce::File f (argv[3]); f.deleteFile();
         juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os);
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--vu")
+    {
+        // the VU meter at a quiet, a 0 VU and a clipping level: --vu <out.png>
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        juce::Image all (juce::Image::ARGB, 3 * 280, 80, true);
+        juce::Graphics g (all);
+        // a kick-and-bass heavy mix, a bright mix with a hot top, and a full-scale clip
+        const float gains[3][4] { { 0.5f, 0.2f, 0.05f, 0.01f }, { 0.15f, 0.1f, 0.15f, 0.12f }, { 0.6f, 0.3f, 0.3f, 0.3f } };
+        juce::Random rnd (3);
+        for (int k = 0; k < 3; ++k)
+        {
+            rs::VuMeter vu (project);
+            vu.setBounds (0, 0, 128, 36);
+            project.scopeRate = 48000.0;
+            for (int step = 0; step < 30; ++step)
+            {
+                for (int i = 0; i < rs::Project::scopeSize; ++i)
+                {
+                    const double t = (step * rs::Project::scopeSize + i) / 48000.0;
+                    project.scope[(size_t) i] = gains[k][0] * (float) std::sin (6.2832 * 60 * t) + gains[k][1] * (float) std::sin (6.2832 * 220 * t)
+                                              + gains[k][2] * (float) std::sin (6.2832 * 1800 * t) + gains[k][3] * (rnd.nextFloat() * 2 - 1);
+                }
+                project.masterMeterL = k == 2 ? 1.0f : 0.5f;
+                vu.update(); juce::Thread::sleep (25);
+            }
+            auto img = vu.createComponentSnapshot (vu.getLocalBounds(), true, 2.0f);
+            g.drawImageAt (img, k * 280, 0);
+        }
+        juce::File f (argv[2]); f.deleteFile();
+        juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (all, os);
         return 0;
     }
 

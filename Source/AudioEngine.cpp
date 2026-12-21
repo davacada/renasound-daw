@@ -863,6 +863,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (countedIn)
         for (int ch = 0; ch < 2; ++ch) mix.addFrom (ch, 0, countInBuf, 0, 0, numSamples);
     project.masterMeterL = juce::jmax (mix.getMagnitude (0, 0, numSamples), project.masterMeterL.load() * 0.85f);
+    project.masterRmsL = mix.getRMSLevel (0, 0, numSamples);
+    project.masterRmsR = mix.getRMSLevel (1, 0, numSamples);
+    {
+        int sp = project.scopePos.load();
+        const float* l = mix.getReadPointer (0); const float* rr = mix.getReadPointer (1);
+        for (int i = 0; i < numSamples; ++i) { project.scope[(size_t) sp] = 0.5f * (l[i] + rr[i]); sp = (sp + 1) & (Project::scopeSize - 1); }
+        project.scopePos = sp;
+        project.scopeRate = sampleRate;
+    }
     project.masterMeterR = juce::jmax (mix.getMagnitude (1, 0, numSamples), project.masterMeterR.load() * 0.85f);
 
     // ---- library preview (not affected by master volume or meters) ----

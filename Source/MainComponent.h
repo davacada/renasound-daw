@@ -1,6 +1,7 @@
 #pragma once
 #include "SoundInstrument.h"
 #include "UI/TimelineView.h"
+#include "UI/VuMeter.h"
 #include "UI/PianoRoll.h"
 #include "UI/ScoreView.h"
 #include "UI/PitchEditor.h"
@@ -85,6 +86,7 @@ private:
     juce::TextButton snapButton { "Snap" };   // snap to grid, with the grid size next to it
     juce::ComboBox gridBox;
     juce::Label timeDisplay, bpmLabel;
+    VuMeter vuMeter { project };
     juce::Slider bpm;
     juce::TextButton mixdown { "Mix down" }, settingsButton { "Audio setup" }, updateButton { "Update" };
     // a square button with a painter's palette on it, next to Update
