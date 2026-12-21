@@ -6,6 +6,11 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.39: Ribbon lets go
+
+- Ribbon's voices no longer keep ringing after a quick chord, and a held chord stops when the song stops or a loop jumps back.
+- Selecting part of a clip selects its track, so a copied part pastes back onto the same instrument.
+
 ## What's new in 0.38: held notes keep playing
 
 - Cutting a MIDI clip in the middle of a held chord keeps the chord going in the right-hand half (and the same for deleting, cutting or copying a selected part).

@@ -78,7 +78,7 @@ namespace
                     if (! pedal) for (int k = 0; k < 128; ++k) if (sustained[(size_t) k]) { sustained[(size_t) k] = false; noteOff (k); }
                 }
                 else if (m.isControllerOfType (1)) modWheel = m.getControllerValue() / 127.0f;
-                else if (m.isAllNotesOff() || m.isAllSoundOff()) { for (int k = 0; k < 128; ++k) noteOff (k); sustained.fill (false); }
+                else if (m.isAllNotesOff() || m.isAllSoundOff()) { allNotesOff(); sustained.fill (false); }
             }
             if (pos < n) render (b, pos, n);
             effects (b, n);
@@ -97,6 +97,7 @@ namespace
         virtual void beginBlock (int) {}
         virtual void noteOn (int note, float vel) = 0;
         virtual void noteOff (int note) = 0;
+        virtual void allNotesOff() { for (int k = 0; k < 128; ++k) noteOff (k); }   // stop, or the end of a loop
         virtual void render (juce::AudioBuffer<float>&, int from, int to) = 0;
         virtual void effects (juce::AudioBuffer<float>&, int) {}
         float glideK (float ms) const { return ms < 1.0f ? 1.0f : 1.0f - std::exp (-1.0f / (ms * 0.001f * (float) currentSampleRate)); }
@@ -1508,8 +1509,17 @@ private:
     void noteOff (int note) override
     {
         held.erase (std::remove (held.begin(), held.end(), note), held.end());
-        if (param ("hold") > 0.5f || windowLeft >= 0) return;   // held chords ring on until the next one
+        if (param ("hold") > 0.5f) return;   // held chords ring on until the next one
+        // a released key lets its voice fade (the next chord still picks fading voices up and glides them)
         for (auto& v : voices) if (v.note == note && v.sounding()) { v.amp.off(); v.note = -1; }
+    }
+
+    void allNotesOff() override
+    {
+        // the transport stopped, or a loop jumped back: everything lets go, held chords too
+        held.clear();
+        windowLeft = -1;
+        for (auto& v : voices) if (v.sounding()) { v.amp.off(); v.note = -1; }
     }
 
     // Minimal total movement, keeping the voices in order: choose which of the longer list pair with the shorter one.
@@ -1542,7 +1552,12 @@ private:
         std::vector<int> chord = held;
         std::sort (chord.begin(), chord.end());
         if ((int) chord.size() > maxVoices) chord.erase (chord.begin(), chord.end() - maxVoices);   // keep the top notes
-        if (chord.empty()) return;
+        if (chord.empty())
+        {
+            // every key was let go before the chord was gathered (a quick stab): let the voices fade unless holding
+            if (param ("hold") < 0.5f) for (auto& v : voices) if (v.sounding() && v.note >= 0) { v.amp.off(); v.note = -1; }
+            return;
+        }
 
         // the voices still heard (fading ones too: they come back to life and glide)
         std::vector<int> old;

@@ -1776,6 +1776,8 @@ public:
                 ctx.clearClipSelection();
                 ctx.rangeStart = ctx.rangeEnd = b;
                 ctx.rangeTracks = { h.track->id };
+                // its track becomes the selected one, so a copied part pastes back onto the same instrument
+                if (ctx.selectedTrackId != h.track->id) ctx.selectTrack (h.track->id);
                 owner.repaint();
                 return;
             }

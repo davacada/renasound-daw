@@ -580,6 +580,67 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--ribbonstuck")
+    {
+        // voices must stop: a quick stab (keys up inside the chord window), and a held chord when the transport stops
+        juce::ScopedJuceInitialiser_GUI gui;
+        const double sr = 48000;
+        for (int scenario = 0; scenario < 3; ++scenario)
+        {
+            auto fx = rs::createBuiltinFx ("ribbon");
+            fx->setPlayConfigDetails (2, 2, sr, 480); fx->prepareToPlay (sr, 480);
+            if (scenario == 2) fx->state.getParameter ("hold")->setValueNotifyingHost (1.0f);
+            fx->state.getParameter ("revmix")->setValueNotifyingHost (0.0f);
+            fx->state.getParameter ("dlymix")->setValueNotifyingHost (0.0f);
+            juce::AudioBuffer<float> b (2, 480);
+            float late = 0;
+            for (int blk = 0; blk < 600; ++blk)   // 6 s
+            {
+                juce::MidiBuffer m;
+                if (blk == 0) for (int n : { 60, 64, 67 }) m.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                if (blk == 100) for (int n : { 62, 65, 69 }) m.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                if (scenario == 0 && blk == 101) for (int n : { 60, 64, 67, 62, 65, 69 }) m.addEvent (juce::MidiMessage::noteOff (1, n), 0);   // all up 10 ms later
+                if (scenario == 1 && blk == 150) for (int n : { 60, 64, 67, 62, 65, 69 }) m.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                if (scenario == 2 && blk == 150) m.addEvent (juce::MidiMessage::allNotesOff (1), 0);   // the transport stops
+                b.clear(); fx->processBlock (b, m);
+                if (blk > 450) late = juce::jmax (late, b.getMagnitude (0, 480));
+            }
+            std::cout << (scenario == 0 ? "quick stab" : scenario == 1 ? "keys let go" : "hold chord, then stop") << ": level 4.5 s later "
+                      << juce::Decibels::gainToDecibels (late) << " dB\n";
+        }
+        return 0;
+    }
+
+    if (argc >= 2 && juce::String (argv[1]) == "--partpaste")
+    {
+        // a Ribbon chord progression; beats 4-12 copied as a part and pasted at beat 20: does the copy play like the original?
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache;
+        rs::Project project (cache);
+        project.bpm = 120;
+        auto t = project.addTrack (rs::Track::Type::Instrument);
+        auto c = project.addMidiClip (t->id, 0, 16);
+        const std::vector<std::vector<int>> prog { { 55, 58, 62, 65 }, { 51, 58, 62, 67 }, { 48, 55, 62, 63, 70 }, { 50, 54, 60, 66, 69 },
+                                                   { 55, 58, 62, 65 }, { 52, 56, 59, 63 }, { 57, 61, 64, 68 }, { 50, 57, 62, 66 } };
+        for (size_t k = 0; k < prog.size(); ++k)
+            for (int p : prog[k]) { rs::MidiNote n; n.pitch = p; n.start = k * 2.0; n.length = 2.0; n.velocity = 0.8f; c->notes.push_back (n); }
+        auto cb = rs::clipops::copyRange (project, { t->id }, 4.0, 12.0);
+        std::cout << "copied " << cb.items.size() << " clip(s), span " << cb.span;
+        for (auto& it : cb.items) std::cout << ", start " << it.clip.startBeat << " len " << it.clip.lengthBeats << " notes " << it.clip.notes.size();
+        std::cout << "\n";
+        rs::clipops::paste (project, cb, 20.0, t->id);
+        rs::AudioEngine engine (project);
+        juce::String e;
+        if (auto slot = engine.createFx ("builtin:ribbon", nullptr, e)) project.setInstrument (t->id, slot);
+        juce::AudioBuffer<float> out; juce::String err;
+        engine.renderMix (out, 0, false, {}, err);
+        const double sr = engine.getSampleRate(), spb = 0.5;
+        auto rms = [&] (double beat) { const int a0 = (int) (beat * spb * sr); return juce::Decibels::gainToDecibels (out.getRMSLevel (0, a0, (int) (0.25 * spb * sr))); };
+        std::cout << "beat   original  copy\n";
+        for (double b = 4.0; b < 12.0; b += 0.5) std::cout << b << "  " << rms (b) << "  " << rms (b + 16.0) << "\n";
+        return 0;
+    }
+
     if (argc >= 2 && juce::String (argv[1]) == "--chase")
     {
         // a chord held 8 beats, cut at beat 4 with the left half deleted: the right half must still sound from beat 4
