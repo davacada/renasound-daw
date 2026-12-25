@@ -6,6 +6,13 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.42: MIDI recording fixes, "=" back to start
+
+- **=** takes the playhead back to the start of the song (Home and Return still do too).
+- A recorded MIDI clip now starts where the playhead was, not back at the bar line.
+- No more missing keys: notes played just before the count-in ends land on the first beat, a key already held when recording starts is kept, and no note is lost while the screen updates.
+- With several instrument tracks armed, the keys record onto the one the keyboard plays; with none armed, they record onto it anyway (and RENASOUND tells you).
+
 ## What's new in 0.41: an LED spectrum beside the clock
 
 - Beside the clock, the song's sound as a 16-band LED spectrum (lows left, highs right), green to yellow to red, with peak LEDs that hang a moment and a clip light (click it to clear).

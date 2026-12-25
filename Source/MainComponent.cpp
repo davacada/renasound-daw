@@ -1480,7 +1480,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
 
         case cmdPlayPause: info.setInfo ("Play / pause", "", "Transport", 0); info.addDefaultKeypress (KP::spaceKey, 0); break;
         case cmdRecord:    info.setInfo ("Record", "", "Transport", 0);       info.addDefaultKeypress ('r', 0); break;
-        case cmdToStart:   info.setInfo ("Return to start", "", "Transport", 0); info.addDefaultKeypress (KP::homeKey, 0); info.addDefaultKeypress (KP::returnKey, 0); break;
+        case cmdToStart:   info.setInfo ("Return to start", "", "Transport", 0); info.addDefaultKeypress (KP::homeKey, 0); info.addDefaultKeypress (KP::returnKey, 0); info.addDefaultKeypress ('=', 0); break;
         case cmdToggleLoop: info.setInfo ("Loop", "", "Transport", 0); info.setTicked (project.loopEnabled); info.addDefaultKeypress ('l', 0); break;
         case cmdToggleMetronome: info.setInfo ("Metronome", "", "Transport", 0); info.setTicked (engine.metronomeOn); info.addDefaultKeypress ('c', 0); break;
 

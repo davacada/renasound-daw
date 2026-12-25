@@ -291,12 +291,20 @@ void AudioEngine::startRecording()
             if (! t->armed) continue;
             if (t->type == Track::Type::Audio && t->audioInput >= 0)
                 wanted.push_back ({ t->id, t->audioInput, t->audioInput + (t->audioInputStereo ? 1 : 0) });
-            if (t->type == Track::Type::Instrument && recordInstrumentTrackId < 0)
+            if (t->type == Track::Type::Instrument && (recordInstrumentTrackId < 0 || t->id == liveInputTrackId.load()))
             {
-                recordInstrumentTrackId = t->id;
+                recordInstrumentTrackId = t->id;   // several armed: the one the keyboard is playing wins
                 recordMidiSource = t->midiInputIndex.load();
             }
         }
+        // nothing armed at all: record the keys onto the instrument the keyboard plays
+        if (wanted.empty() && recordInstrumentTrackId < 0)
+            if (auto kt = project.findTrack (liveInputTrackId.load()); kt != nullptr && kt->type == Track::Type::Instrument)
+            {
+                recordInstrumentTrackId = kt->id;
+                recordMidiSource = kt->midiInputIndex.load();
+                if (onNotice) onNotice ("No track was armed, so the keys record onto \"" + kt->name + "\".");
+            }
     }
     if (wanted.empty() && recordInstrumentTrackId < 0)
         return;
@@ -354,6 +362,8 @@ void AudioEngine::startRecording()
         recordedNotes.clear();
         recordedNotes.reserve (4096);
         heldNoteStart.fill (-1.0);
+        for (int p = 0; p < 128; ++p)
+            if (keyboardState.isNoteOnForChannels (0xffff, p)) { heldNoteStart[(size_t) p] = recordStartBeat; heldNoteVelocity[(size_t) p] = 0.8f; }
     }
 
     // already playing: punch in right here, no count-in (the song is the count-in)
@@ -428,8 +438,11 @@ void AudioEngine::finishRecording()
 
         if (! notes.empty())
         {
-            const double startBar = std::floor (recordStartBeat / project.beatsPerBar) * project.beatsPerBar;
-            const double endBar = std::ceil (juce::jmax (endBeat, startBar + 0.01) / project.beatsPerBar) * project.beatsPerBar;
+            // the clip starts where recording started (where the playhead was), not back at the bar line
+            double lastEnd = endBeat, firstStart = recordStartBeat;
+            for (auto& n : notes) { lastEnd = juce::jmax (lastEnd, n.start + n.length); firstStart = juce::jmin (firstStart, n.start); }
+            const double startBar = firstStart;
+            const double endBar = juce::jmax (lastEnd, startBar + 0.25);
             if (auto clip = project.addMidiClip (recordInstrumentTrackId, startBar, endBar - startBar))
             {
                 const juce::ScopedLock sl (project.lock);
@@ -709,6 +722,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 
     // ---- count-in before recording ----
     bool countedIn = false;
+    const bool countingInNow = countInLeft.load() > 0;
     if (const int left0 = countInLeft.load(); left0 > 0)
     {
         if (countInBuf.getNumSamples() < numSamples) countInBuf.setSize (1, numSamples, false, false, true);
@@ -775,13 +789,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                         recPeakCount[(size_t) i] = pc + 1;
                     }
                 }
-            if (recordInstrumentTrackId >= 0)
-            {
-                const auto* src = recordMidiSource == -1 ? &liveMidi
-                                : recordMidiSource >= 0 && recordMidiSource < midiInputIds.size() ? &deviceMidi[(size_t) recordMidiSource] : nullptr;
-                if (src != nullptr) captureLiveNotes (*src, startPos, numSamples);
-            }
         }
+    }
+    // the keys: every block while recording or counting in, waiting for the lock if it must (the UI only
+    // holds it for a moment) so no note is ever lost. Notes played during the count-in land on the first beat.
+    if (recordInstrumentTrackId >= 0 && ((recording && run) || countingInNow))
+    {
+        const auto* src = recordMidiSource == -1 ? &liveMidi
+                        : recordMidiSource >= 0 && recordMidiSource < midiInputIds.size() ? &deviceMidi[(size_t) recordMidiSource] : nullptr;
+        const juce::SpinLock::ScopedLockType sl (previewLock);
+        if (src != nullptr) captureLiveNotes (*src, startPos, numSamples);
     }
 
     // The UI holds the lock only for tiny edits, so wait a moment for it (up to half a millisecond)
@@ -1381,7 +1398,8 @@ void AudioEngine::captureLiveNotes (const juce::MidiBuffer& live, double blockSt
     for (const auto meta : live)
     {
         const auto m = meta.getMessage();
-        const double beat = (blockStartSec + meta.samplePosition / sampleRate) * bps;
+        // counting in, the playhead stands still: notes played then belong to the first beat
+        const double beat = (blockStartSec + (playing.load() ? meta.samplePosition / sampleRate : 0.0)) * bps;
         const int p = m.getNoteNumber();
         if (m.isNoteOn())
         {

@@ -749,6 +749,63 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 2 && juce::String (argv[1]) == "--midirec")
+    {
+        // MIDI recording from the keyboard: from stop with a count-in, and punched in while playing
+        juce::ScopedJuceInitialiser_GUI gui;
+        for (int scenario = 0; scenario < 2; ++scenario)
+        {
+            rs::AudioCache cache;
+            rs::Project project (cache);
+            project.bpm = 120; project.countIn = 101;
+            auto t = project.addTrack (rs::Track::Type::Instrument);
+            t->armed = true;
+            rs::AudioEngine engine (project);
+            juce::String e;
+            if (auto slot = engine.createFx ("builtin:trumpet", nullptr, e)) project.setInstrument (t->id, slot);
+            engine.liveInputTrackId = t->id;
+            engine.resolveMidiInputs();
+            const double sr = engine.getSampleRate();
+            juce::AudioBuffer<float> live (2, 480);
+            double clock = 0;
+            auto run = [&] (double seconds)
+            {
+                for (int k = 0; k < (int) (seconds * sr / 480); ++k) { engine.audioDeviceIOCallbackWithContext (nullptr, 0, live.getArrayOfWritePointers(), 2, 480, {}); clock += 480 / sr; }
+            };
+            if (scenario == 0)
+            {
+                // a key pressed a little early, during the last count-in beat
+                engine.setPositionBeats (4.0); engine.startRecording(); run (1.9);
+                engine.keyboardState.noteOn (1, 55, 0.8f); run (0.3); engine.keyboardState.noteOff (1, 55, 0.0f);
+            }
+            else
+            {
+                // a key already held as record is pressed
+                engine.setPositionBeats (0); engine.play(); run (1.5);
+                engine.keyboardState.noteOn (1, 55, 0.8f); run (0.15);
+                engine.startRecording(); run (0.2); engine.keyboardState.noteOff (1, 55, 0.0f);
+            }
+            const double recAt = engine.getPositionBeats();
+            for (int n = 0; n < 4; ++n)
+            {
+                run (0.1);
+                engine.keyboardState.noteOn (1, 60 + n * 2, 0.8f); run (0.3);
+                engine.keyboardState.noteOff (1, 60 + n * 2, 0.0f);
+            }
+            run (0.4);
+            engine.stop();
+            std::cout << (scenario == 0 ? "from stop, count-in: " : "punch-in while playing: ") << "recording began at beat " << recAt << "\n";
+            for (auto& c : t->clips)
+            {
+                std::cout << "  clip at beat " << c->startBeat << ", " << c->notes.size() << " notes:";
+                for (auto& n : c->notes) std::cout << " " << n.pitch << "@" << (c->startBeat + n.start);
+                std::cout << "\n";
+            }
+            if (t->clips.empty()) std::cout << "  NO CLIP\n";
+        }
+        return 0;
+    }
+
     if (argc >= 2 && juce::String (argv[1]) == "--punchin")
     {
         // record pressed while the song plays (with a 1-bar count-in set): the take must start where the playhead was
