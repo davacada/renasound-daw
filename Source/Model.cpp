@@ -519,6 +519,7 @@ void Project::beginEdit()
         redoStack.clear();
     }
     dirty = true;
+    ++editSerial;
 }
 
 void Project::undo()
@@ -528,6 +529,7 @@ void Project::undo()
     auto state = undoStack.back();
     undoStack.pop_back();
     restoreFrom (state);
+    ++editSerial;
 }
 
 void Project::redo()
@@ -537,6 +539,7 @@ void Project::redo()
     auto state = redoStack.back();
     redoStack.pop_back();
     restoreFrom (state);
+    ++editSerial;
 }
 
 void Project::restoreFrom (const juce::String& xmlText)

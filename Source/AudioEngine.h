@@ -97,7 +97,14 @@ public:
 
     // Fired on the message thread when a recording has become a clip.
     std::function<void()> onRecordingFinished;
-    std::function<void (const juce::String&)> onNotice;   // a short message for the person (message thread)
+    std::function<void (const juce::String&)> onNotice;
+
+    // Offline analysis (Sugar): while renderMix runs, each track's audio after its effects and before its
+    // fader, every block. Unset (and costing nothing) the rest of the time; never called by the live callback.
+    std::function<void (const Track&, const juce::AudioBuffer<float>&, int numSamples, bool audible)> analysisTap;
+    bool isAnalysing() const { return analysing.load(); }
+    std::atomic<bool> analysing { false };
+    bool offlineRender = false;   // true only inside renderMix   // a short message for the person (message thread)
     std::atomic<bool> removePlaybackFromTakes { true };   // clean the song out of takes when it leaked into the input
 
     // ---- AudioIODeviceCallback ----

@@ -1,4 +1,5 @@
 #include "../Source/BleedRemover.h"
+#include "../Source/Sugar/SugarProvider.h"
 #include "../Source/UI/VuMeter.h"
 #include "FxMatch.h"
 #include "../Source/Effects.h"
@@ -746,6 +747,250 @@ int main (int argc, char** argv)
         }
         juce::File f (argv[2]); f.deleteFile();
         juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (all, os);
+        return 0;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--chain")
+    {
+        // run a stereo file through built-in effects: --chain <in.wav> <out.wav> "eq lowCut=90 highGain=2" "limiter gain=6" ...
+        juce::ScopedJuceInitialiser_GUI gui;
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (juce::File (argv[2])));
+        if (r == nullptr) { std::cerr << "can't read\n"; return 1; }
+        const double sr = r->sampleRate; const int len = (int) r->lengthInSamples;
+        juce::AudioBuffer<float> buf (2, len + (int) sr);   // a second of tail
+        buf.clear();
+        r->read (&buf, 0, len, 0, true, true);
+        if (r->numChannels == 1) buf.copyFrom (1, 0, buf, 0, 0, len);
+        std::vector<std::unique_ptr<rs::BuiltinFx>> chain;
+        for (int k = 4; k < argc; ++k)
+        {
+            juce::StringArray tok; tok.addTokens (argv[k], " ", "");
+            auto fx = rs::createBuiltinFx (tok[0]);
+            if (fx == nullptr) { std::cerr << "no fx " << tok[0] << "\n"; return 1; }
+            for (int t = 1; t < tok.size(); ++t)
+            {
+                auto* p = dynamic_cast<juce::RangedAudioParameter*> (fx->state.getParameter (tok[t].upToFirstOccurrenceOf ("=", false, false)));
+                if (p == nullptr) { std::cerr << "no param " << tok[t] << "\n"; return 1; }
+                p->setValueNotifyingHost (p->convertTo0to1 (tok[t].fromFirstOccurrenceOf ("=", false, false).getFloatValue()));
+            }
+            fx->setPlayConfigDetails (2, 2, sr, 512); fx->prepareToPlay (sr, 512);
+            chain.push_back (std::move (fx));
+        }
+        juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m;
+        for (int pos = 0; pos < buf.getNumSamples(); pos += 512)
+        {
+            const int n = juce::jmin (512, buf.getNumSamples() - pos);
+            b.setSize (2, n, false, false, true);
+            for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, buf, c, pos, n);
+            for (auto& fx : chain) fx->processBlock (b, m);
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, pos, b, c, 0, n);
+        }
+        juce::File out (argv[3]); out.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (out.createOutputStream());
+        auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        w->writeFromAudioSampleBuffer (buf, 0, len);
+        return 0;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--stemproject")
+    {
+        // a project with one audio track per WAV in a folder: --stemproject <folder> <out.renasound>
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        project.bpm = 105;
+        auto files = juce::File (argv[2]).findChildFiles (juce::File::findFiles, false, "*.wav");
+        files.sort();
+        for (auto& f : files)
+        {
+            if (f.getFileName().contains ("Mix")) continue;
+            auto t = project.addTrack (rs::Track::Type::Audio);
+            t->name = f.getFileNameWithoutExtension().fromFirstOccurrenceOf (" - ", false, false).fromFirstOccurrenceOf (" ", false, false);
+            t->volume = 0.8f;
+            project.addAudioClip (t->id, f, 0);
+        }
+        std::cout << "saved " << project.save (juce::File (argv[3])) << "\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--sugardir")
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        std::cout << rs::sugar::describeDirection (argv[2]).joinIntoString (" | ") << "\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--sugar")
+    {
+        // Sugar end to end: --sugar <folder of stems or a .renasound> [direction text]
+        // builds a session (one audio track per WAV, or the given project), analyses, proposes, validates,
+        // applies, checks A/B and undo, and writes analysis.json / instructions.json next to the input.
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        juce::File in (argv[2]);
+        if (in.isDirectory())
+        {
+            project.bpm = 105;
+            for (auto& f : in.findChildFiles (juce::File::findFiles, false, "*.wav"))
+            {
+                if (f.getFileName().contains ("Mix")) continue;
+                auto t = project.addTrack (rs::Track::Type::Audio);
+                t->name = f.getFileNameWithoutExtension().fromFirstOccurrenceOf (" - ", false, false).fromFirstOccurrenceOf (" ", false, false);
+                t->volume = 1.0f;
+                project.addAudioClip (t->id, f, 0);
+            }
+            std::sort (project.tracks.begin(), project.tracks.end(), [] (auto& x, auto& y) { return x->id < y->id; });
+            // a real-life detail: the lead's volume automated would be left alone; muted tracks stay muted
+            for (auto& t : project.tracks) if (t->name == "Audio 5") t->mute = true;
+        }
+        else if (! project.load (in)) { std::cerr << "can't load\n"; return 1; }
+        // wait for the audio files to load
+        for (int i = 0; i < 200; ++i) { bool ready = true; for (auto& t : project.tracks) for (auto& c : t->clips) ready = ready && c->audio != nullptr; if (ready) break; juce::Thread::sleep (50); }
+        std::cout << project.tracks.size() << " tracks, " << project.getEndBeat() << " beats\n";
+
+        rs::sugar::SessionAnalysis an; juce::String err;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        if (! rs::sugar::analyse (engine, project, an, [] (double) { return true; }, err)) { std::cerr << "analysis failed: " << err << "\n"; return 1; }
+        std::cout << "analysed in " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) << " s; master " << an.master.loudness << " LUFS, " << an.master.truePeakDb << " dBTP\n";
+        for (auto& t : an.tracks)
+            std::cout << "  " << t.name.paddedRight (' ', 22) << " " << juce::String (t.postLoudness, 1).paddedLeft (' ', 6) << " LUFS  active " << juce::String (t.pre.active, 2)
+                      << "  trans " << juce::String (t.pre.transientDb, 1) << "  role " << rs::sugar::roleId (t.role) << " (" << juce::String (t.roleConfidence, 2) << ") " << t.roleReasons.joinIntoString ("; ") << "\n";
+        const auto dir = in.isDirectory() ? in : in.getParentDirectory();
+        dir.getChildFile ("sugar-analysis.json").replaceWithText (juce::JSON::toString (an.toVar(), false));
+
+        rs::sugar::Settings settings;
+        if (argc >= 4) settings.direction = argv[3];
+        auto provider = rs::sugar::createLocalProvider();
+        const auto json = provider->propose (an.toJson(), juce::JSON::toString (settings.toVar()), err);
+        if (json.isEmpty()) { std::cerr << "propose failed: " << err << "\n"; return 1; }
+        dir.getChildFile ("sugar-instructions.json").replaceWithText (json);
+        juce::StringArray problems;
+        auto plan = rs::sugar::Plan::fromJson (json, problems);
+        auto v = rs::sugar::validate (plan, project, engine, settings);
+        std::cout << "plan: " << plan.summary << "\n  accepted " << v.accepted.count() << ", rejected " << v.rejected.size() << ", parse problems " << problems.size() << "\n";
+        for (auto& r : v.rejected) std::cout << "  rejected: " << r << "\n";
+        for (auto& c : v.accepted.tracks)
+            std::cout << "  " << c.trackName.paddedRight (' ', 22) << (c.volume ? " vol " + juce::String (20 * std::log10 (*c.volume / c.fromVolume), 1) + " dB" : juce::String())
+                      << (c.pan ? " pan " + juce::String (c.fromPan, 2) + " -> " + juce::String (*c.pan, 2) : juce::String()) << "  | " << c.why << "\n";
+        if (v.accepted.master.volume) std::cout << "  master " << v.accepted.master.fromVolume << " -> " << *v.accepted.master.volume << " | " << v.accepted.master.why << "\n";
+
+        // apply, A/B, undo
+        auto snapshot = [&project] { juce::String s; for (auto& t : project.tracks) s << t->volume << "/" << t->pan << ";"; return s + juce::String (project.masterVolume); };
+        const auto before = snapshot();
+        rs::sugar::Applier ap;
+        if (! ap.apply (v.accepted, project, engine, err)) { std::cerr << "apply failed: " << err << "\n"; return 1; }
+        const auto after = snapshot();
+        ap.showB (false, project); const bool aMatches = snapshot() == before;
+        ap.showB (true, project);  const bool bMatches = snapshot() == after;
+        const bool canUndo = ap.canUndo (project);
+        ap.undo (project);
+        std::cout << "A = before: " << aMatches << ", B = after: " << bMatches << ", undo offered: " << canUndo << ", undo restores: " << (snapshot() == before) << "\n";
+
+        // the mix before and after, measured the same way
+        rs::sugar::Applier ap2; ap2.apply (v.accepted, project, engine, err);
+        rs::sugar::SessionAnalysis an2;
+        rs::sugar::analyse (engine, project, an2, [] (double) { return true; }, err);
+        std::cout << "after Sugar: master " << an2.master.loudness << " LUFS, " << an2.master.truePeakDb << " dBTP\n";
+        for (size_t i = 0; i < an.tracks.size(); ++i)
+            if (std::abs (an2.tracks[i].postLoudness - an.tracks[i].postLoudness) > 0.2f)
+                std::cout << "  " << an.tracks[i].name.paddedRight (' ', 22) << juce::String (an.tracks[i].postLoudness, 1) << " -> " << juce::String (an2.tracks[i].postLoudness, 1) << " LUFS\n";
+
+        // hostile instructions are refused
+        const char* bad = R"J({"schema":"sugar.instructions/1","provider":"test","tracks":[{"trackId":99999,"volume":1},{"trackId":1,"volume":9},{"trackId":1,"pan":"left"}],
+            "effects":[{"trackId":1,"type":"plugin:/Applications/Evil.vst3"},{"trackId":1,"type":"builtin:eq","params":{"lowCut":1e9}},{"trackId":1,"type":"builtin:eq","params":{"system(rm -rf)":1}}],
+            "parameters":[{"trackId":1,"fxUid":424242,"param":"x","value":1}],"master":{"volume":-3}})J";
+        juce::StringArray badProblems;
+        auto badPlan = rs::sugar::Plan::fromJson (bad, badProblems);
+        auto bv = rs::sugar::validate (badPlan, project, engine, settings);
+        std::cout << "hostile plan: accepted " << bv.accepted.count() << ", rejected " << bv.rejected.size() << ", parse problems " << badProblems.size() << "\n";
+        for (auto& r : bv.rejected) std::cout << "  - " << r << "\n";
+        for (auto& r : badProblems) std::cout << "  ~ " << r << "\n";
+        return 0;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--instset")
+    {
+        // change parameters inside a saved instrument / effect state: --instset <type> <state-file> k=v ... (prints the new state)
+        juce::ScopedJuceInitialiser_GUI gui;
+        std::unique_ptr<juce::AudioProcessor> proc;
+        juce::AudioProcessorValueTreeState* apvts = nullptr;
+        const auto type = juce::String (argv[2]).fromFirstOccurrenceOf ("builtin:", false, false);
+        if (type == "drums") { auto d = std::make_unique<rs::DrumMachine>(); apvts = &d->state; proc = std::move (d); }
+        else if (auto f = rs::createBuiltinFx (type)) { apvts = &f->state; proc = std::move (f); }
+        if (proc == nullptr) { std::cerr << "no fx\n"; return 1; }
+        auto* fx = proc.get();
+        juce::MemoryBlock mb; mb.fromBase64Encoding (juce::File (argv[3]).loadFileAsString().trim());
+        fx->setStateInformation (mb.getData(), (int) mb.getSize());
+        for (int k = 4; k < argc; ++k)
+        {
+            const auto kv = juce::String (argv[k]);
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts->getParameter (kv.upToFirstOccurrenceOf ("=", false, false)));
+            if (p == nullptr) { std::cerr << "no param " << kv << "\n"; return 1; }
+            std::cerr << kv.upToFirstOccurrenceOf ("=", false, false) << ": " << p->getCurrentValueAsText() << " -> ";
+            p->setValueNotifyingHost (p->convertTo0to1 (kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue()));
+            std::cerr << p->getCurrentValueAsText() << "\n";
+        }
+        juce::MemoryBlock out; fx->getStateInformation (out);
+        std::cout << out.toBase64Encoding() << "\n";
+        return 0;
+    }
+
+    if (argc >= 5 && juce::String (argv[1]) == "--rendertrack")
+    {
+        // render one track of a project on its own (its effects, volume and pan): --rendertrack <project> <track name> <out.wav>
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        if (! project.load (juce::File (argv[2]))) { std::cerr << "can't load\n"; return 1; }
+        int id = -1; size_t best = 0;
+        for (auto& t : project.tracks) if (t->name == juce::String (argv[3]) && (id < 0 || t->clips.size() > best)) { id = t->id; best = t->clips.size(); }
+        if (id < 0) { std::cerr << "no track\n"; return 1; }
+        juce::AudioBuffer<float> out; juce::String err;
+        if (! engine.renderMix (out, id, false, {}, err)) { std::cerr << err << "\n"; return 1; }
+        juce::File f (argv[4]); f.deleteFile();
+        juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+        auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (engine.getSampleRate()).withNumChannels (2).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
+        std::cout << "rendered " << out.getNumSamples() / engine.getSampleRate() << " s at " << engine.getSampleRate() << "\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--loadcheck")
+    {
+        // load a project and list each track's volume and effects: --loadcheck <file.renasound>
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        std::cout << "loaded " << project.load (juce::File (argv[2])) << ", master volume " << project.masterVolume << ", master fx " << project.masterFx.size() << "\n";
+        for (auto& t : project.tracks)
+        {
+            std::cout << "  " << t->name << " vol " << t->volume << " fx:";
+            for (auto& f : t->fx) std::cout << " " << f->type << (f->processor ? "" : "(missing)");
+            std::cout << "\n";
+        }
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--fxstate")
+    {
+        // the saved state of a built-in effect with some settings: --fxstate <id> name=value ... (prints it as a project stores it)
+        juce::ScopedJuceInitialiser_GUI gui;
+        auto fx = rs::createBuiltinFx (argv[2]);
+        if (fx == nullptr) { std::cerr << "no fx\n"; return 1; }
+        for (int k = 3; k < argc; ++k)
+        {
+            const auto kv = juce::String (argv[k]);
+            const auto name = kv.upToFirstOccurrenceOf ("=", false, false);
+            const float v = kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
+            auto* p = dynamic_cast<juce::RangedAudioParameter*> (fx->state.getParameter (name));
+            if (p == nullptr) { std::cerr << "no param " << name << "\n"; return 1; }
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+        }
+        juce::MemoryBlock mb; fx->getStateInformation (mb);
+        std::cout << mb.toBase64Encoding() << "\n";
         return 0;
     }
 

@@ -1111,6 +1111,7 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         const bool audible = soloClip != 0   ? &t == soloClipTrack
                            : soloRender != 0 ? t.id == soloRender            // a stem: just this track
                                              : ! t.mute && (! anySolo || soloed (t));
+        if (offlineRender && analysisTap) analysisTap (t, t.scratch, numSamples, audible);   // Sugar, offline only
         auto left  = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f - p); };
         auto right = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f + p); };
         t.scratch.applyGainRamp (0, 0, numSamples, left (vol0, pan0), left (vol1, pan1));
@@ -1453,6 +1454,7 @@ bool AudioEngine::renderMix (juce::AudioBuffer<float>& out, int soloTrackId, boo
 
     allNotesOff();
     renderSoloTrack = soloTrackId;
+    offlineRender = true;
     const int block = 512;
     juce::MidiBuffer none;
     for (auto& t : project.tracks)
@@ -1466,10 +1468,11 @@ bool AudioEngine::renderMix (juce::AudioBuffer<float>& out, int soloTrackId, boo
         renderBlock (sub, (double) done / sampleRate, n, true, none, 0, false);
         playheadSeconds = (double) done / sampleRate;
         if (withMaster) processMaster (sub, (double) done / sampleRate, n);
-        softClip (sub, n);
+        if (! analysing.load()) softClip (sub, n);   // Sugar measures the real peaks, before the safety clipper
         if (progress && (done / block) % 64 == 0 && ! progress ((double) done / (double) total)) { cancelled = true; break; }
     }
     renderSoloTrack = 0;
+    offlineRender = false;
     allNotesOff();
     forEachProcessor ([] (juce::AudioProcessor& p) { p.reset(); p.setNonRealtime (false); });
     if (cancelled) { error = "Cancelled."; return false; }

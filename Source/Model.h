@@ -367,6 +367,8 @@ public:
     void undo();
     void redo();
     bool canUndo() const { return ! undoStack.empty(); }
+    // goes up with every edit, undo and redo: lets a tool tell whether its own change is still the last one
+    juce::uint64 editSerial = 0;
     bool canRedo() const { return ! redoStack.empty(); }
 
     // ---- files ----

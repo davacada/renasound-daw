@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.43: sugar. — the intelligent sound engine
+
+- New **Sugar** button (right after Mix down) opens Sugar, a mixing assistant in its own plugin-style window.
+- **ADD SUGAR** listens to the whole song (offline), works out which track is the lead vocal, drums, bass, backing vocals and so on, and proposes level and pan changes, each with its reason.
+- Nothing changes until you tick the changes you want and press **APPLY SELECTED** (one undo step). **A / B** compares before and after; **UNDO** takes it back.
+- **Warmth**, **Intensity** and **Space** shape the decisions; a creative direction box understands plain phrases like "vocals a bit louder, keep the ukulele".
+- Balance works now; Clean, Mix and Master are coming. Sugar runs on your computer, needs no internet, never touches recordings, effects, muted tracks or automation, and waits while you record.
+- For developers: docs/Sugar.md describes the analysis data, the instruction format and how to plug in another decision engine.
+
 ## What's new in 0.42: MIDI recording fixes, "=" back to start
 
 - **=** takes the playhead back to the start of the song (Home and Return still do too).

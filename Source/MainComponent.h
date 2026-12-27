@@ -2,6 +2,7 @@
 #include "SoundInstrument.h"
 #include "UI/TimelineView.h"
 #include "UI/VuMeter.h"
+#include "Sugar/SugarWindow.h"
 #include "UI/PianoRoll.h"
 #include "UI/ScoreView.h"
 #include "UI/PitchEditor.h"
@@ -89,6 +90,8 @@ private:
     VuMeter vuMeter { project };
     juce::Slider bpm;
     juce::TextButton mixdown { "Mix down" }, settingsButton { "Audio setup" }, updateButton { "Update" };
+    juce::TextButton sugarButton { "Sugar" };
+    std::unique_ptr<sugar::SugarWindow> sugarWindow;   // made the first time Sugar is opened
     // a square button with a painter's palette on it, next to Update
     struct PaletteButton : juce::TextButton
     {

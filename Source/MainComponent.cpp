@@ -107,7 +107,7 @@ MainComponent::MainComponent()
         timeline.repaint();
     };
 
-    for (juce::TextButton* b : { &mixdown, &settingsButton, (juce::TextButton*) &themeButton })
+    for (juce::TextButton* b : { &mixdown, &sugarButton, &settingsButton, (juce::TextButton*) &themeButton })
         addAndMakeVisible (b);
     // + Vocoder / + Sampler: a new instrument track with that device loaded and its window open
     auto addDeviceTrack = [this] (const juce::String& type, const juce::String& name, std::function<void (FxSlot&)> setup = {}) -> FxPtr
@@ -153,6 +153,13 @@ MainComponent::MainComponent()
         if (! project.tracks.empty()) devicemenus::showInstrumentMenu (ctx, project.tracks.back()->id, &timeline.addInstrumentButton);
     };
     mixdown.onClick       = [this] { exportMixdown(); };
+    sugarButton.onClick   = [this]
+    {
+        if (sugarWindow == nullptr) sugarWindow = std::make_unique<sugar::SugarWindow> (ctx);
+        else sugarWindow->show();
+    };
+    sugarButton.setTooltip ("sugar. - the intelligent sound engine: listens to your song and proposes a balanced mix");
+    sugarButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffff7eb6));
     settingsButton.onClick = [this] { showAudioSettings(); };
     themeButton.onClick = [this] { showThemes(); };
     themeButton.setTooltip ("Themes");
@@ -290,6 +297,7 @@ MainComponent::MainComponent()
 
 MainComponent::~MainComponent()
 {
+    sugarWindow.reset();   // its listening thread stops before the engine and project go
     removeKeyListener (&typing);
     deviceWindows.clear();
     pluginManager.reset();
@@ -498,6 +506,7 @@ void MainComponent::resized()
     themeButton.setBounds (bar.removeFromRight (40));     bar.removeFromRight (4);
     updateButton.setBounds (bar.removeFromRight (112));   bar.removeFromRight (2);
     settingsButton.setBounds (bar.removeFromRight (98));  bar.removeFromRight (2);
+    sugarButton.setBounds (bar.removeFromRight (62));     bar.removeFromRight (2);
     mixdown.setBounds (bar.removeFromRight (86));         bar.removeFromRight (10);
 
     // the transport shrinks a little on narrow windows
