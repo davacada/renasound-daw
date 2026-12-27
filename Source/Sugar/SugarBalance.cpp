@@ -1,4 +1,4 @@
-#include "SugarProvider.h"
+#include "SugarLocal.h"
 
 // =============================================================================
 //  sugar. — Balance: the local decision engine
@@ -16,6 +16,8 @@
 // =============================================================================
 namespace rs::sugar
 {
+using local::Direction;
+using local::readDirection;
 
 namespace
 {
@@ -42,17 +44,9 @@ namespace
     bool centreRole (Role r) { return r == Role::LeadVocal || r == Role::Kick || r == Role::Bass || r == Role::Snare; }
     bool spreadRole (Role r) { return r == Role::BackingVocal || r == Role::Harmonic || r == Role::Percussion || r == Role::HiHat; }
 
-    // ---- the creative direction, read as simple instructions ----
-    struct Direction
-    {
-        std::map<Role, float> roleDb;          // louder / quieter by kind of part
-        std::map<juce::String, float> nameDb;  // by track name (lower case)
-        juce::StringArray keep;                // leave these alone (role ids or names)
-        float space = 0, warmth = 0, punch = 0;
-        juce::StringArray heard;
-    };
+}   // namespace
 
-    Direction readDirection (const juce::String& text, const juce::StringArray& trackNames)
+Direction local::readDirection (const juce::String& text, const juce::StringArray& trackNames)
     {
         Direction d;
         auto t = " " + text.toLowerCase().replaceCharacters (",.;:!?()\n", "|||||||||") + " ";   // punctuation ends a clause
@@ -125,6 +119,8 @@ namespace
         return d;
     }
 
+namespace
+{
     float dbToGain (float db) { return std::pow (10.0f, db / 20.0f); }
     float gainToDb (float g)  { return 20.0f * std::log10 (juce::jmax (1.0e-5f, g)); }
     juce::String signedDb (float db) { return (db >= 0 ? "+" : "") + juce::String (db, 1) + " dB"; }
@@ -133,16 +129,31 @@ namespace
     class LocalProvider : public Provider
     {
     public:
-        juce::String getName() const override { return "Sugar local engine 0.1"; }
-        bool supports (Mode m) const override { return m == Mode::Balance; }
+        juce::String getName() const override { return "Sugar local engine 0.2"; }
+        bool supports (Mode m) const override { return m != Mode::Full; }   // Full Sugar is the stages one after another
         bool isLocal() const override { return true; }
 
         juce::String propose (const juce::String& analysisJson, const juce::String& settingsJson, juce::String& error) override
         {
             juce::var a, s;
-            if (juce::JSON::parse (analysisJson, a).failed() || a["schema"].toString() != "sugar.analysis/1") { error = "Sugar couldn't read the analysis."; return {}; }
+            if (juce::JSON::parse (analysisJson, a).failed() || ! a["schema"].toString().startsWith ("sugar.analysis/")) { error = "Sugar couldn't read the analysis."; return {}; }
             juce::JSON::parse (settingsJson, s);
-            if (s["mode"].toString() != "balance" && s["mode"].toString().isNotEmpty()) { error = "This mode isn't ready yet: only Balance works in Sugar 0.1."; return {}; }
+            const auto mode = s["mode"].toString();
+            if (mode == "clean" || mode == "mix" || mode == "master")
+            {
+                local::S session;
+                if (! local::parse (a, session, error)) return {};
+                const auto knobs = local::readKnobs (s, a, session);
+                Plan plan = mode == "clean" ? local::proposeClean (session, knobs) : mode == "mix" ? local::proposeMix (session, knobs) : local::proposeMaster (session, knobs);
+                plan.provider = getName();
+                plan.basedOn = session.fingerprint;
+                if (knobs.genreGuessed && mode != "clean") plan.notes.insert (0, "Genre: " + knobs.genre->name + " (guessed: " + knobs.genreReasons.joinIntoString ("; ") + ").");
+                if (! knobs.heard.isEmpty()) plan.notes.add ("Direction: " + knobs.heard.joinIntoString (", ") + ".");
+                return plan.toJson();
+            }
+            if (mode != "balance" && mode.isNotEmpty()) { error = "The local engine doesn't do \"" + mode + "\"."; return {}; }
+            juce::StringArray genreReasons;
+            const Genre& genre = s["genre"].toString().isEmpty() || s["genre"].toString() == "automatic" ? guessGenre (a, genreReasons) : genreById (s["genre"].toString());
 
             const float warmthKnob = juce::jlimit (0.0f, 1.0f, (float) (double) s.getProperty ("warmth", 0.5));
             const float intensity  = juce::jlimit (0.0f, 1.0f, (float) (double) s.getProperty ("intensity", 0.5));
@@ -183,6 +194,12 @@ namespace
             root->setProperty ("schema", "sugar.instructions/1");
             root->setProperty ("provider", getName());
             root->setProperty ("mode", "balance");
+            root->setProperty ("basedOn", a["fingerprint"].toString());
+            {
+                juce::StringArray notes;
+                notes.add ("Genre: " + genre.name + (genreReasons.isEmpty() ? juce::String() : " (guessed: " + genreReasons.joinIntoString ("; ") + ")") + ".");
+                root->setProperty ("notes", juce::var (notes));
+            }
             juce::Array<juce::var> idList, trList;
             for (auto& t : tracks)
             {
@@ -206,6 +223,7 @@ namespace
             auto offsetFor = [&] (Role r)
             {
                 float o = baseOffset (r);
+                if (auto it = genre.levelDelta.find (r); it != genre.levelDelta.end()) o += it->second;
                 if (r == Role::Kick || r == Role::Bass) o += 2.0f * w;
                 if (r == Role::HiHat) o -= 2.0f * w;
                 if (r == Role::Percussion) o -= 1.0f * w;
@@ -337,12 +355,28 @@ namespace
             }
 
             juce::String summary;
-            summary << "Balanced around " << anchorWord << ": " << levelChanges << " level and " << panChanges << " pan change" << (panChanges == 1 ? "" : "s") << ".";
+            summary << "Balanced (" << genre.name << ") around " << anchorWord << ": " << levelChanges << " level and " << panChanges << " pan change" << (panChanges == 1 ? "" : "s") << ".";
             if (skipped > 0) summary << " " << skipped << " automated fader" << (skipped == 1 ? " was" : "s were") << " left alone.";
             if (! dir.heard.isEmpty()) summary << " Direction: " << dir.heard.joinIntoString (", ") << ".";
             summary << " Track changes move the mix " << signedDb (mixChange) << "; the master evens that out.";
             root->setProperty ("summary", summary);
             return juce::JSON::toString (juce::var (root), false);
+        }
+
+        juce::String refine (const juce::String& beforeJson, const juce::String& afterJson, const juce::String& planJson,
+                             const juce::String& settingsJson, int iteration, juce::StringArray& notes, juce::String& error) override
+        {
+            juce::var b, a, st;
+            if (juce::JSON::parse (beforeJson, b).failed() || juce::JSON::parse (afterJson, a).failed()) { error = "Sugar couldn't read its measurements."; return {}; }
+            juce::JSON::parse (settingsJson, st);
+            local::S before, after;
+            if (! local::parse (b, before, error) || ! local::parse (a, after, error)) return {};
+            juce::StringArray problems;
+            Plan plan = Plan::fromJson (planJson, problems);
+            if (! problems.isEmpty()) { error = problems.joinIntoString (" "); return {}; }
+            auto knobs = local::readKnobs (st, b, before);
+            if (! local::refine (plan, before, after, knobs, iteration, notes)) return {};
+            return plan.toJson();
         }
     };
 }

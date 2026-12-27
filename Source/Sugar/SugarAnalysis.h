@@ -33,6 +33,8 @@ const char* roleId (Role);
 Role roleFromId (const juce::String&);
 const char* roleName (Role);   // for people
 
+struct Resonance { float hz = 0, excessDb = 0, persistence = 0; };
+
 struct Measure
 {
     float peakDb = -150, rmsDb = -150;          // sample peak, RMS over the active parts
@@ -47,6 +49,26 @@ struct Measure
     float transientDb = 0;                      // how much hits jump above the sound around them (median, dB)
     float onsetsPerSecond = 0;                  // how often it hits
     double kEnergy = 0;                         // mean K-weighted energy (for predicting a mix)
+
+    // ---- Sugar 0.2 ----
+    float levelP10 = -150, levelP50 = -150, levelP90 = -150, levelP99 = -150;   // 10 ms RMS of the active parts, dBFS
+    float shortTermMax = -150;                  // loudest 3 s window, LUFS
+    float loudnessRange = 0;                    // EBU-style LRA (10th..95th percentile of short-term loudness), LU
+    float dcOffsetDb = -150;                    // the larger channel's mean, dBFS
+    float noiseFloorDb = -150;                  // steady, broadband sound in the quiet parts (-150 = none found)
+    float noiseConfidence = 0;                  // 0..1: how sure Sugar is that the floor is noise (not a quiet note or a tail)
+    float snrDb = 0;                            // loud level (p90) above the noise floor
+    float sibilanceDb = -150;                   // 95th percentile of (5-10 kHz minus 0.3-4 kHz), active frames
+    float sibilanceMedianDb = -150;             // the same, median
+    float sibilantHz = 0;                       // where the sibilance peaks
+    float sibilantBandP50 = -150, sibilantBandP90 = -150;   // 5-10 kHz level, active frames (dB power)
+    float lowEdgeHz = 0, highEdgeHz = 0;        // 1 % and 99 % of the energy lie below these
+    float lowPeakHz = 0;                        // strongest frequency below 200 Hz (fundamental of a kick / bass)
+    std::vector<Resonance> resonances;          // narrow peaks that stay put while the music moves
+    float bandP50[numBands] {}, bandP90[numBands] {};   // level per band over the active frames (dB power, mono)
+    float monoLossDb[numBands] {};              // what each band loses folded to mono (0 = nothing, -3 = wide, very negative = out of phase)
+    float monoLossTotalDb = 0;
+    std::vector<float> sections;                // loudness per section (phrases of `phraseBars` bars), LUFS (-150 = silent)
 };
 
 struct TrackAnalysis
@@ -69,7 +91,23 @@ struct TrackAnalysis
     Role role = Role::Unknown;
     float roleConfidence = 0;
     juce::StringArray roleReasons;
+    bool roleSetByUser = false;
+    Role autoRole = Role::Unknown; float autoConfidence = 0; juce::StringArray autoReasons;   // Sugar's own guess, kept while the person's stands
+
+    // ---- Sugar 0.2 ----
+    struct FxInfo { int uid = 0; juce::String type, name; bool bypassed = false; bool builtin = false;
+                    std::vector<std::pair<juce::String, float>> params; };
+    std::vector<FxInfo> fx;                     // every insert, with its settings (built-in effects)
+    juce::StringArray warnings;                 // missing files, ...
 };
+
+// Things only the whole session can tell: who covers whom
+struct MaskingPair { int a = 0, b = 0; int band = 0; float fraction = 0; float levelDiffDb = 0; };
+struct KickBass { int kickId = 0, bassId = 0; float kickHz = 0, bassHz = 0, overlap = 0, bassOverKickDb = 0; bool valid = false; };
+struct VocalClarity { int vocalId = 0; float presenceToRestDb = 0; float buriedFraction = 0; float vocalToMixDb = 0; bool valid = false; };
+struct Section { double startSec = 0, endSec = 0; float loudness = -150; float bands[numBands] {}; };
+
+struct FrameStore;   // per-frame band levels of every track (kept so roles can be corrected without listening again)
 
 struct SessionAnalysis
 {
@@ -80,6 +118,17 @@ struct SessionAnalysis
     Measure master;                             // what comes out of RENASOUND
     std::vector<TrackAnalysis> tracks;
     juce::Time when;
+
+    // ---- Sugar 0.2 ----
+    juce::String fingerprint;                   // of the project as it was listened to
+    int beatsPerBar = 4, phraseBars = 4;
+    std::vector<TrackAnalysis::FxInfo> masterFx;
+    std::vector<MaskingPair> masking;
+    KickBass kickBass;
+    VocalClarity vocal;
+    std::vector<Section> sections;              // the master, phrase by phrase
+    juce::StringArray warnings;
+    std::shared_ptr<FrameStore> frames;
 
     const TrackAnalysis* find (int id) const { for (auto& t : tracks) if (t.id == id) return &t; return nullptr; }
     juce::var toVar() const;
@@ -92,5 +141,10 @@ bool analyse (AudioEngine&, Project&, SessionAnalysis& out, const std::function<
 
 // Fills in role / confidence / reasons from names, instruments and the measurements
 void identifyRoles (SessionAnalysis&);
+
+// The person's corrections: track id -> role. Applied after identification; the cross-track measurements
+// (masking, kick/bass, vocal clarity) are worked out again from the stored frames, without listening again.
+void applyRoleOverrides (SessionAnalysis&, const std::map<int, Role>&);
+void relate (SessionAnalysis&);
 
 }

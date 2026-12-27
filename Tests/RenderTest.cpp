@@ -1,5 +1,8 @@
 #include "../Source/BleedRemover.h"
 #include "../Source/Sugar/SugarProvider.h"
+#include "../Source/Sugar/SugarSandbox.h"
+#include "../Source/Sugar/SugarEvaluate.h"
+#include <thread>
 #include "../Source/UI/VuMeter.h"
 #include "FxMatch.h"
 #include "../Source/Effects.h"
@@ -815,10 +818,349 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc >= 3 && juce::String (argv[1]) == "--fxparams")
+    {
+        // list a built-in effect's parameters: --fxparams <id> [id...]
+        juce::ScopedJuceInitialiser_GUI gui;
+        for (int k = 2; k < argc; ++k)
+        {
+            auto fx = rs::createBuiltinFx (argv[k]);
+            if (fx == nullptr) { std::cout << argv[k] << ": none\n"; continue; }
+            std::cout << argv[k] << ":";
+            for (auto* p : fx->getParameters())
+                if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (p))
+                {
+                    const auto& rg = r->getNormalisableRange();
+                    std::cout << " " << r->getParameterID() << "[" << rg.start << ".." << rg.end << "=" << r->convertFrom0to1 (r->getDefaultValue()) << "]";
+                }
+            std::cout << "\n";
+        }
+        return 0;
+    }
+
     if (argc >= 3 && juce::String (argv[1]) == "--sugardir")
     {
         juce::ScopedJuceInitialiser_GUI gui;
         std::cout << rs::sugar::describeDirection (argv[2]).joinIntoString (" | ") << "\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--sugarsafety")
+    {
+        // --sugarsafety <project>: cancellation, stale proposals, project switching, hostile instructions,
+        // repeated processing, missing audio, unavailable effects
+        juce::ScopedJuceInitialiser_GUI gui;
+        int failures = 0;
+        auto check = [&failures] (bool ok, const juce::String& what) { std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n"; if (! ok) ++failures; };
+        const juce::File projFile (argv[2]);
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        if (! project.load (projFile)) { std::cerr << "can't load\n"; return 1; }
+        engine.prepareAllOffline();
+        auto provider = rs::sugar::createLocalProvider();
+        rs::sugar::Settings st; st.mode = rs::sugar::Mode::Clean;
+        const auto fp0 = rs::sugar::fingerprint (project);
+
+        // 1. cancellation half-way through, then the same sandbox still works
+        {
+            rs::sugar::Sandbox box (project, engine.getSampleRate());
+            rs::sugar::Evaluator ev (box, *provider, [] (double x, const juce::String&) { return x < 0.4; });
+            rs::sugar::EvalResult r;
+            const bool ok = ev.run (st, {}, r);
+            check (! ok && r.cancelled, "cancelled run stops and says so (" + r.error + ")");
+            check (rs::sugar::fingerprint (project) == fp0, "the project is untouched after cancelling");
+            rs::sugar::Evaluator ev2 (box, *provider, {});
+            rs::sugar::EvalResult r2;
+            const bool ran = ev2.run (st, {}, r2);
+            check (ran && ! r2.plan.empty(), "the same sandbox runs again afterwards (" + juce::String (r2.plan.count()) + " changes)");
+        }
+        // 2. missing audio and unavailable effects show up as warnings
+        rs::sugar::Sandbox box (project, engine.getSampleRate());
+        rs::sugar::Evaluator ev (box, *provider, {});
+        rs::sugar::EvalResult res;
+        check (ev.run (st, {}, res), "Clean runs on a project with a missing plugin and a deleted file");
+        const auto warnings = res.before.warnings.joinIntoString (" | ");
+        std::cout << "    warnings: " << warnings << "\n";
+        check (warnings.contains ("not available"), "the unavailable plugin is reported");
+        check (warnings.contains ("no longer on disk"), "the deleted audio file is reported");
+        bool mutedTouched = false;
+        for (auto& c : res.plan.tracks) mutedTouched |= c.trackId == 6;
+        for (auto& f : res.plan.inserts) mutedTouched |= f.trackId == 6;
+        check (! mutedTouched, "the muted track is left alone");
+
+        // 3. hostile and broken instructions
+        {
+            const juce::String fp = res.before.fingerprint;
+            const std::vector<std::pair<juce::String, juce::String>> cases {
+                { "not JSON", "{ this is not json" },
+                { "wrong schema", R"J({"schema":"sugar.instructions/9","tracks":[{"trackId":1,"volume":0.5}]})J" },
+                { "text where numbers go", R"J({"schema":"sugar.instructions/1","tracks":[{"trackId":"one","volume":"loud"}]})J" },
+                { "out of range", R"J({"schema":"sugar.instructions/1","tracks":[{"trackId":1,"volume":9},{"trackId":2,"pan":-4}]})J" },
+                { "unknown effect", R"J({"schema":"sugar.instructions/1","effects":[{"trackId":1,"type":"builtin:doesnotexist"}]})J" },
+                { "plugin insert", R"J({"schema":"sugar.instructions/1","effects":[{"trackId":1,"type":"plugin:Evil"}]})J" },
+                { "unknown parameter", R"J({"schema":"sugar.instructions/1","effects":[{"trackId":1,"type":"builtin:eq","params":{"rm -rf":1}}]})J" },
+                { "parameter on a missing effect", R"J({"schema":"sugar.instructions/1","parameters":[{"trackId":1,"fxUid":424242,"param":"gain","value":1}]})J" },
+                { "parameter on the unavailable plugin", R"J({"schema":"sugar.instructions/1","parameters":[{"trackId":3,"fxUid":9001,"param":"mix","value":1}]})J" },
+                { "muted track", R"J({"schema":"sugar.instructions/1","tracks":[{"trackId":6,"volume":0.2}]})J" },
+                { "no such track", R"J({"schema":"sugar.instructions/1","tracks":[{"trackId":777,"volume":0.2}]})J" },
+                { "for another project", R"J({"schema":"sugar.instructions/1","basedOn":"0000-other","tracks":[{"trackId":1,"volume":0.5}]})J" } };
+            for (auto& [name, json] : cases)
+            {
+                juce::StringArray problems;
+                auto plan = rs::sugar::Plan::fromJson (json, problems);
+                auto v = rs::sugar::validate (plan, project, engine, st);
+                check (v.accepted.empty() && (problems.size() + v.rejected.size()) > 0, name + ": nothing accepted (" + (problems.isEmpty() ? (v.rejected.isEmpty() ? juce::String ("?") : v.rejected[0]) : problems[0]) + ")");
+            }
+            juce::String big = R"J({"schema":"sugar.instructions/1","tracks":[)J";
+            for (int i = 0; i < 2000; ++i) big << (i ? "," : "") << R"J({"trackId":1,"volume":0.5})J";
+            big << "]}";
+            juce::StringArray problems;
+            auto plan = rs::sugar::Plan::fromJson (big, problems);
+            check ((int) plan.tracks.size() <= 512 && problems.size() > 0, "2000 instructions are cut at 512");
+            auto v = rs::sugar::validate (plan, project, engine, st);
+            check (v.accepted.tracks.size() == 1, "duplicates for one track: only the first is kept");
+            check (rs::sugar::fingerprint (project) == fp0, "nothing in the hostile set changed the project");
+        }
+
+        // 4. a proposal goes stale when the project changes, and doesn't fit another project
+        {
+            project.tracks[0]->volume *= 0.9f;
+            auto v = rs::sugar::validate (res.plan, project, engine, st);
+            check (v.accepted.empty() && v.rejected[0].contains ("different version"), "after a fader move, the old proposal is refused");
+            project.tracks[0]->volume /= 0.9f;
+            auto v2 = rs::sugar::validate (res.plan, project, engine, st);
+            check (! v2.accepted.empty(), "put back exactly, it fits again");
+            rs::AudioCache cache2; rs::Project other (cache2);
+            rs::AudioEngine engine2 (other);
+            other.load (juce::File ("/tmp/sg/StemDemo.renasound"));
+            auto v3 = rs::sugar::validate (res.plan, other, engine2, st);
+            check (v3.accepted.empty(), "the proposal is refused by a different project");
+        }
+
+        // 5. repeated processing: Clean on the cleaned project finds (almost) nothing left
+        {
+            auto v = rs::sugar::validate (res.plan, project, engine, st);
+            rs::sugar::Applier ap; juce::String err;
+            ap.apply (v.accepted, project, engine, err);
+            engine.prepareAllOffline();
+            const int first = v.accepted.count();
+            rs::sugar::Sandbox box2 (project, engine.getSampleRate());
+            rs::sugar::Evaluator ev2 (box2, *provider, {});
+            rs::sugar::EvalResult r2;
+            ev2.run (st, {}, r2);
+            int newEffects = (int) r2.plan.inserts.size();
+            std::cout << "    first Clean: " << first << " changes; second Clean on the result: " << r2.plan.count() << " changes, " << newEffects << " new effects\n";
+            for (auto& f : r2.plan.inserts) std::cout << "      + " << f.why << "\n";
+            for (auto& c : r2.plan.params) std::cout << "      ~ " << c.param << " " << c.why << "\n";
+            check (newEffects <= 1 && r2.plan.count() < first / 2, "running Clean again doesn't stack processors");
+            ap.undo (project);
+            check (rs::sugar::fingerprint (project) == fp0, "undo after all that restores the project");
+        }
+        std::cout << (failures == 0 ? "all safety checks passed\n" : juce::String (failures) + " FAILED\n");
+        return failures == 0 ? 0 : 1;
+    }
+
+    if (argc >= 4 && juce::String (argv[1]) == "--sugar2")
+    {
+        // --sugar2 <project> <balance|clean|mix|master|full> [genre] [target] [outdir] [direction]
+        // the whole Sugar 0.2 pipeline, headless: sandbox evaluation, then apply to the real project, A/B, undo
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        if (! project.load (juce::File (argv[2]))) { std::cerr << "can't load\n"; return 1; }
+        engine.prepareAllOffline();
+        const juce::String modeS (argv[3]);
+        rs::sugar::Settings st;
+        st.mode = modeS == "clean" ? rs::sugar::Mode::Clean : modeS == "mix" ? rs::sugar::Mode::Mix : modeS == "master" ? rs::sugar::Mode::Master
+                : modeS == "full" ? rs::sugar::Mode::Full : rs::sugar::Mode::Balance;
+        if (argc >= 5) st.genre = argv[4];
+        if (argc >= 6) st.masterTarget = argv[5];
+        const juce::File outDir (argc >= 7 ? juce::File (argv[6]) : juce::File ("/tmp/sugar2"));
+        outDir.createDirectory();
+        if (argc >= 8) st.direction = argv[7];
+        const auto fp0 = rs::sugar::fingerprint (project);
+        auto provider = rs::sugar::createLocalProvider();
+        rs::sugar::Sandbox box (project, engine.getSampleRate());
+        int lastPct = -10;
+        rs::sugar::Evaluator ev (box, *provider, [&lastPct] (double x, const juce::String& what)
+        {
+            const int pct = (int) (x * 100);
+            if (pct >= lastPct + 10) { lastPct = pct; std::cout << "  [" << pct << "%] " << what << "\n" << std::flush; }
+            return true;
+        });
+        rs::sugar::EvalResult res;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        if (! ev.run (st, {}, res)) { std::cerr << "failed: " << res.error << "\n"; return 1; }
+        std::cout << "evaluated in " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) << " s\n";
+        std::cout << "summary: " << res.plan.summary << "\n";
+        for (auto& sl : res.stages)
+        {
+            std::cout << "stage " << rs::sugar::modeId (sl.mode) << ": " << sl.rounds << " round(s), master " << juce::String (sl.lufs, 1) << " LUFS " << juce::String (sl.truePeak, 1) << " dBTP\n";
+            for (auto& n : sl.notes) std::cout << "    " << n << "\n";
+        }
+        for (auto& n : res.plan.notes) std::cout << "  note: " << n << "\n";
+        for (auto& r : res.rejected) std::cout << "  rejected: " << r << "\n";
+        for (auto& c : res.plan.tracks) std::cout << "  track " << c.trackId << (c.volume ? " vol " + juce::String (*c.volume, 3) : juce::String()) << (c.pan ? " pan " + juce::String (*c.pan, 2) : juce::String()) << " | " << c.why << "\n";
+        for (auto& f : res.plan.inserts)
+        {
+            std::cout << "  + " << f.trackId << " " << f.type << " @" << f.position << " {";
+            for (auto& kv : f.params) std::cout << kv.first << "=" << juce::String (kv.second, 2) << " ";
+            std::cout << "} | " << f.why << "\n";
+        }
+        for (auto& c : res.plan.params) std::cout << "  ~ " << c.trackId << " fx" << c.fxUid << "." << c.param << "=" << c.value << " | " << c.why << "\n";
+        if (res.plan.master.volume) std::cout << "  master volume " << *res.plan.master.volume << " | " << res.plan.master.why << "\n";
+        auto show = [] (const char* label, const rs::sugar::SessionAnalysis& a)
+        {
+            auto& m = a.master;
+            std::cout << label << " " << juce::String (m.loudness, 2) << " LUFS, TP " << juce::String (m.truePeakDb, 2) << ", LRA " << juce::String (m.loudnessRange, 1)
+                      << ", crest " << juce::String (m.crestDb, 1) << ", corr " << juce::String (m.correlation, 2) << ", mono " << juce::String (m.monoLossTotalDb, 2)
+                      << (a.vocal.valid ? ", vocal " + juce::String (a.vocal.presenceToRestDb, 1) + " dB" : juce::String())
+                      << (a.kickBass.valid ? ", kick/bass " + juce::String (a.kickBass.overlap, 2) : juce::String()) << ", masking " << (int) a.masking.size() << "\n  bands";
+            for (int b = 0; b < rs::sugar::numBands; ++b) std::cout << " " << juce::String (m.bands[b], 1);
+            std::cout << "\n";
+        };
+        show ("before:", res.before);
+        show ("after: ", res.after);
+        for (auto& t : res.before.tracks)
+            if (auto* a = res.after.find (t.id); a != nullptr && std::abs (a->postLoudness - t.postLoudness) > 0.05f)
+                std::cout << "  " << t.name.paddedRight (' ', 18) << juce::String (t.postLoudness, 1) << " -> " << juce::String (a->postLoudness, 1) << " LUFS\n";
+        std::cout << "real project untouched during evaluation: " << (rs::sugar::fingerprint (project) == fp0 ? "yes" : "NO") << "\n";
+        outDir.getChildFile ("analysis.json").replaceWithText (res.before.toJson());
+        outDir.getChildFile ("instructions.json").replaceWithText (res.plan.toJson());
+        outDir.getChildFile ("evaluation.json").replaceWithText (juce::JSON::toString (res.toEvaluationVar (st), false));
+
+        // apply to the real project, render it, and compare with what the sandbox measured
+        auto v = rs::sugar::validate (res.plan, project, engine, st);
+        std::cout << "validated against the real project: " << v.accepted.count() << " of " << res.plan.count() << " (" << v.rejected.size() << " rejected)\n";
+        for (auto& r : v.rejected) std::cout << "  rejected: " << r << "\n";
+        rs::sugar::Applier ap; juce::String err;
+        if (! ap.apply (v.accepted, project, engine, err)) { std::cerr << "apply failed: " << err << "\n"; return 1; }
+        engine.prepareAllOffline();
+        auto renderMeasure = [&] (const char* label, const juce::String& wavName)
+        {
+            rs::sugar::SessionAnalysis a; juce::String e;
+            rs::sugar::Sandbox b2 (project, engine.getSampleRate());
+            juce::AudioBuffer<float> mix;
+            b2.getEngine().analysing = true;   // the true peaks as they are (no safety clipper), like Sugar measures
+            b2.getEngine().renderMix (mix, 0, true, {}, e);
+            b2.getEngine().analysing = false;
+            if (wavName.isNotEmpty())
+            {
+                auto f = outDir.getChildFile (wavName); f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                if (auto* w = wav.createWriterFor (os.get(), engine.getSampleRate(), 2, 32, {}, 0)) { os.release(); std::unique_ptr<juce::AudioFormatWriter> wr (w); wr->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples()); }
+            }
+            rs::sugar::analyse (b2.getEngine(), b2.getProject(), a, {}, e);
+            std::cout << label << " " << juce::String (a.master.loudness, 2) << " LUFS, TP " << juce::String (a.master.truePeakDb, 2) << "\n";
+            return a.master.loudness;
+        };
+        const float applied = renderMeasure ("real project with the plan (B):", "after.wav");
+        std::cout << "  matches the sandbox's measurement: " << (std::abs (applied - res.after.master.loudness) < 0.1f ? "yes" : "NO") << "\n";
+        ap.showB (false, project);
+        const float a = renderMeasure ("A (switched back):", "before.wav");
+        std::cout << "  A matches before: " << (std::abs (a - res.before.master.loudness) < 0.1f ? "yes" : "NO") << "\n";
+        ap.showB (true, project);
+        std::cout << "undo offered: " << (ap.canUndo (project) ? "yes" : "no");
+        ap.undo (project);
+        std::cout << ", restores the project exactly: " << (rs::sugar::fingerprint (project) == fp0 ? "yes" : "NO") << "\n";
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--sugaran")
+    {
+        // --sugaran <project> [out.json]: Sugar 0.2's analysis, done in the sandbox, printed
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        if (! project.load (juce::File (argv[2]))) { std::cerr << "can't load\n"; return 1; }
+        rs::sugar::Sandbox box (project, engine.getSampleRate());
+        rs::sugar::SessionAnalysis an; juce::String err;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        if (! rs::sugar::analyse (box.getEngine(), box.getProject(), an, {}, err)) { std::cerr << err << "\n"; return 1; }
+        std::cout << "analysed in " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) << " s\n";
+        auto& m = an.master;
+        std::cout << "master " << m.loudness << " LUFS, TP " << m.truePeakDb << ", LRA " << m.loudnessRange << ", stMax " << m.shortTermMax << ", corr " << m.correlation
+                  << ", mono loss " << m.monoLossTotalDb << " dB\n";
+        for (auto& t : an.tracks)
+        {
+            auto& p = t.pre;
+            std::cout << "  " << t.name.paddedRight (' ', 18) << rs::sugar::roleId (t.role) << " | lvl p50 " << juce::String (p.levelP50, 1) << " p90 " << juce::String (p.levelP90, 1)
+                      << " | low " << (int) p.lowEdgeHz << "Hz pk " << (int) p.lowPeakHz << " | sib " << juce::String (p.sibilanceDb, 1) << "@" << (int) p.sibilantHz
+                      << " | noise " << juce::String (p.noiseFloorDb, 1) << " snr " << juce::String (p.snrDb, 1) << " c" << juce::String (p.noiseConfidence, 2)
+                      << " | dc " << juce::String (p.dcOffsetDb, 0) << " | res";
+            for (auto& r : p.resonances) std::cout << " " << (int) r.hz << "(+" << juce::String (r.excessDb, 1) << "," << juce::String (r.persistence, 2) << ")";
+            std::cout << " | mono " << juce::String (p.monoLossTotalDb, 1) << "\n";
+        }
+        auto name = [&] (int id) { auto* t = an.find (id); return t ? t->name : juce::String (id); };
+        for (auto& mk : an.masking) std::cout << "  masking " << name (mk.a) << " / " << name (mk.b) << " in " << rs::sugar::bandName (mk.band) << ": " << juce::String (mk.fraction * 100, 0) << "% (" << juce::String (mk.levelDiffDb, 1) << " dB)\n";
+        if (an.kickBass.valid) std::cout << "  kick/bass " << name (an.kickBass.kickId) << " " << (int) an.kickBass.kickHz << " Hz / " << name (an.kickBass.bassId) << " " << (int) an.kickBass.bassHz << " Hz: overlap " << an.kickBass.overlap << ", bass over kick " << an.kickBass.bassOverKickDb << " dB\n";
+        if (an.vocal.valid) std::cout << "  vocal " << name (an.vocal.vocalId) << ": presence vs rest " << an.vocal.presenceToRestDb << " dB, buried " << an.vocal.buriedFraction << ", to mix " << an.vocal.vocalToMixDb << "\n";
+        std::cout << "  sections:"; for (auto& sct : an.sections) std::cout << " " << juce::String (sct.loudness, 1); std::cout << "\n";
+        for (auto& w : an.warnings) std::cout << "  warning: " << w << "\n";
+        if (argc >= 4) juce::File (argv[3]).replaceWithText (an.toJson());
+        return 0;
+    }
+
+    if (argc >= 3 && juce::String (argv[1]) == "--sandbox")
+    {
+        // --sandbox <project>: the sandbox copy must sound exactly like the real project, and rendering it must
+        // leave the real project untouched (and unlocked: the live callback keeps playing meanwhile)
+        juce::ScopedJuceInitialiser_GUI gui;
+        rs::AudioCache cache; rs::Project project (cache);
+        rs::AudioEngine engine (project);
+        if (! project.load (juce::File (argv[2]))) { std::cerr << "can't load\n"; return 1; }
+        if (argc >= 4 && juce::String (argv[3]) == "withfx")
+        {
+            // instruments and effects with tails and state: a Ribbon chord part, a drum machine, reverb, delay, compressor
+            juce::String e;
+            auto t = project.addTrack (rs::Track::Type::Instrument);
+            auto c = project.addMidiClip (t->id, 0, 32);
+            for (int k = 0; k < 8; ++k) for (int pch : { 60, 64, 67 }) { rs::MidiNote n; n.pitch = pch + (k % 2) * 2; n.start = k * 4.0; n.length = 3.5; n.velocity = 0.8f; c->notes.push_back (n); }
+            juce::StringArray only; if (auto* env = std::getenv ("SB_FX")) only.addTokens (env, ",", "");
+            auto want = [&only] (const char* id) { return only.isEmpty() || only.contains (juce::String (id).fromFirstOccurrenceOf (":", false, false)); };
+            if (auto slot = engine.createFx (want ("builtin:ribbon") ? "builtin:ribbon" : "builtin:synth", nullptr, e)) project.setInstrument (t->id, slot);
+            for (auto* id : { "builtin:reverb", "builtin:delay", "builtin:chorus" }) if (want (id)) if (auto slot = engine.createFx (id, nullptr, e)) project.addFx (t->id, slot);
+            for (auto* id : { "builtin:compressor", "builtin:punch" }) if (want (id)) if (auto slot = engine.createFx (id, nullptr, e)) project.addFx (project.tracks.front()->id, slot);
+            if (want ("builtin:buscomp")) if (auto slot = engine.createFx ("builtin:buscomp", nullptr, e)) project.addFx (-1, slot);
+        }
+        engine.prepareAllOffline();
+        const auto fpBefore = rs::sugar::fingerprint (project);
+        juce::AudioBuffer<float> a, b; juce::String err;
+        auto t0 = juce::Time::getMillisecondCounterHiRes();
+        if (! engine.renderMix (a, 0, true, {}, err)) { std::cerr << err << "\n"; return 1; }
+        std::cout << "live render " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) << " s\n";
+        if (std::getenv ("SB_TWICE"))
+        {
+            juce::AudioBuffer<float> a2; engine.renderMix (a2, 0, true, {}, err);
+            double d = 0; for (int c = 0; c < 2; ++c) for (int i = 0; i < juce::jmin (a.getNumSamples(), a2.getNumSamples()); ++i) d = juce::jmax (d, (double) std::abs (a.getSample (c, i) - a2.getSample (c, i)));
+            std::cout << "the real project rendered twice differs by " << juce::Decibels::gainToDecibels (d, -200.0) << " dBFS\n";
+        }
+        t0 = juce::Time::getMillisecondCounterHiRes();
+        rs::sugar::Sandbox box (project, engine.getSampleRate());
+        std::cout << "sandbox built in " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 2) << " s\n";
+        // while the sandbox renders on another thread, the live project's lock must stay free
+        std::atomic<bool> done { false }; int lockChecks = 0, lockBusy = 0;
+        std::thread th ([&] { box.getEngine().renderMix (b, 0, true, {}, err); done = true; });
+        while (! done) { ++lockChecks; if (! project.lock.tryEnter()) ++lockBusy; else project.lock.exit(); juce::Thread::sleep (5); }
+        th.join();
+        double maxDiff = 0, peak = 0;
+        const int n = juce::jmin (a.getNumSamples(), b.getNumSamples());
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < n; ++i) { maxDiff = juce::jmax (maxDiff, (double) std::abs (a.getSample (c, i) - b.getSample (c, i))); peak = juce::jmax (peak, (double) std::abs (a.getSample (c, i))); }
+        std::cout << "lengths " << a.getNumSamples() << " / " << b.getNumSamples() << ", largest difference " << juce::Decibels::gainToDecibels (maxDiff, -200.0)
+                  << " dBFS (peak " << juce::Decibels::gainToDecibels (peak) << ")\n";
+        std::cout << "level: real " << juce::Decibels::gainToDecibels (a.getRMSLevel (0, 0, a.getNumSamples())) << " dB, sandbox " << juce::Decibels::gainToDecibels (b.getRMSLevel (0, 0, b.getNumSamples())) << " dB RMS\n";
+        std::cout << "live lock busy " << lockBusy << " of " << lockChecks << " checks while the sandbox rendered\n";
+        // a trial: change the copy, then reset it
+        {
+            auto& p = box.getProject();
+            for (auto& t : p.tracks) t->volume *= 0.5f;
+            juce::String e2;
+            if (! p.tracks.empty()) if (auto s = box.getEngine().createFx ("builtin:eq", nullptr, e2)) p.addFx (p.tracks.front()->id, s);
+            box.reset();
+        }
+        std::cout << "sandbox reset matches the real project: " << (rs::sugar::fingerprint (box.getProject()) == fpBefore ? "yes" : "NO") << "\n";
+        std::cout << "real project untouched: " << (rs::sugar::fingerprint (project) == fpBefore ? "yes" : "NO") << "\n";
         return 0;
     }
 

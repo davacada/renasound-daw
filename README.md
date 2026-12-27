@@ -6,6 +6,21 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.44: Sugar 0.2 — Clean, Mix, Master and Full Sugar
+
+- **Every Sugar mode works now:** Balance, **Clean** (rumble, DC, mud, harsh resonances, sibilance, noise on vocals, uneven vocal level), **Mix** (kick/bass separation, masking, vocal clarity, compression, transients, width, reverb, delay) and **Master** (tone, glue, true-peak limiting to a loudness target).
+- **Full Sugar** runs Clean, Balance, Mix and Master in one go and gives you one proposal and one undo step.
+- **Sugar tries before it proposes.** It copies your project into a private sandbox, applies its idea there, measures the result and improves it (up to 5 rounds). Your project keeps playing and is never touched until you apply.
+- **Genres** (Automatic, Latin / Cumbia, Reggaeton, Pop, Electronic, Hip-hop, Rock, Jazz, Folk / Acoustic, Cinematic, Custom) set the starting point. **Loudness targets:**
+  - Dynamic −16, Streaming −14, Balanced −12, Modern −10 or Loud −8 LUFS, or your own;
+  - a true-peak ceiling (−1 dBTP by default);
+  - Sugar stops short of a target, and says why, rather than flatten your song.
+- **PARTS** shows what Sugar thinks each track is, and you can correct it. **BEFORE / AFTER** shows loudness, true peak, dynamics, stereo and the energy per band.
+- **MATCH LOUDNESS** plays A and B at the same level, so you hear the difference, not the volume. It only affects what you hear.
+- **Import and export** Sugar's analysis, proposals and evaluations as JSON (you choose where).
+- A proposal for a project that has changed since can't be applied.
+- The **Limiter** has a new **True Peak** switch (off on your existing projects, so they sound the same).
+
 ## What's new in 0.43: sugar. — the intelligent sound engine
 
 - New **Sugar** button (right after Mix down) opens Sugar, a mixing assistant in its own plugin-style window.

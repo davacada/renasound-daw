@@ -1,13 +1,14 @@
 #include "SugarPlan.h"
 #include "../AudioEngine.h"
 #include "../Effects.h"
+#include "SugarSandbox.h"
 
 namespace rs::sugar
 {
 
 const char* modeId (Mode m)
 {
-    switch (m) { case Mode::Clean: return "clean"; case Mode::Mix: return "mix"; case Mode::Master: return "master"; default: return "balance"; }
+    switch (m) { case Mode::Clean: return "clean"; case Mode::Mix: return "mix"; case Mode::Master: return "master"; case Mode::Full: return "full"; default: return "balance"; }
 }
 
 juce::var Settings::toVar() const
@@ -19,6 +20,11 @@ juce::var Settings::toVar() const
     o->setProperty ("space", space);
     o->setProperty ("direction", direction);
     o->setProperty ("allowAutomatedChanges", allowAutomatedChanges);
+    o->setProperty ("genre", genre);
+    o->setProperty ("masterTarget", masterTarget);
+    o->setProperty ("customLufs", customLufs);
+    o->setProperty ("ceilingDbtp", ceilingDbtp);
+    o->setProperty ("iterations", iterations);
     return juce::var (o);
 }
 
@@ -65,6 +71,19 @@ juce::var Plan::toVar() const
     root->setProperty ("provider", provider);
     root->setProperty ("mode", modeId (mode));
     root->setProperty ("summary", summary);
+    if (basedOn.isNotEmpty()) root->setProperty ("basedOn", basedOn);
+    if (! notes.isEmpty()) root->setProperty ("notes", juce::var (notes));
+    if (intentSet || targetCapped)
+    {
+        // evaluation state, so a provider can pick up where its last round left off (optional; anything may ignore it)
+        auto* st = new juce::DynamicObject();
+        auto* in = new juce::DynamicObject();
+        for (auto& [id, db] : intentDb) in->setProperty (juce::String (id), db);
+        st->setProperty ("intentDb", juce::var (in));
+        st->setProperty ("intentSet", intentSet);
+        st->setProperty ("targetCapped", targetCapped);
+        root->setProperty ("state", juce::var (st));
+    }
     juce::Array<juce::var> ids, tr, ins, par;
     for (auto& r : identification)
     {
@@ -121,7 +140,21 @@ Plan Plan::fromVar (const juce::var& v, juce::StringArray& problems)
     p.provider = clean (v["provider"]);
     p.summary = clean (v["summary"]);
     const auto m = v["mode"].toString();
-    p.mode = m == "clean" ? Mode::Clean : m == "mix" ? Mode::Mix : m == "master" ? Mode::Master : Mode::Balance;
+    p.mode = m == "clean" ? Mode::Clean : m == "mix" ? Mode::Mix : m == "master" ? Mode::Master : m == "full" ? Mode::Full : Mode::Balance;
+    p.basedOn = v["basedOn"].toString().substring (0, 64);
+    if (auto* n = v["notes"].getArray()) for (auto& x : *n) if (p.notes.size() < 32) p.notes.add (clean (x));
+    if (auto st = v["state"]; st.isObject())
+    {
+        if (auto* in = st["intentDb"].getDynamicObject())
+            for (auto& kv : in->getProperties())
+            {
+                float x = 0;
+                if (kv.name.toString().containsOnly ("-0123456789") && number (kv.value, x) && std::abs (x) <= 48.0f && p.intentDb.size() < 512)
+                    p.intentDb[kv.name.toString().getIntValue()] = x;
+            }
+        p.intentSet = (bool) st["intentSet"];
+        p.targetCapped = (bool) st["targetCapped"];
+    }
     int budget = maxInstructions;
 
     if (auto* a = v["identification"].getArray())
@@ -224,7 +257,15 @@ Validation validate (const Plan& plan, Project& project, const AudioEngine& engi
     Validation v;
     v.accepted.provider = plan.provider; v.accepted.summary = plan.summary; v.accepted.mode = plan.mode;
     v.accepted.identification = plan.identification;
+    v.accepted.notes = plan.notes;
+    v.accepted.basedOn = plan.basedOn;
     if (engine.isRecording()) { v.rejected.add ("RENASOUND is recording: nothing can be changed now."); return v; }
+    if (plan.basedOn.isNotEmpty() && plan.basedOn != fingerprint (project))
+    {
+        v.rejected.add ("These instructions were made for a different version of this project (it has changed since Sugar listened, "
+                        "or they belong to another project). Nothing was applied: let Sugar listen again.");
+        return v;
+    }
 
     const juce::ScopedLock sl (project.lock);
     std::set<int> seenTracks;
@@ -255,8 +296,10 @@ Validation validate (const Plan& plan, Project& project, const AudioEngine& engi
         v.accepted.tracks.push_back (c);
     }
 
+    std::map<int, int> insertsPerTrack;
     for (auto f : plan.inserts)
     {
+        if (++insertsPerTrack[f.trackId] > (f.trackId == -1 ? 6 : 5)) { v.rejected.add ("Too many new effects for one " + juce::String (f.trackId == -1 ? "master" : "track") + " in one go: " + f.type + " was left out."); continue; }
         if (! knownBuiltinEffect (f.type)) { v.rejected.add ("Effect \"" + f.type + "\" isn't a RENASOUND built-in effect: only those can be added."); continue; }
         auto* chain = project.getFxChain (f.trackId);
         auto t = f.trackId == -1 ? TrackPtr() : project.findTrack (f.trackId);
@@ -280,8 +323,10 @@ Validation validate (const Plan& plan, Project& project, const AudioEngine& engi
         v.accepted.inserts.push_back (f);
     }
 
+    std::set<std::pair<int, juce::String>> seenParams;
     for (auto c : plan.params)
     {
+        if (! seenParams.insert ({ c.fxUid, c.param }).second) { v.rejected.add ("Parameter " + c.param + " of effect " + juce::String (c.fxUid) + " was changed twice; the first was kept."); continue; }
         auto t = c.trackId == -1 ? TrackPtr() : project.findTrack (c.trackId);
         auto* chain = project.getFxChain (c.trackId);
         if (chain == nullptr || (c.trackId != -1 && t == nullptr)) { v.rejected.add ("No track " + juce::String (c.trackId) + " for a parameter change."); continue; }
@@ -326,6 +371,7 @@ bool Applier::apply (const Plan& plan, Project& project, AudioEngine& engine, ju
     if (engine.isRecording()) { error = "RENASOUND is recording: Sugar will wait."; return false; }
     if (plan.empty()) { error = "Nothing to apply."; return false; }
     items.clear();
+    insertedUids.assign (plan.inserts.size(), 0);
     project.beginEdit();   // one undo step for everything Sugar does
 
     // effects are made outside the lock (making one can take a moment)
@@ -369,6 +415,7 @@ bool Applier::apply (const Plan& plan, Project& project, AudioEngine& engine, ju
     }
     for (auto& m : made)
     {
+        insertedUids[(size_t) (m.ins - plan.inserts.data())] = m.slot->uid;
         project.addFx (m.ins->trackId, m.slot, m.ins->position);
         items.push_back ({ Item::Insert, m.ins->trackId, m.slot->uid, {}, 0.0f, 1.0f });
     }

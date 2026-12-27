@@ -622,15 +622,29 @@ public:
         l.add (floatParam ("gain", "Gain", Range (0, 24), 0, "dB"));
         l.add (floatParam ("ceiling", "Ceiling", Range (-12, 0), -0.3f, "dB"));
         l.add (floatParam ("release", "Release", skewed (5, 1000, 80), 60, "ms"));
+        // true peak: also watches the peaks between samples (4x oversampled), so a converter or a lossy
+        // encoder doesn't go over the ceiling. Off by default: projects made before it sound the same.
+        l.add (floatParam ("truepeak", "True Peak", Range (0, 1, 1), 0, ""));
         return l;
     }
     static constexpr int look = 64;   // samples of look-ahead (~1.3 ms)
+    static constexpr int tpTaps = 16;
     void prepareToPlay (double sr, int) override
     {
         currentSampleRate = sr;
         setLatencySamples (look);
         for (auto& d : dl) d.assign (look + 1, 0.0f);
         pos = 0; env = 1; peakWin.assign (look + 1, 0.0f);
+        for (auto& h : hist) h.fill (0.0f);
+        // windowed-sinc interpolators for the points 1/4, 2/4 and 3/4 of the way between two samples
+        for (int ph = 0; ph < 3; ++ph)
+            for (int k = 0; k < tpTaps; ++k)
+            {
+                const double x = (k - tpTaps / 2 + 1) - (ph + 1) / 4.0;
+                const double sinc = std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x);
+                const double w = 0.5 + 0.5 * std::cos (juce::MathConstants<double>::pi * x / (tpTaps / 2 + 0.5));
+                tpCoef[(size_t) ph][(size_t) k] = (float) (sinc * w);
+            }
     }
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
@@ -638,13 +652,28 @@ public:
         juce::ScopedNoDenormals nd;
         const int n = b.getNumSamples(), chans = juce::jmin (2, b.getNumChannels());
         measureIn (b);
-        const float gain = juce::Decibels::decibelsToGain (param ("gain")), ceil = juce::Decibels::decibelsToGain (param ("ceiling"));
+        const bool truePeak = param ("truepeak") > 0.5f;
+        // in true-peak mode a sliver of margin (0.15 dB) for what the interpolator can't see
+        const float gain = juce::Decibels::decibelsToGain (param ("gain")), ceil = juce::Decibels::decibelsToGain (param ("ceiling") - (truePeak ? 0.15f : 0.0f));
         const float rel = (float) std::exp (-1.0 / (param ("release") * 0.001 * currentSampleRate));
         float minG = 1;
         for (int i = 0; i < n; ++i)
         {
             float pk = 0;
             for (int c = 0; c < chans; ++c) pk = juce::jmax (pk, std::abs (b.getSample (c, i) * gain));
+            if (truePeak)
+                for (int c = 0; c < chans; ++c)
+                {
+                    auto& h = hist[(size_t) c];
+                    std::memmove (h.data(), h.data() + 1, sizeof (float) * (tpTaps - 1));
+                    h[tpTaps - 1] = b.getSample (c, i) * gain;
+                    for (int ph = 0; ph < 3; ++ph)
+                    {
+                        float s = 0;
+                        for (int k = 0; k < tpTaps; ++k) s += tpCoef[(size_t) ph][(size_t) k] * h[(size_t) k];
+                        pk = juce::jmax (pk, std::abs (s));   // between samples (a few samples back: well inside the look-ahead)
+                    }
+                }
             peakWin[(size_t) pos] = pk;
             float winMax = 0;
             for (auto v : peakWin) winMax = juce::jmax (winMax, v);   // the loudest sample about to arrive
@@ -671,6 +700,8 @@ private:
     std::vector<float> peakWin;
     int pos = 0;
     float env = 1;
+    std::array<std::array<float, tpTaps>, 2> hist {};
+    std::array<std::array<float, tpTaps>, 3> tpCoef {};
 };
 
 class LimiterFace : public EffectFace

@@ -26,9 +26,19 @@ public:
     // analysisJson: "sugar.analysis/1"; settingsJson: Settings::toVar(). Returns "sugar.instructions/1" JSON,
     // or an empty string and an error.
     virtual juce::String propose (const juce::String& analysisJson, const juce::String& settingsJson, juce::String& error) = 0;
+
+    // Evaluation (optional): Sugar applied `planJson` in its sandbox and measured the result (`afterJson`, against
+    // `beforeJson`). Return a better "sugar.instructions/1", or an empty string when the plan is as good as it gets.
+    // Lines for the person go into `notes`. Same thread rules as propose().
+    virtual juce::String refine (const juce::String& beforeJson, const juce::String& afterJson, const juce::String& planJson,
+                                 const juce::String& settingsJson, int iteration, juce::StringArray& notes, juce::String& error)
+    {
+        juce::ignoreUnused (beforeJson, afterJson, planJson, settingsJson, iteration, notes, error);
+        return {};
+    }
 };
 
-// Sugar 0.1's built-in engine: Balance (gain staging, volume, panning). Works offline.
+// The built-in engine: Balance, Clean, Mix and Master, with evaluation. Works offline, no account, no network.
 std::unique_ptr<Provider> createLocalProvider();
 
 // What the local engine understood from the creative direction text (shown back to the person)

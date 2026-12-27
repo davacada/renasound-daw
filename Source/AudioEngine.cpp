@@ -134,8 +134,44 @@ AudioEngine::AudioEngine (Project& p) : project (p)
     deviceManager.addAudioCallback (this);
 }
 
+AudioEngine::AudioEngine (Project& p, Offline o) : project (p), offline (true)
+{
+    project.onTrackCreated = [this] (Track& t) { if (t.synth) t.synth->prepare (sampleRate); };
+    project.createFx = [this] (const juce::String& type, const juce::PluginDescription* d, juce::String& err) { return createFx (type, d, err); };
+    sampleRate = o.sampleRate;
+    blockSize = 512;
+    maxBlock = 1024;
+    master.setSize (2, blockSize * 2);
+    fxTemp.setSize (8, maxBlock);
+    silence.calloc (16384);
+    inputPos.fill (-1);
+}
+
+void AudioEngine::prepareAllOffline()
+{
+    const juce::ScopedLock sl (project.lock);
+    for (auto& t : project.tracks)
+    {
+        t->scratch.setSize (2, maxBlock);
+        t->inScratch.setSize (2, maxBlock);
+        if (t->synth) t->synth->prepare (sampleRate);
+        if (t->instrument && t->instrument->processor) prepareProcessor (*t->instrument->processor);
+        for (auto& f : t->fx) if (f->processor) prepareProcessor (*f->processor);
+    }
+    for (auto& f : project.masterFx) if (f->processor) prepareProcessor (*f->processor);
+}
+
 AudioEngine::~AudioEngine()
 {
+    if (offline)
+    {
+        const juce::ScopedLock sl (project.lock);
+        for (auto& t : project.tracks) { t->fx.clear(); t->instrument.reset(); }
+        project.masterFx.clear();
+        project.createFx = nullptr;
+        project.onTrackCreated = nullptr;
+        return;
+    }
     deviceManager.removeChangeListener (this);
     if (recording) finishRecording();
     deviceManager.removeAudioCallback (this);
@@ -924,6 +960,21 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     for (int ch = 0; ch < numOut; ++ch)
         if (out[ch] != nullptr)
             juce::FloatVectorOperations::copy (out[ch], mix.getReadPointer (juce::jmin (ch, 1)), numSamples);
+    // monitoring trim (Sugar's loudness-matched A/B): only what you hear, ramped so it never clicks
+    {
+        const float target = juce::Decibels::decibelsToGain (juce::jlimit (-24.0f, 24.0f, monitorTrimDb.load()));
+        if (std::abs (target - monitorGain) > 1.0e-5f || std::abs (monitorGain - 1.0f) > 1.0e-5f)
+        {
+            for (int ch = 0; ch < numOut; ++ch)
+                if (out[ch] != nullptr)
+                {
+                    const float step = (target - monitorGain) / (float) juce::jmax (1, numSamples);
+                    float gg = monitorGain;
+                    for (int i = 0; i < numSamples; ++i) { gg += step; out[ch][i] *= gg; }
+                }
+            monitorGain = target;
+        }
+    }
     capturePlayback (out, numOut, numSamples);
 }
 
@@ -1111,7 +1162,7 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         const bool audible = soloClip != 0   ? &t == soloClipTrack
                            : soloRender != 0 ? t.id == soloRender            // a stem: just this track
                                              : ! t.mute && (! anySolo || soloed (t));
-        if (offlineRender && analysisTap) analysisTap (t, t.scratch, numSamples, audible);   // Sugar, offline only
+        if (offlineRender && analysisTap) analysisTap (t, t.scratch, numSamples, audible, vol1, pan1);   // Sugar, offline only
         auto left  = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f - p); };
         auto right = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f + p); };
         t.scratch.applyGainRamp (0, 0, numSamples, left (vol0, pan0), left (vol1, pan1));

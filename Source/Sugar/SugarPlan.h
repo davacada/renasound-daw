@@ -16,7 +16,7 @@ namespace rs { class AudioEngine; }
 namespace rs::sugar
 {
 
-enum class Mode { Balance, Clean, Mix, Master };
+enum class Mode { Balance, Clean, Mix, Master, Full };
 const char* modeId (Mode);
 
 // What the person asked for: the knobs, the mode and the creative direction
@@ -26,6 +26,12 @@ struct Settings
     float warmth = 0.5f, intensity = 0.5f, space = 0.5f;   // 0..1
     juce::String direction;                                 // free text ("vocals forward, wide percussion")
     bool allowAutomatedChanges = false;                     // may it touch parameters that are automated?
+    // 0.2
+    juce::String genre = "automatic";                       // "automatic" or a genre id (SugarGenre.h)
+    juce::String masterTarget = "genre";                    // "genre", a preset id ("streaming" ...) or "custom"
+    float customLufs = -14.0f;                              // the target when masterTarget is "custom"
+    float ceilingDbtp = -1.0f;                              // true-peak ceiling for Master
+    int iterations = 3;                                     // evaluation rounds (1..5)
     juce::var toVar() const;
 };
 
@@ -77,6 +83,11 @@ struct Plan
     std::vector<FxInsert> inserts;
     std::vector<ParamChange> params;
     MasterChange master;
+    juce::String basedOn;            // fingerprint of the project the plan was made for ("" = not said)
+    juce::StringArray notes;         // what the engine wants the person to know (warnings, targets it stopped short of)
+    // evaluation only (not part of the JSON): where each changed part's loudness should end up, in dB against before
+    std::map<int, float> intentDb;
+    bool intentSet = false, targetCapped = false;
 
     bool empty() const { return tracks.empty() && inserts.empty() && params.empty() && ! master.volume.has_value(); }
     int count() const { return (int) (tracks.size() + inserts.size() + params.size()) + (master.volume ? 1 : 0); }
@@ -111,7 +122,9 @@ public:
     // Undoes the Sugar step, if nothing else was edited after it
     bool canUndo (const Project& p) const { return applied && p.editSerial == serialAfter; }
     bool undo (Project&);
-    void forget() { applied = false; showingB = true; items.clear(); }
+    void forget() { applied = false; showingB = true; items.clear(); insertedUids.clear(); }
+    // the effect each insert of the last plan became (0 = couldn't be made), in the plan's order
+    const std::vector<int>& getInsertedUids() const { return insertedUids; }
 
 private:
     struct Item
@@ -122,6 +135,7 @@ private:
         float before = 0, after = 0;
     };
     std::vector<Item> items;
+    std::vector<int> insertedUids;
     bool applied = false, showingB = true;
     juce::uint64 serialAfter = 0;
     bool current (const Item&, Project&, float& now) const;
