@@ -88,7 +88,7 @@ namespace
         {
             out.beatEnergy.resize (beatSum.size());
             for (size_t b = 0; b < beatSum.size(); ++b) out.beatEnergy[b] = beatCount[b] > 0 ? (float) (beatSum[b] / beatCount[b]) : 0.0f;
-            out.chroma.resize (juce::jmax (out.chroma.size(), beatSum.size()));
+            out.chroma.resize (std::max (out.chroma.size(), beatSum.size()));
             out.bass.resize (out.chroma.size());
         }
 

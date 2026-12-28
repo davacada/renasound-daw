@@ -104,7 +104,7 @@ std::vector<Note> humanise (Ctx& c, const std::vector<Note>& src, bool drums, fl
         const bool down = std::abs (t0 - std::round (t0)) < 0.01;
         std::vector<size_t> order = grp;
         std::sort (order.begin(), order.end(), [&n, down] (size_t a, size_t b) { return down ? n[a].pitch < n[b].pitch : n[a].pitch > n[b].pitch; });
-        const double spread = drums ? 0.0 : msToBeats (c, (4.0 + 14.0 * amount) / juce::jmax<size_t> (1, order.size() - 1));
+        const double spread = drums ? 0.0 : msToBeats (c, (4.0 + 14.0 * amount) / (double) std::max<size_t> (1, order.size() - 1));
         for (size_t k = 0; k < order.size(); ++k)
         {
             auto& x = n[order[k]];
@@ -143,7 +143,7 @@ std::vector<Note> vary (Ctx& c, const std::vector<Note>& srcIn, bool drums, int 
     const double p = 0.15 + 0.6 * distance;
     int moved = 0;
     const auto gs = groups (c, src);
-    double poly = 0; for (auto& g : gs) poly += (double) g.size(); poly /= juce::jmax<size_t> (1, gs.size());
+    double poly = 0; for (auto& g : gs) poly += (double) g.size(); poly /= (double) std::max<size_t> (1, gs.size());
     const bool chordal = ! drums && poly > 1.6;
     auto fitToHarmony = [&] (int pitch, double t, bool strong)
     {

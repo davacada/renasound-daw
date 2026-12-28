@@ -168,7 +168,7 @@ namespace
         perf.parts.push_back (p);
         double moved = 0; size_t k = 0;
         auto sorted = c.r.sourceNotes; std::sort (sorted.begin(), sorted.end(), [] (auto& a, auto& b) { return a.start < b.start; });
-        for (; k < juce::jmin (sorted.size(), notes.size()); ++k) moved += std::abs (notes[k].start - sorted[k].start);
+        for (; k < std::min (sorted.size(), notes.size()); ++k) moved += std::abs (notes[k].start - sorted[k].start);
         perf.summary = "Humanised " + juce::String ((int) notes.size()) + " notes (timing moved " + juce::String (k > 0 ? moved / (double) k * 60000.0 / c.s.bpm : 0.0, 1) + " ms on average).";
         return perf;
     }
