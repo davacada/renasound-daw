@@ -39,7 +39,7 @@ const Style& styleFor (const juce::String& id)
         v.push_back (mk ("latin", "Latin / Cumbia",
                         { 1.0f, 0.0f, 0.1f, 0.2f, 0.3f, 0.0f, 0.45f, 0.1f, 0.9f, 0.0f, 0.1f, 0.2f, 0.3f, 0.0f, 0.6f, 0.1f },
                         { 0.2f, 0.0f, 1.0f, 0.0f, 0.2f, 0.0f, 1.0f, 0.0f, 0.2f, 0.0f, 1.0f, 0.0f, 0.2f, 0.0f, 1.0f, 0.0f }, 0.45f, 0.6f, 0.9f, 0.3f, 0.5f, false,
-                        "patchbay", "organ", "twin", "trumpet", "trombone", "prism"));
+                        "patchbay", "organ", "twin", "trumpet", "trombone", "marimba"));
         v.push_back (mk ("reggaeton", "Reggaeton",
                         { 1.0f, 0.0f, 0.0f, 0.55f, 0.1f, 0.0f, 0.6f, 0.0f, 0.9f, 0.0f, 0.0f, 0.55f, 0.1f, 0.0f, 0.6f, 0.0f },
                         { 1.0f, 0.0f, 0.0f, 0.7f, 0.0f, 0.0f, 0.7f, 0.0f, 0.9f, 0.0f, 0.0f, 0.7f, 0.0f, 0.0f, 0.7f, 0.0f }, 0.7f, 0.85f, 0.8f, 0.5f, 0.5f, false,
@@ -63,15 +63,15 @@ const Style& styleFor (const juce::String& id)
         v.push_back (mk ("jazz", "Jazz",
                         { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.9f, 0.0f, 0.3f, 0.0f, 0.4f, 0.0f, 0.2f, 0.0f, 0.5f, 0.0f }, 0.6f, 0.95f, 1.1f, 0.5f, 0.64f, true,
-                        "patchbay", "epiano", "twin", "sax", "mutedtrumpet", "epiano"));
+                        "patchbay", "piano", "twin", "sax", "mutedtrumpet", "piano"));
         v.push_back (mk ("folk", "Folk / Acoustic",
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.2f, 0.0f, 0.9f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.3f, 0.0f },
                         { 1.0f, 0.0f, 0.6f, 0.0f, 0.7f, 0.0f, 0.6f, 0.0f, 0.9f, 0.0f, 0.6f, 0.0f, 0.7f, 0.0f, 0.6f, 0.0f }, 0.9f, 0.9f, 0.6f, 0.15f, 0.5f, false,
-                        "patchbay", "epiano", "ribbon", "trumpet", "trombone", "epiano"));
+                        "patchbay", "piano", "ribbon", "trumpet", "trombone", "piano"));
         v.push_back (mk ("cinematic", "Cinematic",
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, 0.98f, 0.98f, 0.45f, 0.1f, 0.5f, false,
-                        "patchbay", "twin", "twin", "trumpet", "trombone", "prism"));
+                        "patchbay", "piano", "twin", "trumpet", "trombone", "prism"));
         return v;
     }();
     for (auto& s : styles) if (s.id == id) return s;

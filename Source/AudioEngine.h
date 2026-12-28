@@ -111,7 +111,19 @@ private:
                      const std::function<bool (double)>& progress, juce::String& error);
 public:
 
+    // Where recordings and rendered audio go: the project's own "Recordings" folder (next to its .renasound
+    // file, inside the project's folder) once it has been saved; until then the shared Music/Renasound/Recordings,
+    // and those files move into the project's folder when it's first saved (see takeUnsavedMedia).
     static juce::File getRecordingsFolder();
+    static juce::File getSharedRecordingsFolder();
+    static void setActiveProject (const Project*);                 // the one whose file decides the folder
+    static juce::File newMediaFile (const juce::String& name);     // a new, unused .wav in that folder (remembered while unsaved)
+    static std::vector<juce::File> takeUnsavedMedia();             // the files written while the project had no folder (and forgets them)
+    // Saves the project as <name>/<name>.renasound with <name>/Recordings beside it (no extra folder when the chosen
+    // place already is a folder of that name). A project saved for the first time takes the recordings made
+    // before it had a folder along. Returns the project file, or an empty File (and the reason) when it fails.
+    static juce::File projectFileInOwnFolder (const juce::File& chosen);
+    static juce::File saveProjectInOwnFolder (Project&, const juce::File& chosen, juce::StringArray& notMoved, juce::String& error);
 
     // Fired on the message thread when a recording has become a clip.
     std::function<void()> onRecordingFinished;

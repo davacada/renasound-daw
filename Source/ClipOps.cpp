@@ -9,7 +9,7 @@ namespace
 {
     juce::File writeWav (const juce::AudioBuffer<float>& b, double sampleRate, const juce::String& name)
     {
-        auto f = AudioEngine::getRecordingsFolder().getNonexistentChildFile (juce::File::createLegalFileName (name), ".wav");
+        auto f = AudioEngine::newMediaFile (name);
         f.getParentDirectory().createDirectory();
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::OutputStream> stream (f.createOutputStream());

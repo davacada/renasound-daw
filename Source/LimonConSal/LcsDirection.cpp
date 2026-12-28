@@ -123,7 +123,8 @@ Direction readDirection (const juce::String& textIn)
     for (auto& p : parts) if (text.contains (p.w)) { d.part = p.part; heard (juce::String (p.part) + " part"); break; }
     struct I { const char* w; const char* id; };
     const I insts[] { { "muted trumpet", "mutedtrumpet" }, { "trompeta con sordina", "mutedtrumpet" }, { "trumpet", "trumpet" }, { "trompeta", "trumpet" }, { "trombone", "trombone" },
-                      { "trombon", "trombone" }, { "sax", "sax" }, { "organ", "organ" }, { "organo", "organ" }, { "rhodes", "epiano" }, { "electric piano", "epiano" }, { "piano", "epiano" },
+                      { "trombon", "trombone" }, { "sax", "sax" }, { "organ", "organ" }, { "organo", "organ" }, { "rhodes", "epiano" }, { "electric piano", "epiano" }, { "piano electrico", "epiano" },
+                      { "e-piano", "epiano" }, { "epiano", "epiano" }, { "piano", "piano" }, { "marimba", "marimba" },
                       { "strings", "twin" }, { "cuerdas", "twin" }, { "synth lead", "rave" }, { "pluck", "rave" }, { "acid", "acid" }, { "808", "acid" }, { "glide", "ribbon" } };
     for (auto& i : insts) if (text.contains (i.w)) { d.instrument = i.id; heard (juce::String (i.id)); break; }
     // an emotional journey: "starts tender ... then joyful ... ends dark" (Spanish too)

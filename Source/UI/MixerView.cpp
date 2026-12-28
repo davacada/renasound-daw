@@ -38,6 +38,7 @@ public:
             addAndMakeVisible (pan);
             pan.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             pan.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            pan.setScrollWheelEnabled (false);   // scrolling the mixer past it mustn't turn it: only a drag does
             pan.setRange (-1.0, 1.0);
             pan.setDoubleClickReturnValue (true, 0.0);
             pan.setTooltip ("Pan (double-click to centre)");

@@ -196,12 +196,88 @@ AudioEngine::~AudioEngine()
     writerThread.stopThread (2000);
 }
 
-juce::File AudioEngine::getRecordingsFolder()
+namespace
+{
+    const Project* activeProject = nullptr;
+    juce::CriticalSection mediaLock;
+    std::vector<juce::File> unsavedMedia;
+}
+
+void AudioEngine::setActiveProject (const Project* p) { activeProject = p; }
+
+juce::File AudioEngine::getSharedRecordingsFolder()
 {
     auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory)
                    .getChildFile ("Renasound").getChildFile ("Recordings");
     dir.createDirectory();
     return dir;
+}
+
+juce::File AudioEngine::getRecordingsFolder()
+{
+    if (activeProject != nullptr && activeProject->file != juce::File())
+    {
+        auto dir = activeProject->file.getParentDirectory().getChildFile ("Recordings");
+        if (dir.createDirectory()) return dir;
+    }
+    return getSharedRecordingsFolder();
+}
+
+juce::File AudioEngine::newMediaFile (const juce::String& name)
+{
+    const auto dir = getRecordingsFolder();
+    auto f = dir.getNonexistentChildFile (juce::File::createLegalFileName (name), ".wav");
+    if (dir == getSharedRecordingsFolder())
+    {
+        const juce::ScopedLock sl (mediaLock);
+        unsavedMedia.push_back (f);
+    }
+    return f;
+}
+
+juce::File AudioEngine::projectFileInOwnFolder (const juce::File& chosen)
+{
+    auto stem = chosen.getFileNameWithoutExtension().trim();
+    const auto name = juce::File::createLegalFileName (stem.isNotEmpty() ? stem : juce::String ("My Song"));
+    auto parent = chosen.getParentDirectory();
+    // already in a folder of that name (saving again, or the folder was made by hand): don't nest another
+    const auto folder = parent.getFileName() == name ? parent : parent.getChildFile (name);
+    return folder.getChildFile (name + ".renasound");
+}
+
+juce::File AudioEngine::saveProjectInOwnFolder (Project& project, const juce::File& chosen, juce::StringArray& notMoved, juce::String& error)
+{
+    const bool wasUntitled = project.file == juce::File();
+    const auto f = projectFileInOwnFolder (chosen);
+    const auto folder = f.getParentDirectory();
+    const auto rec = folder.getChildFile ("Recordings");
+    if (! folder.createDirectory() || ! rec.createDirectory())
+    {
+        error = "RENASOUND couldn't make the folder " + folder.getFullPathName();
+        return {};
+    }
+    if (wasUntitled)
+    {
+        std::vector<std::pair<juce::File, juce::File>> moved;
+        for (auto& m : takeUnsavedMedia())
+        {
+            if (! m.existsAsFile() || m.isAChildOf (folder)) continue;
+            const auto to = rec.getNonexistentChildFile (m.getFileNameWithoutExtension(), m.getFileExtension());
+            if (m.moveFileTo (to) || (m.copyFileTo (to) && m.deleteFile())) moved.push_back ({ m, to });
+            else notMoved.add (m.getFileName());
+        }
+        project.relocateMedia (moved);
+    }
+    if (! project.save (f)) { error = "RENASOUND couldn't write " + f.getFullPathName(); return {}; }
+    return f;
+}
+
+std::vector<juce::File> AudioEngine::takeUnsavedMedia()
+{
+    const juce::ScopedLock sl (mediaLock);
+    auto v = std::move (unsavedMedia);
+    unsavedMedia.clear();
+    return v;
 }
 
 // =============================================================================
@@ -355,7 +431,7 @@ void AudioEngine::startRecording()
     {
         Take take { w.id, w.left, w.right, {}, nullptr, {} };
         take.peaks.resize ((size_t) 1 << 19);   // one level per audio block, for drawing the take as it records
-        take.file = getRecordingsFolder().getNonexistentChildFile ("Take " + stamp + (wanted.size() > 1 ? " T" + juce::String (w.id) : juce::String()), ".wav");
+        take.file = newMediaFile ("Take " + stamp + (wanted.size() > 1 ? " T" + juce::String (w.id) : juce::String()));
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::OutputStream> stream (take.file.createOutputStream());
         if (stream == nullptr) continue;

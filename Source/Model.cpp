@@ -17,6 +17,17 @@ AudioCache::AudioCache()
     formats.registerBasicFormats();
 }
 
+void AudioCache::relocate (const juce::File& from, const juce::File& to)
+{
+    const juce::ScopedLock sl (cacheLock);
+    auto it = cache.find (from.getFullPathName());
+    if (it == cache.end()) return;
+    auto data = it->second;
+    cache.erase (it);
+    const_cast<AudioData&> (*data).file = to;   // the cache made it; only its name changes
+    cache[to.getFullPathName()] = data;
+}
+
 AudioDataPtr AudioCache::load (const juce::File& f)
 {
     const juce::ScopedLock sl (cacheLock);
@@ -265,6 +276,62 @@ void Project::moveTrack (int trackId, int newIndex)
             keep->submixId = join;
         }
     }
+    changed();
+}
+
+void Project::placeTrackUnder (int trackId, int aboveTrackId)
+{
+    int above = -1, self = -1;
+    {
+        const juce::ScopedLock sl (lock);
+        for (int i = 0; i < (int) tracks.size(); ++i)
+        {
+            if (tracks[(size_t) i]->id == aboveTrackId) above = i;
+            if (tracks[(size_t) i]->id == trackId) self = i;
+        }
+    }
+    if (above < 0 || self < 0 || self == above + 1) return;
+    auto a = findTrack (aboveTrackId);
+    // under a submix (or one of its tracks): below the whole group, so the new track doesn't join it by accident
+    int at = above;
+    if (a != nullptr && (a->isSubmix || a->submixId != 0))
+    {
+        const int group = a->isSubmix ? a->id : a->submixId;
+        const juce::ScopedLock sl (lock);
+        while (at + 1 < (int) tracks.size() && tracks[(size_t) at + 1]->id != trackId
+               && (tracks[(size_t) at + 1]->submixId == group && ! tracks[(size_t) at + 1]->isSubmix)) ++at;
+    }
+    // moveTrack counts places without the moved track
+    moveTrack (trackId, self < at ? at : at + 1);
+}
+
+void Project::relocateMedia (const std::vector<std::pair<juce::File, juce::File>>& moves)
+{
+    if (moves.empty()) return;
+    for (auto& [from, to] : moves) audioCache.relocate (from, to);
+    // the undo / redo states are project XML: the file names in them move too
+    std::map<juce::String, juce::String> map;
+    for (auto& [from, to] : moves) map[from.getFullPathName()] = to.getFullPathName();
+    auto fix = [&map] (juce::String& state)
+    {
+        auto xml = juce::parseXML (state);
+        if (xml == nullptr) return;
+        bool any = false;
+        std::function<void (juce::XmlElement&)> walk = [&] (juce::XmlElement& e)
+        {
+            if (e.hasAttribute ("file"))
+                if (auto it = map.find (e.getStringAttribute ("file")); it != map.end()) { e.setAttribute ("file", it->second); any = true; }
+            for (auto* c : e.getChildIterator()) walk (*c);
+        };
+        walk (*xml);
+        if (any) state = xml->toString();
+    };
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& s : undoStack) fix (s);
+        for (auto& s : redoStack) fix (s);
+    }
+    dirty = true;
     changed();
 }
 
@@ -596,6 +663,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         te->setAttribute ("armed", t->armed);
         if (t->autoName) te->setAttribute ("autoName", true);
         if (t->numLanes > 1) te->setAttribute ("lanes", t->numLanes);
+        if (t->height != Track::defaultHeight) te->setAttribute ("height", t->height);
         if (t->isSubmix) te->setAttribute ("submix", true);
         if (t->submixId != 0) te->setAttribute ("sendTo", t->submixId);
         if (t->mutedLanes.load() != 0) te->setAttribute ("mutedLanes", (int) t->mutedLanes.load());
@@ -822,6 +890,7 @@ void Project::fromXml (const juce::XmlElement& root)
         t->armed = te->getBoolAttribute ("armed");
         t->autoName = te->getBoolAttribute ("autoName");
         t->numLanes = juce::jlimit (1, 16, te->getIntAttribute ("lanes", 1));
+        t->height = juce::jlimit (Track::minHeight, Track::maxHeight, te->getIntAttribute ("height", Track::defaultHeight));
         t->isSubmix = te->getBoolAttribute ("submix");
         t->submixId = t->isSubmix ? 0 : te->getIntAttribute ("sendTo", 0);
         t->mutedLanes = (juce::uint32) te->getIntAttribute ("mutedLanes", 0);

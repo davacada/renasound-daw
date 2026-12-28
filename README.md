@@ -6,6 +6,19 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.46: timeline, project folders, Piano and Marimba
+
+- **The playhead lands on the grid lines you see**: a click on the ruler or the timeline snaps to the nearest bar, beat or finer line, depending on how far you're zoomed in (with Snap on), and it's drawn exactly on the line.
+- **Taller or shorter tracks**: drag the bottom edge of a track (in its header or in the timeline). Short tracks put their buttons beside the name. Saved with the project.
+- **New tracks go under the selected track**, not at the end.
+- **Dragging scrolls**: drag a track header, a selection box or clips to the edge of the view and it scrolls (up, down and sideways).
+- **Select several tracks**: Shift+click for a range, Cmd/Ctrl+click to add or remove one. Drag, duplicate, mute or delete them together.
+- **Each track's volume shows in dB** beside its volume bar.
+- **Every project gets its own folder**: File > New asks for a name and makes `Name/Name.renasound` with a `Recordings` folder inside, where its recordings go. A project saved for the first time takes the recordings made before along into its folder.
+- **The pan knobs (and the track volume bars) don't move when you scroll** past them: only a drag moves them.
+- **Piano and Marimba are in the main instrument list** (under RENASOUND INSTRUMENTS), and a track shows their name. limón con sal. can play them too.
+- **The recorded Piano is better in tune**: both takes of every note now play at the same pitch, keeping the piano's natural stretch tuning.
+
 ## What's new in 0.45: limón con sal. — the intelligent session musician
 
 - A new **limón** button (lemon yellow, next to Sugar) opens **limón con sal.**, a session musician that listens to your song (key, chords, groove, sections, which parts play, what's missing, when the vocal sings) and plays along.

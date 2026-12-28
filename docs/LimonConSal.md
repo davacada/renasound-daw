@@ -90,6 +90,8 @@ result goes through the same checks, preview, A/B and undo.
 
 - **Style** comes from the genre guess (latin, reggaeton, pop, electronic, hip-hop, rock, jazz, folk, cinematic):
   rhythm patterns for bass and comping, how busy melodies are, syncopation, swing, which instruments suit which role.
+- **Instruments**: every built-in instrument, plus RENASOUND's recorded **Piano** and **Marimba** (jazz, folk and cinematic
+  songs reach for the piano, Latin arpeggios for the marimba; "piano" or "marimba" in the direction picks them).
 - **Bass** locks to the kick, plays the chord's bass note at changes, uses fifths, thirds and approach notes;
   walks in jazz.
 - **Chords** are voice-led (each chord moves as little as possible from the last; no semitone clashes inside a

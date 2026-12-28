@@ -1,4 +1,6 @@
 #include "LcsPerformance.h"
+#include "../RecordedInstruments.h"
+#include "../MultiSampler.h"
 #include "../Devices.h"
 #include "../FactoryPresets.h"
 #include "../Sugar/SugarSandbox.h"
@@ -19,6 +21,8 @@ Mode modeFromId (const juce::String& s)
 const std::vector<InstrumentInfo>& instruments()
 {
     static const std::vector<InstrumentInfo> list {
+        { "piano", "Piano", 24, 100, { "chords", "melody", "arp", "pad" } },          // the recorded grand (RENASOUND's own recording)
+        { "marimba", "Marimba", 45, 96, { "arp", "melody", "counter", "chords" } },   // the recorded marimba
         { "epiano", "Electric Piano", 36, 88, { "chords", "pad", "arp", "melody" } },
         { "organ", "Organ", 36, 88, { "chords", "pad" } },
         { "twin", "Twin 80", 36, 88, { "pad", "chords", "melody" } },
@@ -35,6 +39,14 @@ const std::vector<InstrumentInfo>& instruments()
         { "sax", "Sax", 44, 82, { "melody", "counter" } },
         { "drums", "Drums", 35, 81, { "drums" } } };
     return list;
+}
+
+juce::File recordedInstrumentFile (const juce::String& id)
+{
+    if (id != "piano" && id != "marimba") return {};
+    for (auto& r : recorded::list())
+        if (r.builtIn && r.name.equalsIgnoreCase (id)) return r.sfz;
+    return {};
 }
 
 const InstrumentInfo* findInstrument (const juce::String& id)
@@ -268,6 +280,14 @@ bool addToProject (const Performance& perf, int alternative, Project& project, A
                     inst->processor->setStateInformation (state.getData(), (int) state.getSize());
                 }
             }
+        }
+        else if (const auto sfz = recordedInstrumentFile (p.instrument); sfz != juce::File())
+        {
+            // a recorded instrument (Piano, Marimba): the multisampler playing its recording (it loads in the background;
+            // renders wait for it)
+            inst = engine.createFx ("builtin:multisampler", nullptr, err);
+            if (inst != nullptr && inst->processor != nullptr && ! multiSamplerLoad (inst->processor.get(), sfz))
+                err = "its recording couldn't be loaded";
         }
         else
         {

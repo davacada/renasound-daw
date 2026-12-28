@@ -34,13 +34,18 @@ public:
     void zoom (float factor, int aroundX = -1);
     void zoomToFit();   // show the whole song
     double getSnap() const;       // 0 when snap is off
-    double playheadSnap() const;  // where a click puts the playhead: the grid, but never coarser than 1/16
+    double playheadSnap() const;  // where a click puts the playhead: the nearest grid line on screen (0 with snap off)
+    double visibleGridStep() const;   // the spacing of the lines drawn at this zoom
     double getGridStep() const;   // the grid, whether or not snapping is on
 
     // clip editing, shared by the right-click menus and the keyboard commands
     bool hasClipSelection() const { return ! ctx.getSelectedClips().empty(); }
     void deleteSelection();
     void deleteTrack (int trackId);
+    // the tracks selected with Shift / Cmd+click on their headers (or just the selected one)
+    void deleteSelectedTracks();
+    void duplicateSelectedTracks();
+    void moveSelectedTracks (int gapIndex);   // 0 = above the first track, n = below the last
     void deletePart();   // cuts the selected part (a range on some tracks) out of their clips
     void duplicateSelection();
     void splitSelection (double beat);
@@ -56,7 +61,8 @@ public:
     void renameClip (int clipId);
 
     // geometry
-    static constexpr int headerWidth = 340, rulerHeight = 30, trackHeight = 78, laneHeight = 56;
+    static constexpr int headerWidth = 340, rulerHeight = 30, laneHeight = 56;
+    int laneH (int row) const;   // the height of each clip lane of a row (the track's own, dragged by its bottom edge)
     double pixelsPerBeat = 28.0;
     double scrollX = 0;   // pixels
     int scrollY = 0;      // pixels
@@ -71,7 +77,7 @@ public:
     int trackFullHeight (int trackIndex) const;
     // a track's clip lanes: each is trackHeight tall, stacked; automation lanes follow them
     int numClipLanes (int trackIndex) const;
-    int clipRowHeight (int trackIndex) const { return trackHeight * numClipLanes (trackIndex); }
+    int clipRowHeight (int trackIndex) const { return laneH (trackIndex) * numClipLanes (trackIndex); }
     // every clip lane of every track in one list, top to bottom (for dragging clips across tracks and lanes)
     int globalLane (int trackIndex, int lane) const;
     bool fromGlobalLane (int global, int& trackIndex, int& lane) const;
@@ -81,6 +87,15 @@ public:
     // tracks: a copy (Cmd+D / Option-drag on the header)
     void duplicateTrack (int trackId, int insertIndex = -1);
     int contentHeight() const;
+    // dragging the bottom edge of a track makes it taller or shorter
+    int resizeRowAt (int yInLanes) const;   // the row whose bottom edge is under y, or -1
+    void beginRowResize (int row);
+    void dragRowResize (int dyPixels);
+    void endRowResize();
+    int resizingRow = -1, resizeStartHeight = 0;
+    // while dragging near (or past) an edge of the lanes, scroll that way; true when it moved
+    bool autoScrollWhileDragging (juce::Point<int> posInLanes, bool horizontally = true);
+    juce::Point<int> toLanes (const juce::Component* from, juce::Point<int>) const;
     struct RowHit { int track = -1; int lane = -1; int laneTop = 0; int clipLane = 0; };   // lane = index into Track::automation, -1 = clip row (clipLane says which)
     RowHit rowAt (int yInLanes) const;
     int trackIndexAtY (int yInLanes) const { return rowAt (yInLanes).track; }

@@ -2,6 +2,7 @@
 #include "../AudioEngine.h"
 #include "../ClipOps.h"
 #include "../SynthFx.h"
+#include "../MultiSampler.h"
 #include <set>
 #include "Theme.h"
 
@@ -46,6 +47,10 @@ struct AppContext
         if (t.instrument != nullptr)
         {
             if (auto n = getSynthPatchName (t.instrument->processor.get()); n.isNotEmpty()) return n;   // RENASYNTH: its sound's name
+            // a recorded instrument (Piano, Marimba, yours): its own name rather than "Multi Sampler"
+            if (t.instrument->type == "builtin:multisampler")
+                if (auto src = multiSamplerSource (t.instrument->processor.get()); src != juce::File())
+                    return src.isDirectory() ? src.getFileName() : src.getFileNameWithoutExtension();
             return t.instrument->getName();
         }
         if (t.synth == nullptr) return {};
@@ -53,9 +58,56 @@ struct AppContext
         return presets[(size_t) juce::jlimit (0, (int) presets.size() - 1, t.synth->presetIndex.load())].name;
     }
 
+    // ---- track selection: selectedTrackId is the one the rest of the app follows, selectedTracks all of them ----
+    std::set<int> selectedTracks;
+    bool isTrackSelected (int id) const { return id == selectedTrackId || selectedTracks.count (id) > 0; }
+    // the selected tracks, in the order they're in the song
+    std::vector<int> getSelectedTracks() const
+    {
+        std::vector<int> v;
+        for (auto& t : project.tracks) if (isTrackSelected (t->id) && ! t->isMaster) v.push_back (t->id);
+        return v;
+    }
+    // Shift+click: every track from the one selected before to this one
+    void selectTrackRange (int id)
+    {
+        int a = -1, b = -1;
+        for (int i = 0; i < (int) project.tracks.size(); ++i)
+        {
+            if (project.tracks[(size_t) i]->id == selectedTrackId) a = i;
+            if (project.tracks[(size_t) i]->id == id) b = i;
+        }
+        if (a < 0 || b < 0) { selectTrack (id); return; }
+        std::set<int> range;
+        for (int i = juce::jmin (a, b); i <= juce::jmax (a, b); ++i) range.insert (project.tracks[(size_t) i]->id);
+        selectTrack (id);   // the one clicked is the one the editor follows
+        selectedTracks = range;
+        if (onSelectionChanged) onSelectionChanged();
+    }
+    // Cmd / Ctrl+click: one more track, or one less
+    void toggleTrackSelection (int id)
+    {
+        std::set<int> now = selectedTracks;
+        if (selectedTrackId >= 0) now.insert (selectedTrackId);
+        if (now.count (id) && now.size() > 1)
+        {
+            now.erase (id);
+            selectTrack (*now.begin());
+        }
+        else
+        {
+            now.insert (id);
+            selectTrack (id);
+        }
+        selectedTracks = now;
+        if (onSelectionChanged) onSelectionChanged();
+    }
+
     void selectTrack (int id)
     {
         selectedTrackId = id;
+        selectedTracks.clear();
+        if (id >= 0) selectedTracks.insert (id);
         if (auto t = project.findTrack (id); t != nullptr && t->type == Track::Type::Instrument)
             engine.liveInputTrackId = id;
         if (onSelectionChanged) onSelectionChanged();

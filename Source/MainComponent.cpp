@@ -17,6 +17,7 @@ MainComponent::MainComponent()
 {
     setLookAndFeel (&lookAndFeel);
     juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+    AudioEngine::setActiveProject (&project);   // recordings go into this project's folder
 
     // ---- transport ----
     for (auto* b : { &toStart, &playButton, &stopButton, &recordButton, &loopButton, &clickButton, &typingButton })
@@ -116,8 +117,10 @@ MainComponent::MainComponent()
         auto slot = engine.createFx (type, nullptr, error);
         if (slot == nullptr) { showMessage ("Couldn't add " + name, error); return nullptr; }
         project.beginEdit();
+        const int selectedBefore = ctx.selectedTrackId;
         auto t = project.addTrack (Track::Type::Instrument);
         t->name = name;
+        placeUnderSelection (t->id, selectedBefore);
         if (setup) setup (*slot);
         project.setInstrument (t->id, slot);
         ctx.selectTrack (t->id);
@@ -149,8 +152,8 @@ MainComponent::MainComponent()
     timeline.addInstrumentButton.onClick = [this]
     {
         addTrack (Track::Type::Instrument);
-        // straight away: which instrument should the new track play?
-        if (! project.tracks.empty()) devicemenus::showInstrumentMenu (ctx, project.tracks.back()->id, &timeline.addInstrumentButton);
+        // straight away: which instrument should the new track play? (addTrack selected it)
+        if (project.findTrack (ctx.selectedTrackId) != nullptr) devicemenus::showInstrumentMenu (ctx, ctx.selectedTrackId, &timeline.addInstrumentButton);
     };
     mixdown.onClick       = [this] { exportMixdown(); };
     sugarButton.onClick   = [this]
@@ -661,8 +664,16 @@ void MainComponent::updateTitle()
 void MainComponent::addTrack (Track::Type type)
 {
     project.beginEdit();
+    const int selectedBefore = ctx.selectedTrackId;
     auto t = project.addTrack (type);
+    placeUnderSelection (t->id, selectedBefore);
     ctx.selectTrack (t->id);
+}
+
+void MainComponent::placeUnderSelection (int newTrackId, int selectedBefore)
+{
+    if (selectedBefore > 0 && selectedBefore != newTrackId && project.findTrack (selectedBefore) != nullptr)
+        project.placeTrackUnder (newTrackId, selectedBefore);
 }
 
 void MainComponent::openDevice (int trackId, FxPtr slot, bool instrument)
@@ -869,6 +880,7 @@ void MainComponent::menuItemSelected (int id, int)
 bool MainComponent::loadProjectFile (const juce::File& f)
 {
     rememberRecent (f);
+    AudioEngine::takeUnsavedMedia();   // takes from an untitled session belong to it, not to the project being opened
     if (isMidiFile (f))
     {
         soundmatch::setInstalledPlugins (engine.pluginHost.knownPlugins.getTypes());
@@ -1235,17 +1247,46 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool)> done)
 
     auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Renasound");
     dir.createDirectory();
-    chooser = std::make_unique<juce::FileChooser> ("Save project", dir.getChildFile ((suggestedProjectName.isNotEmpty() ? suggestedProjectName : juce::String ("My Song")) + ".renasound"), "*.renasound");
+    const auto name = project.file.existsAsFile() ? project.file.getFileNameWithoutExtension()
+                    : suggestedProjectName.isNotEmpty() ? suggestedProjectName : juce::String ("My Song");
+    chooser = std::make_unique<juce::FileChooser> ("Save project (it gets its own folder, with its recordings inside)", dir.getChildFile (name + ".renasound"), "*.renasound");
     chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
                           [this, done] (const juce::FileChooser& fc)
     {
         auto f = fc.getResult();
         if (f == juce::File()) { if (done) done (false); return; }
-        f = f.withFileExtension ("renasound");
-        const bool ok = project.save (f);
-        if (ok) rememberRecent (f);
-        if (! ok) showMessage ("Couldn't save", "Renasound couldn't write " + f.getFullPathName());
+        const bool ok = saveIntoOwnFolder (f);
         if (done) done (ok);
+    });
+}
+
+bool MainComponent::saveIntoOwnFolder (juce::File chosen)
+{
+    juce::StringArray notMoved;
+    juce::String error;
+    const auto f = AudioEngine::saveProjectInOwnFolder (project, chosen, notMoved, error);
+    if (f == juce::File()) { showMessage ("Couldn't save", error); return false; }
+    rememberRecent (f);
+    if (! notMoved.isEmpty())
+        showMessage ("Saved", "Some recordings couldn't be moved into the project's folder and stay where they were:\n" + notMoved.joinIntoString ("\n"));
+    updateTitle();
+    return true;
+}
+
+void MainComponent::createNewProjectFolder()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Renasound");
+    dir.createDirectory();
+    auto name = juce::String ("New Song");
+    for (int n = 2; dir.getChildFile (name).exists(); ++n) name = "New Song " + juce::String (n);
+    chooser = std::make_unique<juce::FileChooser> ("Name your new project (RENASOUND makes a folder for it, with its recordings inside)",
+                                                   dir.getChildFile (name + ".renasound"), "*.renasound");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;   // cancelled: it stays untitled, and gets its folder when it's first saved
+        saveIntoOwnFolder (f);
     });
 }
 
@@ -1530,10 +1571,12 @@ bool MainComponent::perform (const InvocationInfo& info)
                 project.addTrack (Track::Type::Audio);
                 project.addTrack (Track::Type::Instrument);
                 project.dirty = false;
+                AudioEngine::takeUnsavedMedia();   // the last untitled session's takes stay where they are
                 bpm.setValue (project.bpm, juce::dontSendNotification);
                 engine.setPositionBeats (0);
                 pianoRoll.showClip (-1);
                 pitchEditor.showClip (-1);
+                createNewProjectFolder();
             });
             break;
         case cmdOpen:   openProject(); break;
@@ -1548,9 +1591,9 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdDeleteClip:    timeline.deleteSelection(); break;
         case cmdDuplicateClip:
             if (timeline.hasClipSelection()) timeline.duplicateSelection();
-            else if (project.findTrack (ctx.selectedTrackId) != nullptr) timeline.duplicateTrack (ctx.selectedTrackId);
+            else timeline.duplicateSelectedTracks();
             break;
-        case cmdDuplicateTrack: if (project.findTrack (ctx.selectedTrackId) != nullptr) timeline.duplicateTrack (ctx.selectedTrackId); break;
+        case cmdDuplicateTrack: timeline.duplicateSelectedTracks(); break;
         case cmdAddLane:        timeline.addClipLane (ctx.selectedTrackId); break;
         case cmdMoveTrackUp:
         case cmdMoveTrackDown:

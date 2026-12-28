@@ -353,15 +353,16 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
             if (ctx.openDevice) ctx.openDevice (trackId, slot, true);
         });
 
-    menu.addSectionHeader ("RECORDED INSTRUMENTS");
-    {
-        const auto current = track->instrument != nullptr && track->instrument->type == "builtin:multisampler"
+    // the recorded ones RENASOUND ships (Piano, Marimba) sit with its other instruments; the ones you made stay below
+    const auto recordedNow = track->instrument != nullptr && track->instrument->type == "builtin:multisampler"
                                  ? multiSamplerSource (track->instrument->processor.get()) : juce::File();
-        bool yoursHeading = false;
-        for (auto& inst : recorded::list())
+    const auto recordedList = recorded::list();
+    menu.addSectionHeader ("YOUR RECORDED INSTRUMENTS");
+    {
+        for (auto& inst : recordedList)
         {
-            if (! inst.builtIn && ! yoursHeading) { menu.addSeparator(); yoursHeading = true; }
-            menu.addItem (juce::PopupMenu::Item (inst.name).setTicked (current == inst.sfz).setAction ([&ctx, trackId, inst]
+            if (inst.builtIn) continue;
+            menu.addItem (juce::PopupMenu::Item (inst.name).setTicked (recordedNow == inst.sfz).setAction ([&ctx, trackId, inst]
             {
                 if (ctx.loadRecordedInstrument) ctx.loadRecordedInstrument (trackId, inst.sfz, inst.name);
             }));
@@ -391,7 +392,19 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
         }
         menu.addSubMenu ("RENASYNTH", synthMenu, true, nullptr, hasSynth);
     }
+    // every RENASOUND instrument together: the recorded Piano and Marimba, then the built-in devices
+    std::vector<std::pair<juce::String, std::function<void()>>> entries;
+    for (auto& inst : recordedList)
+        if (inst.builtIn)
+            entries.push_back ({ inst.name, [&menu, &ctx, trackId, inst, ticked = recordedNow == inst.sfz]
+            {
+                menu.addItem (juce::PopupMenu::Item (inst.name).setTicked (ticked).setAction ([&ctx, trackId, inst]
+                {
+                    if (ctx.loadRecordedInstrument) ctx.loadRecordedInstrument (trackId, inst.sfz, inst.name);
+                }));
+            } });
     for (auto& info : getBuiltinInstrumentList())
+        entries.push_back ({ info.name, [&menu, &ctx, trackId, track, info]
     {
         const auto type = "builtin:" + info.id;
         const bool current = track->instrument != nullptr && track->instrument->type == type;
@@ -425,7 +438,8 @@ void devicemenus::showInstrumentMenu (AppContext& ctx, int trackId, juce::Compon
             for (int i = 0; i < (int) presets.size(); ++i) sub.addItem (presets[(size_t) i].name, [choose, i] { choose (i); });
             menu.addSubMenu (info.name, sub, true, nullptr, current);
         }
-    }
+    } });
+    for (auto& e : entries) e.second();   // Piano and Marimba first, under RENASYNTH, then the devices in their usual order
 
     menu.addSectionHeader ("PLUGIN INSTRUMENTS");
     const auto plugins = ctx.engine.pluginHost.getInstruments();

@@ -186,6 +186,7 @@ private:
     void updateTitle();
     void record();
     void addTrack (Track::Type);
+    void placeUnderSelection (int newTrackId, int selectedBefore);   // a new track goes under the one that was selected
     void renameTrack (int trackId);
     void importAudio();
     void openProject();
@@ -236,6 +237,9 @@ private:
     } notice;
     juce::String suggestedProjectName;   // for "Save" after importing another DAW's project
     void saveProject (bool saveAs, std::function<void (bool)> done = {});
+    // every project lives in its own folder: <name>/<name>.renasound with <name>/Recordings beside it
+    bool saveIntoOwnFolder (juce::File chosen);
+    void createNewProjectFolder();   // File > New: where should the new project's folder go?
     void exportMixdown();
     void showAudioSettings();
     void showMessage (const juce::String& title, const juce::String& text);

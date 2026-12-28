@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Renasound VERSION 0.45.0 LANGUAGES C CXX)
+project(Renasound VERSION 0.46.0 LANGUAGES C CXX)
 
 # limón con sal: the session musician (the window is added to the app only)
 set(LCS_CORE Source/LimonConSal/LcsSession.cpp Source/LimonConSal/LcsPerformance.cpp Source/LimonConSal/LcsDirection.cpp Source/LimonConSal/LcsCompose.cpp Source/LimonConSal/LcsTransform.cpp Source/LimonConSal/LcsPerform.cpp)

@@ -34,6 +34,8 @@ class AudioCache
 public:
     AudioCache();
     AudioDataPtr load (const juce::File&);
+    // a file has moved: the loaded audio keeps playing, under its new name
+    void relocate (const juce::File& from, const juce::File& to);
     juce::AudioFormatManager formats;
 
 private:
@@ -220,6 +222,9 @@ struct Track
     // Lanes: a track can stack its clips in several rows (layers, alternative takes). All of them play
     // together; a muted lane is silent.
     int numLanes = 1;
+    // how tall each of its clip lanes is in the timeline (drag the bottom of the track to change it)
+    static constexpr int defaultHeight = 78, minHeight = 40, maxHeight = 320;
+    int height = defaultHeight;
     std::atomic<juce::uint32> mutedLanes { 0 };   // bit n = lane n muted
     bool laneMuted (int lane) const { return lane > 0 && lane < 32 && (mutedLanes.load() >> lane & 1u) != 0; }
 
@@ -337,6 +342,10 @@ public:
     void setSubmix (int trackId, int submixId);
     TrackPtr submixOf (const Track&) const;   // the submix it plays into, or nullptr
     void moveTrack (int trackId, int newIndex);
+    // a new track goes right under another (the selected one); nothing happens when there's none
+    void placeTrackUnder (int trackId, int aboveTrackId);
+    // audio files have moved (into the project's folder): clips, loaded audio and the undo history follow
+    void relocateMedia (const std::vector<std::pair<juce::File, juce::File>>& moves);
     ClipPtr addAudioClip (int trackId, const juce::File&, double startBeat);
     ClipPtr addMidiClip (int trackId, double startBeat, double lengthBeats);
     void removeClip (int clipId);

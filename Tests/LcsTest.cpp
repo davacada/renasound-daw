@@ -106,6 +106,51 @@ int lcsTests (int argc, char** argv)
         std::cout << (ok ? "saved" : "couldn't save") << "\n";
         return ok ? 0 : 1;
     }
+    if (mode == "--lcsprojfolder")
+    {
+        // a new project records into the shared folder until it's saved; then it gets its own folder and its takes move in
+        AudioCache cache; Project project (cache); AudioEngine engine (project);
+        AudioEngine::setActiveProject (&project);
+        AudioEngine::takeUnsavedMedia();
+        int failures = 0;
+        auto check = [&] (const char* what, bool ok) { std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n"; if (! ok) ++failures; };
+        check ("untitled: recordings go to the shared folder", AudioEngine::getRecordingsFolder() == AudioEngine::getSharedRecordingsFolder());
+        auto f = AudioEngine::newMediaFile ("Folder test take");
+        {
+            juce::AudioBuffer<float> b (2, 4410); b.clear(); b.setSample (0, 100, 0.5f);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> st (f.createOutputStream());
+            auto w = wav.createWriterFor (st, juce::AudioFormatWriterOptions{}.withSampleRate (44100).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        auto t = project.addTrack (Track::Type::Audio);
+        project.beginEdit();
+        auto c = project.addAudioClip (t->id, f, 0);
+        project.beginEdit();   // an undo state that names the file
+        t->height = 140;
+        const auto where = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs-folder-test");
+        where.deleteRecursively();
+        where.createDirectory();
+        juce::StringArray notMoved; juce::String err;
+        const auto saved = AudioEngine::saveProjectInOwnFolder (project, where.getChildFile ("My Tune.renasound"), notMoved, err);
+        std::cout << "        saved as " << saved.getFullPathName() << "\n";
+        check ("the project is in its own folder", saved == where.getChildFile ("My Tune").getChildFile ("My Tune.renasound") && saved.existsAsFile());
+        check ("with a Recordings folder", where.getChildFile ("My Tune").getChildFile ("Recordings").isDirectory());
+        const auto moved = where.getChildFile ("My Tune").getChildFile ("Recordings").getChildFile ("Folder test take.wav");
+        check ("the take made before saving moved in", moved.existsAsFile() && ! f.existsAsFile());
+        check ("the clip plays the moved file", c->audio != nullptr && c->audio->file == moved);
+        check ("the saved project names the moved file", saved.loadFileAsString().contains (moved.getFullPathName()));
+        check ("so does the undo history", [&] { project.undo(); auto c2 = project.findTrack (t->id); return c2 != nullptr && ! c2->clips.empty() && c2->clips[0]->audio != nullptr && c2->clips[0]->audio->file == moved; }());
+        check ("saved: recordings now go into the project's folder", AudioEngine::getRecordingsFolder() == moved.getParentDirectory());
+        if (auto tt = project.findTrack (t->id)) tt->height = 140;   // (the undo above took it back)
+        auto again = AudioEngine::saveProjectInOwnFolder (project, saved, notMoved, err);
+        check ("saving into the same folder doesn't nest another one", again == saved);
+        check ("a track's height is saved", [&] { AudioCache c3; Project p2 (c3); p2.load (saved); return ! p2.tracks.empty() && p2.tracks[0]->height == 140; }());
+        where.deleteRecursively();
+        std::cout << (failures == 0 ? "all project folder checks passed\n" : juce::String (failures) + " FAILED\n");
+        AudioEngine::setActiveProject (nullptr);
+        return failures == 0 ? 0 : 1;
+    }
     if (mode == "--lcsvalidate" && argc >= 3)
     {
         // --lcsvalidate <project>: what comes back from a provider is data, checked before it can touch the song

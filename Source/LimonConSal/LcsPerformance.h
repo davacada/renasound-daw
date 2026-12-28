@@ -72,6 +72,8 @@ struct Performance
 struct InstrumentInfo { juce::String id, name; int low, high; juce::StringArray goodFor; };
 const std::vector<InstrumentInfo>& instruments();
 const InstrumentInfo* findInstrument (const juce::String& id);
+// "piano" and "marimba" are RENASOUND's recorded instruments: their SFZ (empty for every other id)
+juce::File recordedInstrumentFile (const juce::String& id);
 
 // ---- validation ----
 struct Validation { Performance accepted; juce::StringArray rejected; };
