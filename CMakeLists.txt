@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Renasound VERSION 0.44.0 LANGUAGES C CXX)
+project(Renasound VERSION 0.45.0 LANGUAGES C CXX)
+
+# limón con sal: the session musician (the window is added to the app only)
+set(LCS_CORE Source/LimonConSal/LcsSession.cpp Source/LimonConSal/LcsPerformance.cpp Source/LimonConSal/LcsDirection.cpp Source/LimonConSal/LcsCompose.cpp Source/LimonConSal/LcsTransform.cpp Source/LimonConSal/LcsPerform.cpp)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,7 +30,7 @@ endif()
 # ---- Images baked into the app ---------------------------------------------
 set(RENASOUND_BUILD_NUMBER 0 CACHE STRING "Build number, set by CI; the updater compares it with GitHub's")
 
-juce_add_binary_data(RenasoundAssets SOURCES Resources/logo_mark.png Resources/RenasoundDocument.ico Resources/RecordedInstruments.zip)
+juce_add_binary_data(RenasoundAssets SOURCES Resources/logo_mark.png Resources/RenasoundDocument.ico Resources/RecordedInstruments.zip Resources/Fonts/InstrumentSans-Regular.ttf Resources/Fonts/InstrumentSans-SemiBold.ttf Resources/Fonts/InstrumentSans-Bold.ttf Resources/Fonts/InstrumentSans-BoldItalic.ttf)
 
 # ---- Shared settings for the app and the test --------------------------------
 set(RENASOUND_DEFINITIONS
@@ -96,7 +99,7 @@ target_sources(Renasound PRIVATE
     Source/Pitch.cpp
     Source/Drums.cpp
     Source/MixcraftImport.cpp
-    Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp Source/Sugar/SugarWindow.cpp
+    Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp ${LCS_CORE} Source/Sugar/SugarWindow.cpp Source/LimonConSal/LcsLook.cpp Source/LimonConSal/LcsWindow.cpp
     Source/SoundReplace.cpp
     Source/Score.cpp
     Source/MidiImport.cpp
@@ -115,6 +118,11 @@ target_sources(Renasound PRIVATE
     Source/UI/PitchEditor.cpp)
 
 target_include_directories(Renasound PRIVATE Source)
+
+# the sources are UTF-8 (accented words in literals): tell MSVC so
+if (MSVC)
+    target_compile_options(Renasound PRIVATE /utf-8)
+endif()
 
 target_compile_definitions(Renasound PRIVATE
     ${RENASOUND_DEFINITIONS}
@@ -136,7 +144,7 @@ option(RENASOUND_TESTS "Build the headless render test" OFF)
 if(RENASOUND_TESTS)
     juce_add_console_app(RenderTest PRODUCT_NAME "RenderTest")
     juce_generate_juce_header(RenderTest)
-    target_sources(RenderTest PRIVATE Tests/RenderTest.cpp Source/Model.cpp Source/Effects.cpp Source/StudioEq.cpp Source/Devices.cpp Source/Faceplates.cpp Source/ClipOps.cpp Source/SynthFx.cpp Source/Fx2.cpp Source/Fx3.cpp Source/MultiSampler.cpp Source/Keys.cpp Source/Fx4.cpp Source/Fx5.cpp Source/Fx6.cpp Source/Prism.cpp Source/Characters.cpp Source/FactoryPresets.cpp Source/DrumPatterns.cpp Source/UI/GearKit.cpp Source/Export.cpp Source/Pitch.cpp Source/Drums.cpp Source/MixcraftImport.cpp Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp Source/SoundReplace.cpp Source/Score.cpp Source/MidiImport.cpp Source/AudioFit.cpp Source/SoundInstrument.cpp Source/RecordedInstruments.cpp Source/AbletonImport.cpp Source/AudioEngine.cpp)
+    target_sources(RenderTest PRIVATE Tests/RenderTest.cpp Tests/LcsTest.cpp Source/Model.cpp Source/Effects.cpp Source/StudioEq.cpp Source/Devices.cpp Source/Faceplates.cpp Source/ClipOps.cpp Source/SynthFx.cpp Source/Fx2.cpp Source/Fx3.cpp Source/MultiSampler.cpp Source/Keys.cpp Source/Fx4.cpp Source/Fx5.cpp Source/Fx6.cpp Source/Prism.cpp Source/Characters.cpp Source/FactoryPresets.cpp Source/DrumPatterns.cpp Source/UI/GearKit.cpp Source/Export.cpp Source/Pitch.cpp Source/Drums.cpp Source/MixcraftImport.cpp Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp ${LCS_CORE} Source/SoundReplace.cpp Source/Score.cpp Source/MidiImport.cpp Source/AudioFit.cpp Source/SoundInstrument.cpp Source/RecordedInstruments.cpp Source/AbletonImport.cpp Source/AudioEngine.cpp)
     target_include_directories(RenderTest PRIVATE Source)
     target_compile_definitions(RenderTest PRIVATE ${RENASOUND_DEFINITIONS})
     target_link_libraries(RenderTest PRIVATE RenasoundAssets ${RENASOUND_MODULES} juce::juce_recommended_config_flags)

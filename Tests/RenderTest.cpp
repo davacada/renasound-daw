@@ -28,9 +28,12 @@
 #include "../Source/DrumPatterns.h"
 #include "../Source/Drums.h"
 
+int lcsTests (int argc, char** argv);   // LcsTest.cpp
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (argc >= 2 && juce::String (argv[1]).startsWith ("--lcs")) return lcsTests (argc, argv);
     // RenderTest --drums out.wav : a groove on every kit, one after the other
     if (argc >= 3 && juce::String (argv[1]) == "--drums")
     {

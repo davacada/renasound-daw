@@ -92,7 +92,9 @@ public:
 
     // ---- library preview ----
     void preview (AudioDataPtr);
+    void preview (AudioDataPtr, double startSample);   // from a point (A / B switching keeps the position)
     void stopPreview();
+    double getPreviewPosition() const { return previewPos.load(); }   // in the preview's samples, -1 when nothing plays
 
     // ---- mixdown ----
     bool renderToFile (const juce::File&, juce::String& errorOut);
@@ -100,7 +102,14 @@ public:
     // progress gets 0..1 and can return false to cancel. Safe to call from a background thread.
     bool renderMix (juce::AudioBuffer<float>& out, int soloTrackId, bool withMasterProcessing,
                     const std::function<bool (double)>& progress, juce::String& errorOut);
+    // the same for a stretch of the song [startBeat, endBeat), with a short tail (limón con sal's previews)
+    bool renderRange (juce::AudioBuffer<float>& out, double startBeat, double endBeat,
+                      const std::function<bool (double)>& progress, juce::String& errorOut);
     double getSampleRate() const { return sampleRate; }
+private:
+    bool renderSpan (juce::AudioBuffer<float>& out, int soloTrackId, bool withMaster, double startBeat, double endBeat,
+                     const std::function<bool (double)>& progress, juce::String& error);
+public:
 
     static juce::File getRecordingsFolder();
 

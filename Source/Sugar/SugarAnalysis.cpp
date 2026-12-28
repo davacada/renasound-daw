@@ -532,7 +532,8 @@ namespace
 }
 
 // -----------------------------------------------------------------------------
-bool analyse (AudioEngine& engine, Project& project, SessionAnalysis& out, const std::function<bool (double)>& progress, juce::String& error)
+bool analyse (AudioEngine& engine, Project& project, SessionAnalysis& out, const std::function<bool (double)>& progress, juce::String& error,
+              const TrackTap& alsoTap)
 {
     if (engine.isRecording()) { error = "Sugar can't listen while RENASOUND is recording."; return false; }
     const double sr = engine.getSampleRate();
@@ -590,8 +591,9 @@ bool analyse (AudioEngine& engine, Project& project, SessionAnalysis& out, const
     // one render measures everything
     std::unordered_map<int, std::unique_ptr<Meter>> meters;
     for (auto& a : out.tracks) meters[a.id] = std::make_unique<Meter> (sr);   // all from block 0: their frames line up
-    engine.analysisTap = [&meters, sr] (const Track& t, const juce::AudioBuffer<float>& b, int n, bool, float vol, float pan)
+    engine.analysisTap = [&meters, sr, &alsoTap] (const Track& t, const juce::AudioBuffer<float>& b, int n, bool, float vol, float pan)
     {
+        if (alsoTap) alsoTap (t, b, n, vol, pan);
         auto& m = meters[t.id];
         if (m == nullptr) m = std::make_unique<Meter> (sr);
         m->setGain (vol, pan);
@@ -811,7 +813,7 @@ void identifyRoles (SessionAnalysis& s)
     {
         for (auto* w : words)
         {
-            const juce::String word (w);
+            const juce::String word { juce::CharPointer_UTF8 (w) };   // the word lists are UTF-8 ("güiro", "batería")
             // whole word, or the start of one ("vocals", "kicks")
             for (int i = text.indexOf (word); i >= 0; i = text.indexOf (i + 1, word))
             {

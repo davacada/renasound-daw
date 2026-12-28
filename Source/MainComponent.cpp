@@ -107,7 +107,7 @@ MainComponent::MainComponent()
         timeline.repaint();
     };
 
-    for (juce::TextButton* b : { &mixdown, &sugarButton, &settingsButton, (juce::TextButton*) &themeButton })
+    for (juce::TextButton* b : { &mixdown, &sugarButton, &limonButton, &settingsButton, (juce::TextButton*) &themeButton })
         addAndMakeVisible (b);
     // + Vocoder / + Sampler: a new instrument track with that device loaded and its window open
     auto addDeviceTrack = [this] (const juce::String& type, const juce::String& name, std::function<void (FxSlot&)> setup = {}) -> FxPtr
@@ -158,6 +158,13 @@ MainComponent::MainComponent()
         if (sugarWindow == nullptr) sugarWindow = std::make_unique<sugar::SugarWindow> (ctx);
         else sugarWindow->show();
     };
+    limonButton.onClick = [this]
+    {
+        if (limonWindow == nullptr) limonWindow = std::make_unique<lcs::ui::LcsWindow> (ctx);
+        else limonWindow->show();
+    };
+    limonButton.setTooltip (juce::CharPointer_UTF8 ("lim\xc3\xb3n con sal. - the intelligent session musician: listens to the song and plays a new part with it (compose, interpret lyrics, humanise, variations, arrange)"));
+    limonButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xfff4dd38));
     sugarButton.setTooltip ("sugar. - the intelligent sound engine: listens to your song and proposes a balanced mix");
     sugarButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffff7eb6));
     settingsButton.onClick = [this] { showAudioSettings(); };
@@ -298,6 +305,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     sugarWindow.reset();   // its listening thread stops before the engine and project go
+    limonWindow.reset();   // likewise limón con sal.'s
     removeKeyListener (&typing);
     deviceWindows.clear();
     pluginManager.reset();
@@ -506,6 +514,7 @@ void MainComponent::resized()
     themeButton.setBounds (bar.removeFromRight (40));     bar.removeFromRight (4);
     updateButton.setBounds (bar.removeFromRight (112));   bar.removeFromRight (2);
     settingsButton.setBounds (bar.removeFromRight (98));  bar.removeFromRight (2);
+    limonButton.setBounds (bar.removeFromRight (62));     bar.removeFromRight (2);
     sugarButton.setBounds (bar.removeFromRight (62));     bar.removeFromRight (2);
     mixdown.setBounds (bar.removeFromRight (86));         bar.removeFromRight (10);
 

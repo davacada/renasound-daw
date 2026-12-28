@@ -516,6 +516,13 @@ void AudioEngine::preview (AudioDataPtr data)
     previewPos = previewData != nullptr ? 0.0 : -1.0;
 }
 
+void AudioEngine::preview (AudioDataPtr data, double startSample)
+{
+    const juce::SpinLock::ScopedLockType sl (previewLock);
+    previewData = std::move (data);
+    previewPos = previewData != nullptr ? juce::jlimit (0.0, (double) juce::jmax (0, previewData->buffer.getNumSamples() - 2), startSample) : -1.0;
+}
+
 void AudioEngine::stopPreview()
 {
     const juce::SpinLock::ScopedLockType sl (previewLock);
@@ -1470,9 +1477,20 @@ void AudioEngine::captureLiveNotes (const juce::MidiBuffer& live, double blockSt
 // =============================================================================
 //  Mixdown
 // =============================================================================
+bool AudioEngine::renderRange (juce::AudioBuffer<float>& out, double startBeat, double endBeat, const std::function<bool (double)>& progress, juce::String& error)
+{
+    return renderSpan (out, 0, true, startBeat, endBeat, progress, error);
+}
+
 bool AudioEngine::renderMix (juce::AudioBuffer<float>& out, int soloTrackId, bool withMaster, const std::function<bool (double)>& progress, juce::String& error)
 {
-    if (project.getEndBeat() <= 0) { error = "The project is empty."; return false; }
+    return renderSpan (out, soloTrackId, withMaster, 0.0, -1.0, progress, error);
+}
+
+bool AudioEngine::renderSpan (juce::AudioBuffer<float>& out, int soloTrackId, bool withMaster, double startBeat, double endBeat,
+                              const std::function<bool (double)>& progress, juce::String& error)
+{
+    if (project.getEndBeat() <= 0 && endBeat <= startBeat) { error = "The project is empty."; return false; }
     // sample libraries still loading (just after opening a project): wait for them, up to a minute
     for (int waited = 0; waited < 600; ++waited)
     {
@@ -1484,8 +1502,10 @@ bool AudioEngine::renderMix (juce::AudioBuffer<float>& out, int soloTrackId, boo
     }
     const juce::ScopedLock sl (project.lock);   // the live callback goes silent while we render
 
-    const double songSec = project.getEndBeat() * 60.0 / project.bpm;
-    const double totalSec = songSec + 6.0;   // room for reverb / delay tails, trimmed below
+    const bool span = endBeat > startBeat;
+    const double fromSec = span ? startBeat * 60.0 / project.bpm : 0.0;
+    const double songSec = (span ? endBeat : project.getEndBeat()) * 60.0 / project.bpm - fromSec;
+    const double totalSec = songSec + (span ? 2.0 : 6.0);   // room for reverb / delay tails, trimmed below
     const auto total = (juce::int64) (totalSec * sampleRate);
     if (total > (juce::int64) std::numeric_limits<int>::max() / 2) { error = "The song is too long to mix down."; return false; }
     out.setSize (2, (int) total);
@@ -1516,9 +1536,10 @@ bool AudioEngine::renderMix (juce::AudioBuffer<float>& out, int soloTrackId, boo
     {
         const int n = (int) std::min<juce::int64> (block, total - done);
         juce::AudioBuffer<float> sub (out.getArrayOfWritePointers(), 2, (int) done, n);
-        renderBlock (sub, (double) done / sampleRate, n, true, none, 0, false);
-        playheadSeconds = (double) done / sampleRate;
-        if (withMaster) processMaster (sub, (double) done / sampleRate, n);
+        const double at = fromSec + (double) done / sampleRate;
+        renderBlock (sub, at, n, true, none, 0, false);
+        playheadSeconds = at;
+        if (withMaster) processMaster (sub, at, n);
         if (! analysing.load()) softClip (sub, n);   // Sugar measures the real peaks, before the safety clipper
         if (progress && (done / block) % 64 == 0 && ! progress ((double) done / (double) total)) { cancelled = true; break; }
     }

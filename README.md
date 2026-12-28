@@ -6,6 +6,16 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.45: limón con sal. — the intelligent session musician
+
+- A new **limón** button (lemon yellow, next to Sugar) opens **limón con sal.**, a session musician that listens to your song (key, chords, groove, sections, which parts play, what's missing, when the vocal sings) and plays along.
+- Five modes: **Compose** (a new part that fits), **Interpret** (lyrics, emotions and your words become a sung-style line, English and Spanish), **Humanise** (a MIDI part played like a person would), **Variations** (three takes to choose from) and **Arrange** (the song's missing parts, section by section).
+- Three knobs (Expression, Complexity, Human Feel), instrument and part pickers, a timeline region (whole song, loop, bars or an analysed section), creative direction and a lyrics editor.
+- Hear it first: the preview plays the song with and without the new part (A/B). Nothing changes until **ADD TO SONG**; the part lands as ordinary MIDI on new tracks, in one undo step, and your own tracks are never edited.
+- Works with other assistants: export the analysed session as JSON and import a performance back; it's checked against the song before it can play.
+- Everything runs on your computer. Details and limits: `docs/LimonConSal.md`.
+- Fixed: Sugar now recognises instrument names with accents ("güiro", "batería").
+
 ## What's new in 0.44: Sugar 0.2 — Clean, Mix, Master and Full Sugar
 
 - **Every Sugar mode works now:** Balance, **Clean** (rumble, DC, mud, harsh resonances, sibilance, noise on vocals, uneven vocal level), **Mix** (kick/bass separation, masking, vocal clarity, compression, transients, width, reverb, delay) and **Master** (tone, glue, true-peak limiting to a loudness target).

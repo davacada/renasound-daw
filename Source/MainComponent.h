@@ -3,6 +3,7 @@
 #include "UI/TimelineView.h"
 #include "UI/VuMeter.h"
 #include "Sugar/SugarWindow.h"
+#include "LimonConSal/LcsWindow.h"
 #include "UI/PianoRoll.h"
 #include "UI/ScoreView.h"
 #include "UI/PitchEditor.h"
@@ -92,6 +93,8 @@ private:
     juce::TextButton mixdown { "Mix down" }, settingsButton { "Audio setup" }, updateButton { "Update" };
     juce::TextButton sugarButton { "Sugar" };
     std::unique_ptr<sugar::SugarWindow> sugarWindow;   // made the first time Sugar is opened
+    juce::TextButton limonButton { juce::CharPointer_UTF8 ("lim\xc3\xb3n") };
+    std::unique_ptr<lcs::ui::LcsWindow> limonWindow;   // limón con sal., made the first time it's opened
     // a square button with a painter's palette on it, next to Update
     struct PaletteButton : juce::TextButton
     {

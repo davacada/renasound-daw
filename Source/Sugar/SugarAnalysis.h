@@ -137,7 +137,10 @@ struct SessionAnalysis
 
 // Renders and measures the session. Call off the message thread; it takes the project lock while it
 // renders (as a mixdown does). `progress` gets 0..1 and returns false to cancel.
-bool analyse (AudioEngine&, Project&, SessionAnalysis& out, const std::function<bool (double)>& progress, juce::String& error);
+// `alsoTap` (optional) hears every track's audio in the same render (limón con sal listens for harmony and groove there)
+using TrackTap = std::function<void (const Track&, const juce::AudioBuffer<float>&, int numSamples, float volume, float pan)>;
+bool analyse (AudioEngine&, Project&, SessionAnalysis& out, const std::function<bool (double)>& progress, juce::String& error,
+              const TrackTap& alsoTap = {});
 
 // Fills in role / confidence / reasons from names, instruments and the measurements
 void identifyRoles (SessionAnalysis&);
