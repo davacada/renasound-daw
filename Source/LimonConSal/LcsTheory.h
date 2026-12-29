@@ -46,22 +46,46 @@ inline juce::String pcName (int pc, bool flats = false)
 
 inline int mod12 (int x) { return ((x % 12) + 12) % 12; }
 
+// colour tones written in a chord symbol (add9, maj9, m9, 6, 11, 13): the quality stays the core chord
+enum ChordExt { extAdd9 = 1, extNinth = 2, extEleventh = 4, extThirteenth = 8, extSixth = 16 };
+
 struct Chord
 {
     int root = 0, bass = -1;            // pitch classes (bass -1 = the root)
     Quality quality = Quality::None;
+    int ext = 0;                        // ChordExt bits, from a typed symbol (the listening hears the core chord)
     bool valid() const { return quality != Quality::None; }
     int bassPc() const { return bass >= 0 ? bass : root; }
     std::vector<int> pcs() const { std::vector<int> v; for (int i : qualityIntervals (quality)) v.push_back (mod12 (root + i)); return v; }
+    // the core chord plus its written colours (9ths, 11ths, 13ths, 6ths)
+    std::vector<int> colourPcs() const
+    {
+        auto v = pcs();
+        if (ext & (extAdd9 | extNinth)) v.push_back (mod12 (root + 2));
+        if (ext & extEleventh) v.push_back (mod12 (root + 5));
+        if (ext & (extThirteenth | extSixth)) v.push_back (mod12 (root + 9));
+        return v;
+    }
     bool contains (int pc) const { for (int p : pcs()) if (p == mod12 (pc)) return true; return false; }
+    bool containsColour (int pc) const { for (int p : colourPcs()) if (p == mod12 (pc)) return true; return false; }
     juce::String name (bool flats = false) const
     {
         if (! valid()) return "N";
-        auto s = pcName (root, flats) + qualitySuffix (quality);
+        juce::String q = qualitySuffix (quality);
+        if (ext & extNinth)
+        {
+            if (quality == Quality::Maj7) q = "maj9"; else if (quality == Quality::Min7) q = "m9"; else if (quality == Quality::Dom7) q = "9";
+            else q << "add9";
+        }
+        if (ext & extSixth) q << "6";
+        if (ext & extAdd9) q << "add9";
+        if (ext & extEleventh) q << (quality == Quality::Min7 || quality == Quality::Dom7 ? "(11)" : "add11");
+        if (ext & extThirteenth) q << "(13)";
+        auto s = pcName (root, flats) + q;
         if (bass >= 0 && bass != root) s << "/" << pcName (bass, flats);
         return s;
     }
-    bool operator== (const Chord& o) const { return root == o.root && quality == o.quality && bassPc() == o.bassPc(); }
+    bool operator== (const Chord& o) const { return root == o.root && quality == o.quality && bassPc() == o.bassPc() && ext == o.ext; }
 };
 
 // "Am7", "F#", "Bbmaj7/D", "Gsus4", "C5", "Edim" (anything else: invalid)
@@ -88,7 +112,22 @@ inline Chord parseChord (juce::String s)
     auto rest = s.substring (pos);
     juce::String slash;
     if (rest.contains ("/")) { slash = rest.fromFirstOccurrenceOf ("/", false, false); rest = rest.upToFirstOccurrenceOf ("/", false, false); }
+    // case matters for one thing: "M7" / "M9" is major
+    if (rest.startsWith ("M7") || rest.startsWith ("M9")) rest = "maj" + rest.substring (1);
     rest = rest.toLowerCase();
+    // colours first (they don't change the core chord)
+    if (rest.contains ("add9") || rest.contains ("add2") || rest.contains ("(9)")) c.ext |= extAdd9;
+    if (rest.startsWith ("maj9") || rest.startsWith ("ma9") || rest.startsWith ("m9") || rest.startsWith ("min9") || rest.startsWith ("9")
+        || rest.startsWith ("maj13") || rest.startsWith ("m11") || rest.startsWith ("11") || rest.startsWith ("13") || rest.startsWith ("m13")) c.ext |= extNinth;
+    if (rest.contains ("11")) c.ext |= extEleventh;
+    if (rest.contains ("13")) c.ext |= extThirteenth;
+    if ((rest.startsWith ("6") || rest.startsWith ("m6") || rest.contains ("69")) && ! rest.contains ("b6")) c.ext |= extSixth;
+    if (rest.contains ("6/9") || rest.contains ("69")) c.ext |= extAdd9;
+    if (rest.startsWith ("maj9") || rest.startsWith ("ma9") || rest.startsWith ("maj13")) rest = "maj7" + rest.substring (4);
+    else if (rest.startsWith ("m9") || rest.startsWith ("min9") || rest.startsWith ("m11") || rest.startsWith ("m13")) rest = "m7";
+    else if (rest.startsWith ("9") || rest.startsWith ("11") || rest.startsWith ("13")) rest = "7";
+    else if (rest.startsWith ("add") || rest.startsWith ("6") || rest.startsWith ("2")) rest = "";
+    else if (rest.startsWith ("m6")) rest = "m";
     if (rest.startsWith ("maj7") || rest.startsWith ("ma7") || rest == "m7+" ) c.quality = Quality::Maj7;
     else if (rest.startsWith ("m7") || rest.startsWith ("min7") || rest.startsWith ("-7")) c.quality = Quality::Min7;
     else if (rest.startsWith ("dim") || rest.startsWith ("o") || rest.startsWith ("m7b5")) c.quality = Quality::Dim;

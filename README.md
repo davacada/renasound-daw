@@ -6,6 +6,16 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.47: limón con sal. composes
+
+- **Two-handed piano**: a new part, Piano (two hands), with flowing broken chords, an expressive melody with an inner voice, rolled chords and cascading runs, growing to a climax and settling.
+- **Phrases that develop**: phrases of different lengths built from ideas the musician remembers and develops (sequence, inversion, retrograde, fragments, new rhythms, ornaments). Returning sections are varied, never copied. Chromatic passing notes, anticipations and intentional silence.
+- **Improvise**: through-composed, no phrase comes back as it was. **Density** is a new knob, separate from Complexity.
+- **Your direction, read as intent**: what you ask for and what you refuse, shown as you type ("avoid repeating arpeggios" avoids repetition, it doesn't add arpeggios). Still keyword-based: unknown words are listed.
+- **Listening back**: every part is checked for rhythm, repetition, harmony, voice independence, playability, development, dynamics and the direction; four takes are played and the best kept, then refined.
+- **Optional external AI** (off until switched on): Claude through the Anthropic API, or any OpenAI-compatible server, including Ollama and LM Studio. Keys in the macOS Keychain or Windows Credential Manager. Never sends audio. The offline musician still needs no account.
+- Typed chord symbols last until the next one and keep their colours (add9, maj9...).
+
 ## What's new in 0.46: timeline, project folders, Piano and Marimba
 
 - **The playhead lands on the grid lines you see**: a click on the ruler or the timeline snaps to the nearest bar, beat or finer line, depending on how far you're zoomed in (with Snap on), and it's drawn exactly on the line.

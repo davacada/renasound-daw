@@ -1,4 +1,4 @@
-#include "LcsEngine.h"
+#include "LcsMusic.h"
 #include "LcsProvider.h"
 
 // =============================================================================
@@ -24,24 +24,29 @@ namespace
     juce::String roleTitle (const juce::String& role)
     {
         if (role == "bass") return "Bass"; if (role == "chords") return "Chords"; if (role == "pad") return "Pad"; if (role == "arp") return "Arpeggio";
-        if (role == "counter") return "Counter-line"; if (role == "drums") return "Percussion"; return "Melody";
+        if (role == "counter") return "Counter-line"; if (role == "drums") return "Percussion"; if (role == "piano") return "Piano (two hands)"; return "Melody";
     }
     juce::String instName (const juce::String& id) { if (auto* i = findInstrument (id)) return i->name; return id; }
 
     void setupCtx (Ctx& c)
     {
         const auto& r = c.r;
-        c.dir = readDirection (r.direction);
+        {
+            const auto extra = Intent::fromVar (r.intent);
+            c.dir = readDirection (r.direction, extra.empty() ? nullptr : &extra);
+        }
         c.style = &styleFor (c.dir.style.isNotEmpty() ? c.dir.style : c.s.genre);
         c.rng = Rng ((juce::uint64) r.seed * 2654435761ULL + 17);
         c.start = r.startBeat;
         c.end = r.endBeat > r.startBeat + 0.5 ? r.endBeat : c.s.lengthBeats;
         if (c.end <= c.start) c.end = c.start + 8.0 * c.s.beatsPerBar;   // an empty song: eight bars
         c.base = r.emotion != "auto" && r.emotion.isNotEmpty() ? emotionByName (r.emotion) : Emotion { 0.1f * c.dir.brightness, 0.0f, "neutral" };
-        c.expression = juce::jlimit (0.0f, 1.0f, r.expression + 0.15f * c.dir.dynamics);
-        c.complexity = juce::jlimit (0.0f, 1.0f, r.complexity + 0.25f * c.dir.density);
+        c.expression = juce::jlimit (0.0f, 1.0f, r.expression + 0.15f * c.dir.dynamics + 0.2f * c.dir.expression);
+        c.complexity = juce::jlimit (0.0f, 1.0f, r.complexity + 0.3f * c.dir.complexity);
+        c.density = juce::jlimit (0.0f, 1.0f, r.density + 0.3f * c.dir.density);
         c.humanFeel = r.humanFeel;
-        if (! c.dir.heard.isEmpty()) c.notes.add ("Direction: " + c.dir.heard.joinIntoString (", ") + ".");
+        c.improvise = r.improvise || c.dir.improvise;
+        if (! c.dir.intent.empty()) c.notes.add ("Direction read as: " + c.dir.intent.describe() + ".");
     }
 
     Part makePart (Ctx& c, const juce::String& role, const juce::String& inst, double from, double to, std::vector<Note> notes, const juce::String& why)
@@ -49,10 +54,9 @@ namespace
         Part p;
         p.role = role; p.instrument = inst;
         p.preset = inst != "copy" && inst != "drums" ? presetFor (inst, role) : juce::String();
-        p.name = roleTitle (role) + " (" + instName (inst) + ")";
+        p.name = role == "piano" ? roleTitle (role) : roleTitle (role) + " (" + instName (inst) + ")";
         p.startBeat = from; p.endBeat = to; p.why = why;
-        feel (c, notes, role == "drums");
-        tidy (notes, from, to + 2.0);
+        tidy (notes, from, to + 2.0);   // (Human Feel is applied after listening back: see perform())
         p.notes = std::move (notes);
         return p;
     }
@@ -264,21 +268,79 @@ namespace
     }
 }
 
+namespace
+{
+    Performance performOnce (const Session& s, const Request& r, Ctx*& keep, std::unique_ptr<Ctx>& owner)
+    {
+        owner = std::make_unique<Ctx> (s, r);
+        auto& c = *owner;
+        setupCtx (c);
+        keep = &c;
+        switch (r.mode)
+        {
+            case Mode::Compose:    return compose (c);
+            case Mode::Interpret:  return interpretMode (c);
+            case Mode::Humanise:   return humaniseMode (c);
+            case Mode::Variations: return variationsMode (c);
+            case Mode::Arrange:    return arrangeMode (c);
+        }
+        return {};
+    }
+
+    float meanScore (const Session& s, const Ctx& c, const Performance& p)
+    {
+        if (p.parts.empty()) return 0;
+        float sum = 0;
+        for (auto& part : p.parts) sum += evaluate (s, c.dir.intent, part, c.improvise).overall;
+        return sum / (float) p.parts.size();
+    }
+}
+
 Performance perform (const Session& s, const Request& r)
 {
-    Ctx c (s, r);
-    setupCtx (c);
+    // Compose, Interpret and Arrange write new music: a few candidates are played and the best one is kept
+    const bool writes = r.mode == Mode::Compose || r.mode == Mode::Interpret || r.mode == Mode::Arrange;
+    std::unique_ptr<Ctx> best, cur;
+    Ctx* c = nullptr;
     Performance perf;
-    switch (r.mode)
+    float bestScore = -1;
+    const int candidates = writes ? 4 : 1;
+    juce::StringArray tried;
+    for (int k = 0; k < candidates; ++k)
     {
-        case Mode::Compose:    perf = compose (c); break;
-        case Mode::Interpret:  perf = interpretMode (c); break;
-        case Mode::Humanise:   perf = humaniseMode (c); break;
-        case Mode::Variations: perf = variationsMode (c); break;
-        case Mode::Arrange:    perf = arrangeMode (c); break;
+        Request rk = r;
+        rk.seed = r.seed + (juce::int64) k * 7919;
+        auto p = performOnce (s, rk, c, cur);
+        const float sc = writes ? meanScore (s, *c, p) : 1.0f;
+        if (writes) tried.add (juce::String (juce::roundToInt (sc * 100)) + "%");
+        if (sc > bestScore) { bestScore = sc; perf = std::move (p); best = std::move (cur); }
+        if (! writes) break;
     }
+    Ctx& ctx = *best;
+    // listening back: each part is checked, refined when it falls short, then played with Human Feel
+    juce::StringArray report;
+    const bool humanTiming = r.mode == Mode::Humanise || r.mode == Mode::Variations;
+    for (auto& part : perf.parts)
+    {
+        auto ev = evaluate (s, ctx.dir.intent, part, ctx.improvise, humanTiming);
+        // the in-place fixes are always worth doing (they change nothing that's fine)
+        {
+            juce::StringArray fixes;
+            refineInPlace (s, ctx.dir.intent, part, ctx.improvise, fixes);
+            if (! fixes.isEmpty())
+            {
+                ev = evaluate (s, ctx.dir.intent, part, ctx.improvise, humanTiming);
+                report.add ("Refined " + part.name + ": " + fixes.joinIntoString ("; ") + ".");
+            }
+        }
+        part.evaluation = ev.toVar();
+        report.add ("Listened back to " + part.name + ": " + ev.summary() + (ev.problems.isEmpty() ? juce::String (".") : ". Still: " + ev.problems.joinIntoString ("; ") + "."));
+        if (! humanTiming && part.instrument != "copy") feel (ctx, part.notes, part.role == "drums");
+    }
+    if (writes && candidates > 1) report.insert (0, "Played " + juce::String (candidates) + " takes and kept the best (" + tried.joinIntoString (", ") + ").");
     perf.basedOn = s.fingerprint;
-    for (auto& n : c.notes) perf.notes.addIfNotAlreadyThere (n);
+    for (auto& n : ctx.notes) perf.notes.addIfNotAlreadyThere (n);
+    for (auto& n : report) perf.notes.add (n);
     return perf;
 }
 
@@ -288,7 +350,7 @@ namespace
     class LocalProvider : public Provider
     {
     public:
-        juce::String getName() const override { return juce::String (juce::CharPointer_UTF8 ("lim\xc3\xb3n con sal local musician 0.1")); }
+        juce::String getName() const override { return juce::String (juce::CharPointer_UTF8 ("lim\xc3\xb3n con sal local musician 0.2")); }
         bool isLocal() const override { return true; }
         juce::String perform (const juce::String& sessionJson, const juce::String& requestJson, juce::String& error) override
         {

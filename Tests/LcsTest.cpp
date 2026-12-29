@@ -106,6 +106,40 @@ int lcsTests (int argc, char** argv)
         std::cout << (ok ? "saved" : "couldn't save") << "\n";
         return ok ? 0 : 1;
     }
+    if (mode == "--lcsintent" && argc >= 3)
+    {
+        // --lcsintent "<direction>": how the direction is read (structured intent)
+        const auto in = lcs::readIntent (juce::String::fromUTF8 (argv[2]));
+        for (auto& i : in.items)
+            std::cout << "  " << (i.negative ? "AVOID " : "WANT  ") << i.kind << ":" << i.id << (i.target.isNotEmpty() ? " [" + i.target + "]" : juce::String())
+                      << (i.amount < 1.0f ? " (a little)" : "") << "   <- \"" << i.heard << "\"\n";
+        std::cout << in.describe() << "\n";
+        return 0;
+    }
+    if (mode == "--lcsremote" && argc >= 5)
+    {
+        // --lcsremote <project> <openai-compatible endpoint> <model> [direction]: the external path, through a plan or a performance
+        AudioCache cache; Project project (cache); AudioEngine engine (project);
+        if (! project.load (juce::File (argv[2]))) { std::cerr << "can't load\n"; return 1; }
+        engine.prepareAllOffline();
+        sugar::Sandbox box (project, engine.getSampleRate());
+        lcs::Session s; juce::String err;
+        if (! lcs::analyseSession (box.getEngine(), box.getProject(), s, {}, err)) { std::cerr << err << "\n"; return 1; }
+        lcs::ProviderSettings ps; ps.kind = "openai"; ps.endpoint = argv[3]; ps.model = argv[4]; ps.enabled = true;
+        juce::String why;
+        auto provider = lcs::createProvider (ps, "test-key", why);
+        std::cout << "provider: " << provider->getName() << (why.isNotEmpty() ? " (" + why + ")" : juce::String()) << "\n";
+        lcs::Request r; r.mode = lcs::Mode::Compose; r.startBeat = 0; r.endBeat = 32;
+        r.direction = argc >= 6 ? juce::String (argv[5]) : juce::String ("neoclassical piano, avoid repeating arpeggios");
+        const auto json = provider->perform (s.toJson(), juce::JSON::toString (r.toVar()), err);
+        if (json.isEmpty()) { std::cout << "error: " << err << "\n"; return 1; }
+        juce::StringArray problems;
+        auto perf = lcs::Performance::fromJson (json, problems);
+        auto v = lcs::validate (perf, project);
+        std::cout << "answer from: " << perf.provider << "\n" << "parts: " << (int) v.accepted.parts.size() << ", notes: " << v.accepted.noteCount() << ", rejected: " << v.rejected.joinIntoString (" | ") << "\n";
+        for (auto& n : perf.notes) std::cout << "  note: " << n << "\n";
+        return v.accepted.empty() ? 1 : 0;
+    }
     if (mode == "--lcsprojfolder")
     {
         // a new project records into the shared folder until it's saved; then it gets its own folder and its takes move in
@@ -274,6 +308,8 @@ int lcsTests (int argc, char** argv)
         if (opt.count ("expression")) r.expression = opt["expression"].getFloatValue();
         if (opt.count ("complexity")) r.complexity = opt["complexity"].getFloatValue();
         if (opt.count ("human")) r.humanFeel = opt["human"].getFloatValue();
+        if (opt.count ("density")) r.density = opt["density"].getFloatValue();
+        if (opt.count ("improvise")) r.improvise = opt["improvise"].getIntValue() != 0;
         if (opt.count ("direction")) r.direction = opt["direction"];
         if (opt.count ("emotion")) r.emotion = opt["emotion"];
         if (opt.count ("seed")) r.seed = opt["seed"].getLargeIntValue();

@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Renasound VERSION 0.46.0 LANGUAGES C CXX)
+project(Renasound VERSION 0.47.0 LANGUAGES C CXX)
 
 # limón con sal: the session musician (the window is added to the app only)
-set(LCS_CORE Source/LimonConSal/LcsSession.cpp Source/LimonConSal/LcsPerformance.cpp Source/LimonConSal/LcsDirection.cpp Source/LimonConSal/LcsCompose.cpp Source/LimonConSal/LcsTransform.cpp Source/LimonConSal/LcsPerform.cpp)
+set(LCS_CORE Source/LimonConSal/LcsSession.cpp Source/LimonConSal/LcsPerformance.cpp Source/LimonConSal/LcsDirection.cpp Source/LimonConSal/LcsCompose.cpp Source/LimonConSal/LcsTransform.cpp Source/LimonConSal/LcsPerform.cpp Source/LimonConSal/LcsPhrase.cpp Source/LimonConSal/LcsPiano.cpp Source/LimonConSal/LcsEvaluate.cpp Source/LimonConSal/LcsRemote.cpp)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -99,7 +99,7 @@ target_sources(Renasound PRIVATE
     Source/Pitch.cpp
     Source/Drums.cpp
     Source/MixcraftImport.cpp
-    Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp ${LCS_CORE} Source/Sugar/SugarWindow.cpp Source/LimonConSal/LcsLook.cpp Source/LimonConSal/LcsWindow.cpp
+    Source/SoundMatch.cpp Source/FxMatch.cpp Source/BleedRemover.cpp Source/Sugar/SugarAnalysis.cpp Source/Sugar/SugarPlan.cpp Source/Sugar/SugarBalance.cpp Source/Sugar/SugarSandbox.cpp Source/Sugar/SugarGenre.cpp Source/Sugar/SugarLocal.cpp Source/Sugar/SugarClean.cpp Source/Sugar/SugarMix.cpp Source/Sugar/SugarMaster.cpp Source/Sugar/SugarRefine.cpp Source/Sugar/SugarEvaluate.cpp ${LCS_CORE} Source/Sugar/SugarWindow.cpp Source/LimonConSal/LcsLook.cpp Source/LimonConSal/LcsWindow.cpp Source/LimonConSal/LcsCredentials.cpp
     Source/SoundReplace.cpp
     Source/Score.cpp
     Source/MidiImport.cpp
@@ -122,6 +122,12 @@ target_include_directories(Renasound PRIVATE Source)
 # the sources are UTF-8 (accented words in literals): tell MSVC so
 if (MSVC)
     target_compile_options(Renasound PRIVATE /utf-8)
+endif()
+# limón con sal. keeps API keys in the macOS Keychain (Security framework) / Windows Credential Manager (Advapi32)
+if (APPLE)
+    target_link_libraries(Renasound PRIVATE "-framework Security")
+elseif (WIN32)
+    target_link_libraries(Renasound PRIVATE Advapi32)
 endif()
 
 target_compile_definitions(Renasound PRIVATE

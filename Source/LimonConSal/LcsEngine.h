@@ -1,6 +1,7 @@
 #pragma once
 #include "LcsSession.h"
 #include "LcsPerformance.h"
+#include "LcsIntent.h"
 
 // =============================================================================
 //  limón con sal. — the session musician's mind (shared by every mode)
@@ -23,7 +24,10 @@ Emotion emotionByName (const juce::String&);
 
 struct Direction
 {
+    Intent intent;                          // the structured reading everything below comes from
     float density = 0, registerShift = 0, articulation = 0, dynamics = 0, brightness = 0, syncopation = 0, build = 0, tension = 0;
+    float complexity = 0, expression = 0;
+    bool improvise = false;
     int swing = 0;                         // -1 straight, 0 the song's, 1 swung
     bool answerVocal = false;
     juce::String style, part, instrument;  // when the words name them
@@ -31,7 +35,7 @@ struct Direction
     juce::StringArray heard;
     Emotion at (float pos, const Emotion& fallback) const;
 };
-Direction readDirection (const juce::String& text);
+Direction readDirection (const juce::String& text, const Intent* extra = nullptr);   // extra: items from a plan
 
 struct Syllable { juce::String text; bool stressed = false, wordStart = false, wordEnd = false, lineEnd = false, stanzaEnd = false; int line = 0, stanza = 0; };
 std::vector<Syllable> syllabify (const juce::String& lyrics, bool* spanish = nullptr);
@@ -65,6 +69,9 @@ struct Ctx
     Emotion base;                            // the request's emotion (or a neutral one)
     // the knobs, already moved by the direction
     float expression = 0.5f, complexity = 0.5f, humanFeel = 0.5f;
+    float density = 0.5f;                    // how many notes (independent of complexity)
+    bool improvise = false;                  // through-composed: phrases develop, never come back verbatim
+    float intensityAt (double beat) const;   // the emotional intensity along the region, 0..1 (LcsPhrase.cpp)
     juce::StringArray notes;                 // for the person
 
     Ctx (const Session& session, const Request& request) : s (session), r (request) {}

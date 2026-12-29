@@ -3,6 +3,9 @@
 #include "LcsSession.h"
 #include "LcsPerformance.h"
 #include "LcsProvider.h"
+#include "LcsIntent.h"
+#include "LcsMusic.h"
+#include "LcsCredentials.h"
 #include "../Sugar/SugarSandbox.h"
 #include "../UI/AppContext.h"
 
@@ -54,9 +57,12 @@ public:
         AudioDataPtr keepA;                        // renderOnly: the "without" preview is still right
     };
 
-    Job (Project& live, double rate, Provider& p, Input i)
-        : juce::Thread ("limon con sal"), box (std::make_unique<sugar::Sandbox> (live, rate)), provider (p), in (std::move (i)), sampleRate (rate),
-          liveFingerprint (sugar::fingerprint (live)) {}
+    Job (Project& live, double rate, std::unique_ptr<Provider> p, Input i)
+        : juce::Thread ("limon con sal"), box (std::make_unique<sugar::Sandbox> (live, rate)), providerOwned (std::move (p)), provider (*providerOwned), in (std::move (i)), sampleRate (rate),
+          liveFingerprint (sugar::fingerprint (live))
+    {
+        provider.shouldStop = [this] { return threadShouldExit(); };
+    }
     ~Job() override { stopThread (60000); }
 
     std::atomic<double> progress { 0 };
@@ -116,8 +122,16 @@ private:
             {
                 setStage (Status::Composing, "The musician is writing the part");
                 progress = 0.58;
-                const auto json = provider.perform (session->toJson(), juce::JSON::toString (in.request.toVar()), error);
+                auto json = provider.perform (session->toJson(), juce::JSON::toString (in.request.toVar()), error);
                 if (threadShouldExit()) return;
+                if (json.isEmpty() && ! provider.isLocal())
+                {
+                    // the external musician couldn't answer: the local one plays, and says why
+                    notes.add (provider.getName() + " didn't answer (" + error + "), so the local musician played.");
+                    error.clear();
+                    setStage (Status::Composing, "The local musician is writing the part");
+                    json = createLocalProvider()->perform (session->toJson(), juce::JSON::toString (in.request.toVar()), error);
+                }
                 if (json.isEmpty()) { if (error.isEmpty()) error = "The musician didn't answer."; return; }
                 juce::StringArray problems;
                 perf = Performance::fromJson (json, problems);
@@ -127,6 +141,7 @@ private:
             perf = v.accepted;
             notes.addArray (v.rejected);
             if (perf.empty()) { error = "Nothing playable came back" + (notes.isEmpty() ? juce::String (".") : ": " + notes[0]); return; }
+            listenBack();
         }
         else perf = in.performance;
 
@@ -166,6 +181,60 @@ private:
         ok = true;
     }
 
+    // every answer, from any provider, is listened back to; an external provider gets one chance to refine its answer
+    void listenBack()
+    {
+        const auto extra = Intent::fromVar (in.request.intent);
+        const auto dir = readDirection (in.request.direction, extra.empty() ? nullptr : &extra);
+        const bool improvise = in.request.improvise || dir.improvise;
+        auto check = [&] (Performance& p, juce::StringArray& report) -> float
+        {
+            float sum = 0;
+            for (auto& part : p.parts)
+            {
+                if (! part.evaluation.isVoid()) { sum += (float) (double) part.evaluation["overall"]; continue; }   // the local musician checked it already
+                juce::StringArray fixes;
+                refineInPlace (*session, dir.intent, part, improvise, fixes);
+                const auto ev = evaluate (*session, dir.intent, part, improvise, in.request.mode == Mode::Humanise || in.request.mode == Mode::Variations);
+                part.evaluation = ev.toVar();
+                for (auto& f : fixes) report.add ("Refined " + part.name + ": " + f + ".");
+                report.add ("Listened back to " + part.name + ": " + ev.summary() + (ev.problems.isEmpty() ? juce::String (".") : ". Still: " + ev.problems.joinIntoString ("; ") + "."));
+                sum += ev.overall;
+            }
+            return p.parts.empty() ? 0.0f : sum / (float) p.parts.size();
+        };
+        juce::StringArray report;
+        float score = check (perf, report);
+        bool weak = false;
+        for (auto& part : perf.parts)
+        {
+            const auto& e = part.evaluation;
+            weak = weak || (double) e["overall"] < 0.8 || (double) e["harmony"] < 0.6 || (double) e["playability"] < 0.75 || (double) e["compliance"] < 0.7 || (double) e["repetition"] < 0.6;
+        }
+        if (weak && ! in.imported && ! provider.isLocal() && provider.canRefine() && ! threadShouldExit())
+        {
+            setStage (Status::Composing, "The musician is refining what listening back found");
+            juce::Array<juce::var> evs;
+            for (auto& part : perf.parts) evs.add (part.evaluation);
+            juce::String err;
+            const auto json = provider.refine (session->toJson(), juce::JSON::toString (in.request.toVar()), perf.toJson(), juce::JSON::toString (juce::var (evs)), err);
+            if (json.isNotEmpty() && ! threadShouldExit())
+            {
+                juce::StringArray problems, report2;
+                auto again = Performance::fromJson (json, problems);
+                auto v2 = validate (again, box->getProject(), liveFingerprint);
+                if (! v2.accepted.empty())
+                {
+                    const float score2 = check (v2.accepted, report2);
+                    if (score2 > score) { perf = v2.accepted; report = report2; report.insert (0, "A second, refined answer scored better and replaced the first."); }
+                    else report.add ("A refined answer was tried but didn't score better.");
+                }
+            }
+            else if (err.isNotEmpty()) report.add ("Refinement didn't come back: " + err);
+        }
+        for (auto& r : report) perf.notes.addIfNotAlreadyThere (r);
+    }
+
     bool render (AudioDataPtr& out, double q0, double q1)
     {
         juce::AudioBuffer<float> buf;
@@ -183,6 +252,7 @@ private:
     }
 
     std::unique_ptr<sugar::Sandbox> box;
+    std::unique_ptr<Provider> providerOwned;
     Provider& provider;
     Input in;
     double sampleRate;
@@ -408,7 +478,7 @@ private:
 class Panel : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
-    explicit Panel (AppContext& c) : ctx (c), provider (createLocalProvider())
+    explicit Panel (AppContext& c) : ctx (c), settings (ProviderSettings::load())
     {
         setWantsKeyboardFocus (false);
         setTitle (u8s ("limón con sal."));
@@ -459,7 +529,8 @@ public:
         }
 
         knobs.add (new Knob ("Expression", "How much the part moves: dynamics, accents and contour. Low is even and calm, high is shaped and dramatic.", 0.5));
-        knobs.add (new Knob ("Complexity", "How much it plays and how rich it is: density, chord extensions, ornaments and fills.", 0.5));
+        knobs.add (new Knob ("Complexity", "How elaborate it is: chord colours and chromatic notes, rhythms, how ideas are developed, inner voices, runs. Not how many notes: that's Density.", 0.5));
+        knobs.add (new Knob ("Density", "How many notes: from a few, with space around them, to many. Independent of Complexity.", 0.5));
         knobs.add (new Knob ("Human Feel", "How played it feels: timing that breathes with the groove, velocity variation, strums. Zero is quantised.", 0.5));
         for (auto* k : knobs) { addAndMakeVisible (k); k->onChange = [this] { settingsChanged(); }; }
 
@@ -469,8 +540,8 @@ public:
         part.setTooltip ("What to play. Automatic writes what the song is missing (or a counter-line when it has everything).");
         part.addItem ("Automatic", 1);
         part.addSeparator();
-        const char* parts[] = { "Bass", "Chords", "Pad", "Arpeggio", "Melody", "Counter-line", "Drums" };
-        for (int i = 0; i < 7; ++i) part.addItem (parts[i], 2 + i);
+        const char* parts[] = { "Bass", "Chords", "Pad", "Arpeggio", "Melody", "Counter-line", "Drums", "Piano (two hands)" };
+        for (int i = 0; i < 8; ++i) part.addItem (parts[i], 2 + i);
         part.setSelectedId (1, juce::dontSendNotification);
         region.setTitle ("Timeline region");
         region.setTooltip ("Where in the song to play. Sections appear here after the song has been analysed once.");
@@ -503,7 +574,13 @@ public:
         direction.setFont (font (size::body));
         direction.setTextToShowWhenEmpty (u8s ("Creative direction, in your words: \"sparse and warm, then build into the chorus\", \"más alegre, con swing\", \"answer the vocal\""), col::muted.withAlpha (0.55f));
         direction.setTitle ("Creative direction");
-        direction.onTextChange = [this] { settingsChanged(); };
+        direction.onTextChange = [this]
+        {
+            // the reading shows before anything is played
+            intentText = readIntent (direction.getText()).describe();
+            if (! intentArea.isEmpty()) repaint (intentArea);
+            settingsChanged();
+        };
         addAndMakeVisible (direction);
 
         lyricsHeader.getProperties().set ("lcs", "chip");
@@ -525,6 +602,79 @@ public:
         freshTake.setButtonText ("A new take every time (otherwise the same settings play the same part)");
         freshTake.setToggleState (true, juce::dontSendNotification);
         for (auto* t : { &replaceSource, &freshTake }) addChildComponent (t);
+
+        improvise.setButtonText ("Improvise: the ideas keep developing, no phrase comes back as it was");
+        improvise.setTooltip ("Through-composed: the musician develops its ideas (sequence, inversion, fragmentation...) and never plays a phrase or a bar shape again note for note.");
+        improvise.onClick = [this] { settingsChanged(); };
+        addAndMakeVisible (improvise);
+
+        // ---- the musician: local, or an external model (off until switched on) ----
+        providerKind.setTitle ("Musician");
+        for (int i = 0; i < (int) providerKinds().size(); ++i) providerKind.addItem (providerKinds()[(size_t) i].name, i + 1);
+        providerKind.onChange = [this]
+        {
+            const int i = providerKind.getSelectedId() - 1;
+            if (i < 0 || i >= (int) providerKinds().size()) return;
+            const auto& k = providerKinds()[(size_t) i];
+            if (k.id != settings.kind)
+            {
+                settings.save();
+                settings.kind = k.id;
+                auto loaded = ProviderSettings::load();   // that kind's own model, address and switch
+                settings.model = loaded.kind == k.id ? loaded.model : k.defaultModel;
+                settings.endpoint = loaded.kind == k.id ? loaded.endpoint : k.defaultEndpoint;
+                settings.enabled = loaded.kind == k.id && loaded.enabled;
+                settings.save();
+            }
+            refreshProviderControls();
+            layoutChanged();
+        };
+        providerModel.setEditableText (true);
+        providerModel.setTitle ("Model");
+        providerModel.setTextWhenNothingSelected ("model name");
+        providerModel.onChange = [this] { settings.model = providerModel.getText().trim(); settings.save(); repaint (providerLine); };
+        providerEndpoint.setTitle ("Server address");
+        providerEndpoint.setFont (font (size::small));
+        providerEndpoint.setTextToShowWhenEmpty ("https://api.openai.com/v1   or   http://localhost:11434/v1 (Ollama)", col::muted.withAlpha (0.5f));
+        providerEndpoint.onTextChange = [this] { settings.endpoint = providerEndpoint.getText().trim(); settings.save(); };
+        providerKey.setTitle ("API key");
+        providerKey.setFont (font (size::small));
+        providerKey.setPasswordCharacter ((juce::juce_wchar) 0x2022);
+        providerKey.setTextToShowWhenEmpty (juce::String ("API key (kept in ") + credentials::storeName() + ")", col::muted.withAlpha (0.5f));
+        for (auto* b : { &saveKey, &forgetKey, &testProvider }) { b->getProperties().set ("lcs", "secondary"); addChildComponent (b); }
+        saveKey.onClick = [this]
+        {
+            std::string err;
+            const auto key = providerKey.getText().trim();
+            if (key.isEmpty()) { setStatus (status, "Type the key first."); return; }
+            if (credentials::save (settings.kind.toStdString(), key.toStdString(), err))
+            {
+                providerKey.clear();
+                setStatus (status, juce::String ("Key saved in ") + credentials::storeName() + ".");
+            }
+            else setStatus (Status::Error, juce::String (err));
+            refreshProviderControls();
+        };
+        forgetKey.onClick = [this] { credentials::remove (settings.kind.toStdString()); setStatus (status, "Key removed."); refreshProviderControls(); };
+        testProvider.onClick = [this] { testConnection(); };
+        providerOn.setButtonText ("Use it");
+        providerOn.setTooltip ("Switched off, the local musician plays. Switched on, this provider is asked first (the local musician steps in if it can't answer).");
+        providerOn.onClick = [this]
+        {
+            if (! providerOn.getToggleState()) { settings.enabled = false; settings.save(); refreshProviderControls(); return; }
+            // switching an external musician on: say exactly what will be sent, once
+            providerOn.setToggleState (false, juce::dontSendNotification);
+            juce::Component::SafePointer<Panel> safe (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Use an external musician?",
+                                                whatIsSent() + "\n\nIt goes to " + providerName() + ". You can switch it off at any time.", "Use it", "Cancel", nullptr,
+                                                juce::ModalCallbackFunction::create ([safe] (int r)
+                                                {
+                                                    if (safe == nullptr || r == 0) return;
+                                                    safe->settings.enabled = true; safe->settings.save();
+                                                    safe->refreshProviderControls();
+                                                }));
+        };
+        for (juce::Component* cc : std::initializer_list<juce::Component*> { &providerKind, &providerModel, &providerEndpoint, &providerKey, &providerOn }) addChildComponent (cc);
         for (auto* b : { &exportSession, &importPerf, &exportPerf }) { b->getProperties().set ("lcs", "secondary"); addChildComponent (b); }
         exportSession.setTooltip ("Save the analysed session and this request as JSON, for another assistant to answer with a limon.performance/1 file");
         exportSession.onClick = [this] { exportSessionJson(); };
@@ -550,12 +700,14 @@ public:
         newTake.setExplicitFocusOrder (order++);
         for (auto* k : knobs) k->slider.setExplicitFocusOrder (order++);
         for (juce::Component* cc : std::initializer_list<juce::Component*> { &source, &instrument, &part, &region, &fromBar, &toBar, &emotion, &direction, &lyricsHeader, &lyrics,
-                                     &advancedHeader, &replaceSource, &freshTake, &exportSession, &importPerf, &exportPerf, &ab, &flavour, &undo })
+                                     &improvise, &advancedHeader, &replaceSource, &freshTake, &exportSession, &importPerf, &exportPerf,
+                                     &providerKind, &providerModel, &providerEndpoint, &providerKey, &saveKey, &forgetKey, &providerOn, &testProvider, &ab, &flavour, &undo })
             cc->setExplicitFocusOrder (order++);
 
         fillInstruments();
         refreshSources();
         refreshRegions();
+        refreshProviderControls();
         setMode (Mode::Compose);
         setStatus (Status::Ready, "Pick a mode, set the knobs, press ADD FLAVOUR. Nothing is added until you say so.");
         ctx.project.addChangeListener (this);
@@ -566,6 +718,7 @@ public:
         ctx.project.removeChangeListener (this);
         stopTimer();
         if (job != nullptr) { job->onDone = nullptr; job->signalThreadShouldExit(); job.reset(); }
+        if (tester != nullptr) tester->stopThread (5000);   // (an answer that comes later finds the window gone)
         stopOurPreview();
     }
 
@@ -626,7 +779,14 @@ public:
             // not in capitals: upper-casing accented letters depends on the system's locale
             g.setFont (font (size::small));
             g.setColour (col::muted);
-            g.drawText ("Musician: " + provider->getName() + " (on this computer, no network)", providerLine, juce::Justification::centredLeft, true);
+            g.drawFittedText (providerText(), providerLine, juce::Justification::topLeft, 4, 1.0f);
+        }
+        if (! intentArea.isEmpty())
+        {
+            g.setFont (font (size::small));
+            g.setColour (intentText.isEmpty() ? col::muted.withAlpha (0.6f) : col::citrus);
+            g.drawFittedText (intentText.isEmpty() ? u8s ("As you write, what the musician understood shows here (it reads keywords and phrases, in English and Spanish: \"avoid repeating arpeggios\" is a request to avoid repetition, not for arpeggios).")
+                                                   : "Understood: " + intentText, intentArea, juce::Justification::topLeft, 3, 1.0f);
         }
         paintStatus (g);
     }
@@ -672,9 +832,10 @@ private:
         {
             const int h = 150;
             plates.push_back ({ m, y, inner, h });
-            const int kw = juce::jmin (150, (inner - 40) / 3);
-            const int gap = (inner - kw * 3) / 4;
-            for (int i = 0; i < 3; ++i) knobs[i]->setBounds (m + gap + i * (kw + gap), y + 10, kw, h - 18);
+            const int nk = knobs.size();
+            const int kw = juce::jmin (150, (inner - 40) / nk);
+            const int gap = (inner - kw * nk) / (nk + 1);
+            for (int i = 0; i < knobs.size(); ++i) knobs[i]->setBounds (m + gap + i * (kw + gap), y + 10, kw, h - 18);
             y += h + 16;
         }
         // instrument, timeline region, emotion
@@ -715,6 +876,8 @@ private:
             }
             else regionInfo = juce::Rectangle<int> (m + 12, yy + 4, inner - 24, 36);
             yy += emo ? 44 + 10 : 40 + 6;
+            improvise.setVisible (! usesSource (mode));
+            if (improvise.isVisible()) { improvise.setBounds (m + 10, yy - 4, inner - 20, 24); yy += 24; }
             plates.push_back ({ m, top, inner, yy - top });
             y = yy + 16;
         }
@@ -723,7 +886,9 @@ private:
             captions.push_back ({ { m + 2, y, inner, 14 }, "Creative direction" });
             y += 18;
             direction.setBounds (m, y, inner, 72);
-            y += 72 + 10;
+            y += 72 + 4;
+            intentArea = { m + 2, y, inner - 4, 30 };
+            y += 30 + 8;
             const bool canLyrics = usesLyrics (mode);
             lyricsHeader.setButtonText (juce::String (lyricsOpen ? "- " : "+ ") + "Lyrics" + (canLyrics ? "" : "  (used by Interpret)"));
             lyricsHeader.setBounds (m, y, canLyrics ? 110 : 210, 24);
@@ -733,7 +898,11 @@ private:
             advancedHeader.setButtonText (juce::String (advancedOpen ? "- " : "+ ") + "Advanced");
             advancedHeader.setBounds (m, y, 110, 24);
             y += 24 + 8;
-            for (juce::Component* cc : std::initializer_list<juce::Component*> { &replaceSource, &freshTake, &exportSession, &importPerf, &exportPerf }) cc->setVisible (advancedOpen);
+            for (juce::Component* cc : std::initializer_list<juce::Component*> { &replaceSource, &freshTake, &exportSession, &importPerf, &exportPerf, &providerKind }) cc->setVisible (advancedOpen);
+            const auto* pk = findProviderKind (settings.kind);
+            const bool external = advancedOpen && pk != nullptr && ! pk->local;
+            for (juce::Component* cc : std::initializer_list<juce::Component*> { &providerModel, &providerKey, &saveKey, &forgetKey, &providerOn, &testProvider }) cc->setVisible (external);
+            providerEndpoint.setVisible (external && pk->needsEndpoint);
             if (! advancedOpen) providerLine = {};
             if (advancedOpen)
             {
@@ -743,8 +912,28 @@ private:
                 exportSession.setBounds (row.removeFromLeft (150)); row.removeFromLeft (8);
                 importPerf.setBounds (row.removeFromLeft (170)); row.removeFromLeft (8);
                 exportPerf.setBounds (row.removeFromLeft (170));
+                y += 28 + 12;
+                captions.push_back ({ { m + 2, y, inner, 14 }, "Musician" });
+                y += 18;
+                auto r1 = juce::Rectangle<int> (m, y, inner, 28);
+                providerKind.setBounds (r1.removeFromLeft (juce::jmin (300, inner / 2)));
+                r1.removeFromLeft (8);
+                providerModel.setBounds (r1);
                 y += 28 + 6;
-                providerLine = { m, y, inner, 16 }; y += 22;
+                if (providerEndpoint.isVisible()) { providerEndpoint.setBounds (m, y, inner, 26); y += 26 + 6; }
+                if (providerKey.isVisible())
+                {
+                    auto r2 = juce::Rectangle<int> (m, y, inner, 26);
+                    forgetKey.setBounds (r2.removeFromRight (70)); r2.removeFromRight (6);
+                    saveKey.setBounds (r2.removeFromRight (90)); r2.removeFromRight (6);
+                    providerKey.setBounds (r2);
+                    y += 26 + 6;
+                    auto r3 = juce::Rectangle<int> (m, y, inner, 26);
+                    testProvider.setBounds (r3.removeFromRight (130)); r3.removeFromRight (8);
+                    providerOn.setBounds (r3);
+                    y += 26 + 6;
+                }
+                providerLine = { m, y, inner, 58 }; y += 62;
             }
             y += 6;
         }
@@ -761,6 +950,85 @@ private:
         statusArea = { m, y, inner, 26 };
         y += 26 + 12;
         layoutHeight = y;
+    }
+
+    // ------------------------------------------------------------------ the musician (provider)
+    juce::String providerName() const
+    {
+        const auto* k = findProviderKind (settings.kind);
+        return k == nullptr ? juce::String ("?") : k->local ? k->name : k->name + " (" + settings.model + ")";
+    }
+
+    bool hasKey() const { std::string k; return credentials::load (settings.kind.toStdString(), k); }
+
+    juce::String providerText() const
+    {
+        const auto* k = findProviderKind (settings.kind);
+        if (k == nullptr || k->local)
+            return u8s ("The local musician plays on this computer: no account, no key, no network. Its reading of the direction is keyword based.");
+        juce::String t;
+        if (testResult.isNotEmpty()) t << "Test: " << testResult << "\n";
+        t << k->description << "\n";
+        t << (settings.enabled ? "Switched on. " : "Switched off: the local musician plays. ")
+          << (k->needsKey ? (hasKey() ? juce::String ("A key is saved in ") + credentials::storeName() + ". " : juce::String (k->keyOptional ? "No key saved (fine for a local server). " : "No key saved yet. ")) : juce::String())
+          << whatIsSent();
+        return t;
+    }
+
+    void refreshProviderControls()
+    {
+        for (int i = 0; i < (int) providerKinds().size(); ++i)
+            if (providerKinds()[(size_t) i].id == settings.kind) providerKind.setSelectedId (i + 1, juce::dontSendNotification);
+        const auto* k = findProviderKind (settings.kind);
+        providerModel.clear (juce::dontSendNotification);
+        if (k != nullptr) for (int i = 0; i < k->suggestedModels.size(); ++i) providerModel.addItem (k->suggestedModels[i], i + 1);
+        providerModel.setText (settings.model, juce::dontSendNotification);
+        providerEndpoint.setText (settings.endpoint, false);
+        providerOn.setToggleState (settings.enabled, juce::dontSendNotification);
+        forgetKey.setEnabled (hasKey());
+        testResult.clear();
+        repaint (providerLine);
+    }
+
+    std::unique_ptr<Provider> makeProvider (juce::String& why) const
+    {
+        std::string key;
+        credentials::load (settings.kind.toStdString(), key);
+        auto p = createProvider (settings, juce::String::fromUTF8 (key.c_str()), why);
+        juce::ignoreUnused (p);
+        return p;
+    }
+
+    // a small request (four bars) to the external musician: does it answer, and with something RENASOUND can use?
+    void testConnection()
+    {
+        if (tester != nullptr && tester->isThreadRunning()) return;
+        if (! settings.enabled) { testResult = "switch it on first."; repaint (providerLine); return; }
+        juce::String why;
+        auto p = makeProvider (why);
+        if (p->isLocal()) { testResult = why; repaint (providerLine); return; }
+        testResult = "asking...";
+        repaint (providerLine);
+        Session s; s.bpm = ctx.project.bpm; s.beatsPerBar = ctx.project.beatsPerBar; s.lengthBeats = 16; s.key.tonic = 0;
+        Request r; r.startBeat = 0; r.endBeat = 16; r.part = "melody"; r.direction = "a short test: four bars of melody";
+        struct T : juce::Thread
+        {
+            T (std::unique_ptr<Provider> pr, juce::String sj, juce::String rj, juce::Component::SafePointer<Panel> o)
+                : juce::Thread ("limon test"), p (std::move (pr)), sessionJson (std::move (sj)), requestJson (std::move (rj)), owner (o) {}
+            void run() override
+            {
+                juce::String err;
+                p->shouldStop = [this] { return threadShouldExit(); };
+                const auto json = p->perform (sessionJson, requestJson, err);
+                juce::String result;
+                if (json.isEmpty()) result = "no answer: " + err;
+                else { juce::StringArray problems; auto perf = Performance::fromJson (json, problems); result = perf.empty() ? "it answered, but with nothing playable." : "it answered with " + juce::String (perf.noteCount()) + " notes. Ready."; }
+                juce::MessageManager::callAsync ([o = owner, result] { if (o != nullptr) { o->testResult = result; o->repaint (o->providerLine); } });
+            }
+            std::unique_ptr<Provider> p; juce::String sessionJson, requestJson; juce::Component::SafePointer<Panel> owner;
+        };
+        tester = std::make_unique<T> (std::move (p), s.toJson(), juce::JSON::toString (r.toVar()), juce::Component::SafePointer<Panel> (this));
+        tester->startThread();
     }
 
     // ------------------------------------------------------------------ status
@@ -1139,11 +1407,12 @@ private:
         r.mode = mode;
         const int iid = instrument.getSelectedId();
         r.instrument = iid == 2 ? "copy" : iid >= 10 && iid - 10 < (int) instruments().size() ? instruments()[(size_t) (iid - 10)].id : juce::String ("auto");
-        static const char* partIds[] = { "auto", "bass", "chords", "pad", "arp", "melody", "counter", "drums" };
-        r.part = usesSource (mode) ? juce::String ("auto") : juce::String (partIds[juce::jlimit (0, 7, part.getSelectedId() - 1)]);
+        static const char* partIds[] = { "auto", "bass", "chords", "pad", "arp", "melody", "counter", "drums", "piano" };
+        r.part = usesSource (mode) ? juce::String ("auto") : juce::String (partIds[juce::jlimit (0, 8, part.getSelectedId() - 1)]);
         const auto [a, b] = regionBeats();
         r.startBeat = a; r.endBeat = b;
-        r.expression = knobs[0]->get(); r.complexity = knobs[1]->get(); r.humanFeel = knobs[2]->get();
+        r.expression = knobs[0]->get(); r.complexity = knobs[1]->get(); r.density = knobs[2]->get(); r.humanFeel = knobs[3]->get();
+        r.improvise = improvise.getToggleState() && ! usesSource (mode);
         r.direction = direction.getText().trim();
         if (usesLyrics (mode)) r.lyrics = lyrics.getText().trim();
         r.emotion = usesEmotion (mode) && emotion.getSelectedId() >= 2 ? juce::String (emotions[emotion.getSelectedId() - 2]) : juce::String ("auto");
@@ -1204,7 +1473,10 @@ private:
     {
         stopOurPreview();
         pendingAfterJob = std::move (then);
-        job = std::make_unique<Job> (ctx.project, ctx.engine.getSampleRate(), *provider, std::move (in));
+        juce::String why;
+        auto provider = makeProvider (why);
+        if (why.isNotEmpty()) statusDetail = why;
+        job = std::make_unique<Job> (ctx.project, ctx.engine.getSampleRate(), std::move (provider), std::move (in));
         juce::Component::SafePointer<Panel> safe (this);
         job->onDone = [safe] { if (safe != nullptr) safe->jobDone(); };
         status = job->input().session != nullptr || job->input().renderOnly ? Status::Composing : Status::Analysing;
@@ -1460,7 +1732,9 @@ private:
     }
 
     AppContext& ctx;
-    std::unique_ptr<Provider> provider;
+    ProviderSettings settings;
+    juce::String intentText;
+    juce::Rectangle<int> intentArea;
     static constexpr const char* emotions[] = { "tender", "melancholic", "hopeful", "joyful", "intense", "dark", "dreamy", "romantic", "angry", "playful", "nostalgic", "epic" };
 
     Mode mode = Mode::Compose;
@@ -1473,7 +1747,12 @@ private:
     juce::ComboBox instrument, part, region, source, emotion;
     juce::TextEditor fromBar, toBar, direction, lyrics;
     juce::TextButton lyricsHeader, advancedHeader;
-    juce::ToggleButton replaceSource, freshTake;
+    juce::ToggleButton replaceSource, freshTake, improvise, providerOn;
+    juce::ComboBox providerKind, providerModel;
+    juce::TextEditor providerEndpoint, providerKey;
+    juce::TextButton saveKey { "Save key" }, forgetKey { "Forget" }, testProvider { "Test connection" };
+    std::unique_ptr<juce::Thread> tester;
+    juce::String testResult;
     juce::TextButton exportSession { "Export session..." }, importPerf { "Import performance..." }, exportPerf { "Export performance..." };
     juce::TextButton ab { "A / B" }, flavour { "ADD FLAVOUR" }, undo { "Undo" };
     bool lyricsOpen = false, advancedOpen = false, partChosen = false, modeSet = false;

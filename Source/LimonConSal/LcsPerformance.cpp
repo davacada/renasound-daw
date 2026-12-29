@@ -21,7 +21,7 @@ Mode modeFromId (const juce::String& s)
 const std::vector<InstrumentInfo>& instruments()
 {
     static const std::vector<InstrumentInfo> list {
-        { "piano", "Piano", 24, 100, { "chords", "melody", "arp", "pad" } },          // the recorded grand (RENASOUND's own recording)
+        { "piano", "Piano", 24, 100, { "piano", "chords", "melody", "arp", "pad" } },          // the recorded grand (RENASOUND's own recording)
         { "marimba", "Marimba", 45, 96, { "arp", "melody", "counter", "chords" } },   // the recorded marimba
         { "epiano", "Electric Piano", 36, 88, { "chords", "pad", "arp", "melody" } },
         { "organ", "Organ", 36, 88, { "chords", "pad" } },
@@ -112,8 +112,16 @@ juce::var Request::toVar() const
     if (sourceInstrument.isNotEmpty()) o->setProperty ("sourceInstrument", sourceInstrument);
     o->setProperty ("startBeat", r3 (startBeat)); o->setProperty ("endBeat", r3 (endBeat));
     o->setProperty ("expression", r3 (expression)); o->setProperty ("complexity", r3 (complexity)); o->setProperty ("humanFeel", r3 (humanFeel));
+    o->setProperty ("density", r3 (density)); o->setProperty ("improvise", improvise);
     o->setProperty ("direction", direction); o->setProperty ("lyrics", lyrics); o->setProperty ("emotion", emotion);
     o->setProperty ("variations", variations); o->setProperty ("seed", seed); o->setProperty ("replaceSource", replaceSource);
+    if (! intensity.empty())
+    {
+        juce::Array<juce::var> k;
+        for (auto& [bar, v] : intensity) { juce::Array<juce::var> p; p.add (bar); p.add (v); k.add (p); }
+        o->setProperty ("intensity", k);
+    }
+    if (! intent.isVoid()) o->setProperty ("intent", intent);
     return juce::var (o);
 }
 
@@ -133,10 +141,18 @@ Request Request::fromVar (const juce::var& v, juce::StringArray& problems)
     if (num (v["expression"], d)) r.expression = (float) juce::jlimit (0.0, 1.0, d);
     if (num (v["complexity"], d)) r.complexity = (float) juce::jlimit (0.0, 1.0, d);
     if (num (v["humanFeel"], d)) r.humanFeel = (float) juce::jlimit (0.0, 1.0, d);
+    if (num (v["density"], d)) r.density = (float) juce::jlimit (0.0, 1.0, d);
+    if (v.hasProperty ("improvise")) r.improvise = (bool) v["improvise"];
     r.direction = clean (v["direction"], 2000); r.lyrics = clean (v["lyrics"], 20000); r.emotion = clean (v["emotion"], 30);
     if (r.emotion.isEmpty()) r.emotion = "auto";
     r.variations = juce::jlimit (1, 5, (int) v["variations"] == 0 ? 3 : (int) v["variations"]);
     r.seed = (juce::int64) v["seed"];
+    if (auto* k = v["intensity"].getArray())
+        for (auto& p : *k)
+            if (p.isArray() && p.size() >= 2 && r.intensity.size() < 256)
+                r.intensity.push_back ({ juce::jlimit (0.0, 4096.0, (double) p[0]), (float) juce::jlimit (0.0, 1.0, (double) p[1]) });
+    std::sort (r.intensity.begin(), r.intensity.end());
+    if (v["intent"].isObject()) r.intent = v["intent"];
     r.replaceSource = v["replaceSource"].isVoid() ? true : (bool) v["replaceSource"];
     return r;
 }
@@ -161,6 +177,7 @@ juce::var Performance::toVar() const
         o->setProperty ("startBeat", r3 (p.startBeat)); o->setProperty ("endBeat", r3 (p.endBeat));
         if (p.alternative >= 0) o->setProperty ("alternative", p.alternative);
         o->setProperty ("why", p.why);
+        if (! p.evaluation.isVoid()) o->setProperty ("evaluation", p.evaluation);
         o->setProperty ("notes", notesVar (p.notes));
         ps.add (juce::var (o));
     }
@@ -301,6 +318,8 @@ bool addToProject (const Performance& perf, int alternative, Project& project, A
         if (inst != nullptr) project.setInstrument (t->id, inst);
         else if (p.instrument != "copy" || (src != nullptr && src->instrument != nullptr)) error = "The instrument for " + p.name + " couldn't be made (" + err + "); it plays the track's own synth.";
         if (src != nullptr && p.instrument == "copy") { t->volume = src->volume; t->pan = src->pan; t->submixId = src->submixId; }
+        // the recorded piano is a full, loud instrument: a two-handed part starts well under the song (the fader is yours)
+        if (p.instrument == "piano") t->volume = p.role == "piano" ? 0.42f : 0.55f;
         // one clip over the part's region; notes relative to it
         const double start = p.startBeat;
         double end = p.endBeat;

@@ -341,6 +341,15 @@ namespace
         for (int w = nWin - 1; w >= 0; --w) { path[(size_t) w] = st; st = back[(size_t) w][(size_t) st]; }
 
         s.chords.clear();
+        // how long a typed symbol usually lasts (the median distance between them; a bar when there's only one)
+        double typedSpacing = s.beatsPerBar;
+        if (x.raw.typed.size() > 1)
+        {
+            std::vector<double> gaps;
+            for (auto it = x.raw.typed.begin(); std::next (it) != x.raw.typed.end(); ++it) gaps.push_back (std::next (it)->first - it->first);
+            std::nth_element (gaps.begin(), gaps.begin() + (long) gaps.size() / 2, gaps.end());
+            typedSpacing = juce::jmax (1.0, gaps[gaps.size() / 2]);
+        }
         for (int w = 0; w < nWin; ++w)
         {
             const int p = path[(size_t) w];
@@ -352,19 +361,33 @@ namespace
             int bassPc = 0; for (int i = 1; i < 12; ++i) if (bb[(size_t) i] > bb[(size_t) bassPc]) bassPc = i;
             double bTot = 0; for (auto v : bb) bTot += v;
             if (cd.valid() && bTot > 0 && bb[(size_t) bassPc] > 0.65 * bTot && bb[(size_t) cd.root] < 0.15 * bTot && bassPc != cd.root && cd.contains (bassPc)) cd.bass = bassPc;
-            // a chord symbol typed in the score is the truth ("-" means "no chord here")
+            // a chord symbol typed in the score is the truth ("-" means "no chord here"), and it lasts until the next
+            // one, as on a chord chart (after the last one: for as long as the symbols usually last)
             bool typed = false;
-            for (auto it = x.raw.typed.lower_bound ((double) w * win - 1.0e-6); it != x.raw.typed.end() && it->first < (double) (w + 1) * win - 1.0e-6; ++it)
+            if (! x.raw.typed.empty())
             {
-                cd = it->second.trim() == "-" ? Chord() : parseChord (it->second);
-                typed = true;
-                break;
+                auto it = x.raw.typed.upper_bound ((double) (w + 1) * win - 1.0e-6);
+                if (it != x.raw.typed.begin())
+                {
+                    --it;
+                    const bool isLast = std::next (it) == x.raw.typed.end();
+                    if (! isLast || (double) w * win < it->first + typedSpacing - 1.0e-6)
+                    {
+                        cd = it->second.trim() == "-" ? Chord() : parseChord (it->second);
+                        typed = true;
+                    }
+                }
             }
             // confidence: the chosen chord against the best other
             double best = score[(size_t) w][(size_t) p], other = -10;
             for (int k = 0; k < nStates; ++k) if (k != p) other = juce::jmax (other, score[(size_t) w][(size_t) k]);
             const float conf = typed ? 1.0f : (float) juce::jlimit (0.0, 1.0, (best - other) * 5.0 + 0.3);
-            if (typed) { s.chords.push_back ({ (double) w * win, (double) win, cd, conf, true }); continue; }
+            if (typed)
+            {
+                if (! s.chords.empty() && s.chords.back().typed && s.chords.back().chord == cd) s.chords.back().length += win;
+                else s.chords.push_back ({ (double) w * win, (double) win, cd, conf, true });
+                continue;
+            }
             if (! s.chords.empty() && s.chords.back().chord == cd && ! s.chords.back().typed)
             {
                 auto& last = s.chords.back();

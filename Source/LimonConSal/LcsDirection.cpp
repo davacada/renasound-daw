@@ -81,81 +81,396 @@ Emotion Direction::at (float pos, const Emotion& fallback) const
     return arc.back().second;
 }
 
-Direction readDirection (const juce::String& textIn)
+// -----------------------------------------------------------------------------
+//  Intent: what the direction asks for, positive and negative (keyword and phrase based)
+// -----------------------------------------------------------------------------
+namespace
+{
+    struct Lex { const char* kind; const char* id; float sign; std::vector<const char*> phrases; };   // (a vector: an initializer_list would dangle)
+    // a phrase is words matched as stems ("arpeg" matches arpeggio, arpeggios, arpegio); a trailing $ means the whole word
+    const std::vector<Lex>& lexiconOfIntent()
+    {
+        static const std::vector<Lex> l {
+            // ---- techniques ----
+            { "technique", "broken-chords", 1, { "broken chord", "acordes partidos", "acorde partido", "acordes rotos", "alberti", "flowing chord", "acordes fluidos" } },
+            { "technique", "arpeggio", 1, { "arpeg", "arpegg" } },
+            { "technique", "runs", 1, { "run$", "runs$", "cascad", "scale run", "escalas$", "corrida", "glissand", "flourish", "fioritura", "torrent" } },
+            { "technique", "ostinato", 1, { "ostinat" } },
+            { "technique", "chromatic", 1, { "chromat", "cromat", "passing note", "notas de paso" } },
+            { "technique", "counterpoint", 1, { "counterpoint", "contrapunt", "independent voice", "independent line", "voces independientes", "two voices", "dos voces", "polyphon", "polifon", "inner voice", "voz interior" } },
+            { "technique", "block-chords", 1, { "block chord", "acordes plaque", "stab", "acordes en bloque" } },
+            { "technique", "octaves", 1, { "octaves$", "octavas$", "in octaves", "en octavas" } },
+            { "technique", "ornaments", 1, { "ornament", "trill", "trino", "grace note", "adorno", "mordent", "apoyatura" } },
+            { "technique", "silence", 1, { "silence", "silenc", "space$", "espacio", "rest$", "rests$", "breath", "respir", "pausa", "pause", "room to breathe" } },
+            { "technique", "improvisation", 1, { "improvis", "improv$", "freeform", "free form", "free-form", "jam$", "spontan", "espontan" } },
+            { "technique", "rubato", 1, { "rubato", "free time", "tempo libre" } },
+            { "technique", "development", 1, { "develop", "desarroll", "motif", "motivo", "theme$", "themes$", "tema$", "evolv", "evolucion", "evolution", "through-compos", "through compos", "variation", "variacion" } },
+            { "technique", "crossing", 1, { "cross hand", "hand cross", "crossing hand", "cruce de manos", "cruzando las manos" } },
+            { "technique", "pedal-tone", 1, { "pedal point", "pedal tone", "drone", "bordon", "nota pedal" } },
+            { "technique", "call-response", 1, { "call and response", "answer the vocal", "respond", "pregunta y respuesta", "between the vocal", "around the vocal", "entre la voz", "fill the gap", "rellen" } },
+            { "technique", "repetition", 1, { "repetition", "repeti", "repeat", "repet", "loop$", "loops$", "loopy" } },
+            // ---- qualities (sign: which way the words push) ----
+            { "quality", "density", 1, { "busy", "dense", "lots of notes", "muchas notas", "more notes", "mas notas", "virtuos", "full of notes", "notey" } },
+            { "quality", "density", -1, { "sparse", "minimal", "few notes", "pocas notas", "minimo", "spacious", "airy" } },
+            { "quality", "complexity", 1, { "complex", "complej", "intricate", "elaborate", "elaborad", "sophistic", "rich harmon", "rica armon", "advanced" } },
+            { "quality", "complexity", -1, { "simple", "sencill", "basic", "basico", "plain" } },
+            { "quality", "register", 1, { "high$", "higher", "agud", "up an octave", "una octava arriba", "upper register" } },
+            { "quality", "register", -1, { "low$", "lower", "deep", "grave", "down an octave", "una octava abajo", "low register" } },
+            { "quality", "articulation", 1, { "legato", "smooth", "flowing", "long notes", "notas largas", "ligad", "sustained", "fluid", "fluido" } },
+            { "quality", "articulation", -1, { "staccato", "short notes", "notas cortas", "choppy", "punchy", "cortad", "detached" } },
+            { "quality", "dynamics", 1, { "loud", "strong", "powerful", "aggressive", "fuerte", "potente", "agresiv", "forte$" } },
+            { "quality", "dynamics", -1, { "soft", "quiet", "gentle", "delicate", "suave", "bajito", "delicad", "piano dynamic", "pianissimo" } },
+            { "quality", "brightness", 1, { "bright", "uplifting", "brillante", "luminos" } },
+            { "quality", "brightness", -1, { "darker", "moody", "oscur", "somber", "sombri" } },
+            { "quality", "tension", 1, { "tense", "tension", "dissonan", "jazzy", "tenso", "disonan" } },
+            { "quality", "syncopation", 1, { "syncopat", "sincop", "off-beat", "offbeat", "contratiempo", "funky" } },
+            { "quality", "straight", 1, { "on the beat", "straight", "a tiempo", "cuadrad" } },
+            { "quality", "swing", 1, { "swing", "shuffle", "swung" } },
+            { "quality", "build", 1, { "build", "grow", "crescendo", "rise", "crece", "sube", "va creciendo", "intensif", "gradual", "climax", "climax$", "culmin", "peak$" } },
+            { "quality", "build", -1, { "fade", "calm down", "wind down", "diminuendo", "se apaga", "baja la energia", "relaja" } },
+            { "quality", "expression", 1, { "expressive", "expresiv", "emotional", "emotiv", "dynamic$", "dinamic" } },
+            // ---- styles ----
+            { "style", "neoclassical", 1, { "neoclassic", "neo-classic", "neoclasic", "neo classic", "modern classical", "clasico moderno", "classical", "clasic", "contemporary piano" } },
+            { "style", "latin", 1, { "cumbia", "salsa", "latin", "bachata", "tropical" } },
+            { "style", "reggaeton", 1, { "reggaeton", "dembow", "perreo" } },
+            { "style", "pop", 1, { "pop$" } },
+            { "style", "electronic", 1, { "house$", "techno", "edm$", "electronic", "electronica" } },
+            { "style", "hiphop", 1, { "hip hop", "hip-hop", "trap$", "rap$" } },
+            { "style", "rock", 1, { "rock$", "punk" } },
+            { "style", "jazz", 1, { "jazz", "bossa" } },
+            { "style", "folk", 1, { "folk", "acoustic", "ballad", "balada" } },
+            { "style", "cinematic", 1, { "cinematic", "film$", "orchestral", "cinematograf", "soundtrack", "banda sonora" } },
+            // ---- parts ----
+            { "part", "piano", 1, { "two hand", "two-hand", "both hands", "dos manos", "piano solo", "solo piano", "left hand", "right hand", "mano izquierda", "mano derecha" } },
+            { "part", "bass", 1, { "bassline", "bass line", "linea de bajo", "bajo$", "bass$" } },
+            { "part", "chords", 1, { "chords$", "acordes$", "comping" } },
+            { "part", "pad", 1, { "pad$", "pads$", "colchon" } },
+            { "part", "counter", 1, { "counter melody", "countermelody", "counter-melody", "contramelodia", "counter line", "counter-line" } },
+            { "part", "melody", 1, { "melody", "melodia", "riff$", "hook$", "tune$" } },
+            { "part", "drums", 1, { "drums", "beat$", "bateria", "percussion", "percusion" } },
+            // ---- instruments ----
+            { "instrument", "mutedtrumpet", 1, { "muted trumpet", "trompeta con sordina" } },
+            { "instrument", "trumpet", 1, { "trumpet", "trompeta" } },
+            { "instrument", "trombone", 1, { "trombone", "trombon" } },
+            { "instrument", "sax", 1, { "sax" } },
+            { "instrument", "organ", 1, { "organ", "organo" } },
+            { "instrument", "epiano", 1, { "rhodes", "electric piano", "piano electrico", "e-piano", "epiano", "wurli" } },
+            { "instrument", "piano", 1, { "piano$", "grand piano", "acoustic piano", "piano de cola" } },
+            { "instrument", "marimba", 1, { "marimba" } },
+            { "instrument", "twin", 1, { "strings", "cuerdas" } },
+            { "instrument", "rave", 1, { "synth lead", "pluck" } },
+            { "instrument", "acid", 1, { "acid", "808" } },
+            { "instrument", "ribbon", 1, { "glide" } },
+        };
+        return l;
+    }
+
+    // modifiers that make "repeating X" mean "repetition, in X"
+    bool isRepetitionModifier (const juce::String& w)
+    {
+        for (auto* m : { "repeat", "repetit", "repeti", "repet", "same", "predictab", "predecib", "mechanic", "mecanic", "boring", "aburrid", "static", "estatic", "monoton", "loop", "identical", "identic", "cyclic", "ciclic" })
+            if (w.startsWith (m)) return true;
+        return false;
+    }
+    bool isNegator (const juce::String& w, float& amount)
+    {
+        amount = 1.0f;
+        for (auto* n : { "no", "not", "dont", "never", "avoid", "avoiding", "without", "stop", "sin", "nunca", "evita", "evitar", "evitando", "nada", "ni", "skip", "instead", "rather", "lugar", "vez", "nor", "refrain", "except" })
+            if (w == n) return true;
+        for (auto* n : { "less", "fewer", "menos", "reduce", "reduc", "fewer" })
+            if (w.startsWith (n)) { amount = 0.5f; return true; }
+        return false;
+    }
+    bool isClauseStart (const juce::String& w)
+    {
+        for (auto* p : { "but", "pero", "however", "though", "although", "sino", "then", "luego", "despues", "use", "add", "play", "make", "let", "keep", "with", "usa", "toca", "haz", "deja", "con", "more", "mas", "and then", "focus", "prefer", "include", "want", "quiero" })
+            if (w == p) return true;
+        return false;
+    }
+
+    juce::String techniqueLabel (const juce::String& id)
+    {
+        if (id == "broken-chords") return "flowing broken chords"; if (id == "arpeggio") return "arpeggios"; if (id == "runs") return "runs and cascades";
+        if (id == "counterpoint") return "independent voices"; if (id == "block-chords") return "block chords"; if (id == "silence") return "space and silence";
+        if (id == "improvisation") return "improvisation"; if (id == "development") return "thematic development"; if (id == "crossing") return "hand crossings";
+        if (id == "pedal-tone") return "pedal tones"; if (id == "call-response") return "answering the vocal"; if (id == "chromatic") return "chromatic passing notes";
+        return id;
+    }
+    juce::String qualityLabel (const juce::String& id, bool up)
+    {
+        if (id == "density") return up ? "more notes" : "fewer notes"; if (id == "complexity") return up ? "more elaborate" : "simpler";
+        if (id == "register") return up ? "higher" : "lower"; if (id == "articulation") return up ? "legato" : "short notes";
+        if (id == "dynamics") return up ? "stronger" : "softer"; if (id == "brightness") return up ? "brighter" : "darker"; if (id == "tension") return up ? "more tension" : "less tension";
+        if (id == "syncopation") return up ? "syncopated" : "less syncopated"; if (id == "straight") return up ? "straight, on the beat" : "not straight";
+        if (id == "swing") return up ? "swung" : "not swung"; if (id == "build") return up ? "builds" : "winds down"; if (id == "expression") return up ? "more expressive" : "less expressive";
+        return id;
+    }
+}
+
+bool Intent::wants (const juce::String& kind, const juce::String& id) const
+{
+    for (auto& i : items) if (i.kind == kind && i.id == id && ! i.negative) return true;
+    return false;
+}
+
+bool Intent::avoids (const juce::String& kind, const juce::String& id, const juce::String& target) const
+{
+    for (auto& i : items) if (i.kind == kind && i.id == id && i.negative && (target.isEmpty() || i.target.isEmpty() || i.target == target)) return true;
+    return false;
+}
+
+float Intent::amountOf (const juce::String& kind, const juce::String& id) const
+{
+    float a = 0;
+    for (auto& i : items) if (i.kind == kind && i.id == id) a += (i.negative ? -1.0f : 1.0f) * i.amount;
+    return a;
+}
+
+juce::String Intent::first (const juce::String& kind) const
+{
+    for (auto& i : items) if (i.kind == kind && ! i.negative) return i.id;
+    return {};
+}
+
+juce::String Intent::describe() const
+{
+    juce::StringArray will, avoid, inst, style, feel, parts;
+    for (auto& i : items)
+    {
+        juce::String label;
+        if (i.kind == "technique") label = techniqueLabel (i.id);
+        else if (i.kind == "quality") label = qualityLabel (i.id, (i.amount >= 0) != i.negative);
+        else label = i.id;
+        if (i.target == "lh") label << " (left hand)"; else if (i.target == "rh") label << " (right hand)";
+        else if (i.target.isNotEmpty()) label << " (in the " << techniqueLabel (i.target) << ")";
+        if (i.kind == "instrument") { (i.negative ? avoid : inst).addIfNotAlreadyThere (i.negative ? "the " + label : findInstrument (i.id) != nullptr ? findInstrument (i.id)->name : label); continue; }
+        if (i.kind == "style") { (i.negative ? avoid : style).addIfNotAlreadyThere (label); continue; }
+        if (i.kind == "emotion") { (i.negative ? avoid : feel).addIfNotAlreadyThere (i.negative ? "feeling " + label : label); continue; }
+        if (i.kind == "part") { (i.negative ? avoid : parts).addIfNotAlreadyThere (i.id == "piano" ? juce::String ("two hands") : label); continue; }
+        if (i.kind == "quality") { will.addIfNotAlreadyThere (label); continue; }   // the label already says which way
+        (i.negative ? avoid : will).addIfNotAlreadyThere ((i.negative && i.amount < 1.0f ? "less " : "") + label);
+    }
+    juce::StringArray out;
+    if (! will.isEmpty()) out.add ("Will play: " + will.joinIntoString (", "));
+    if (! avoid.isEmpty()) out.add ("Will avoid: " + avoid.joinIntoString (", "));
+    if (! parts.isEmpty()) out.add ("Part: " + parts.joinIntoString (", "));
+    if (! inst.isEmpty()) out.add ("Instrument: " + inst.joinIntoString (", "));
+    if (! style.isEmpty()) out.add ("Style: " + style.joinIntoString (", "));
+    if (! feel.isEmpty()) out.add ("Feeling: " + feel.joinIntoString (" > "));
+    if (! unknownWords.isEmpty()) out.add ("Not recognised: " + unknownWords.joinIntoString (", "));
+    return out.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
+}
+
+juce::var Intent::toVar() const
+{
+    juce::Array<juce::var> a;
+    for (auto& i : items)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("kind", i.kind); o->setProperty ("id", i.id); o->setProperty ("negative", i.negative);
+        o->setProperty ("amount", i.amount); if (i.target.isNotEmpty()) o->setProperty ("target", i.target);
+        o->setProperty ("heard", i.heard);
+        a.add (juce::var (o));
+    }
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("items", a);
+    o->setProperty ("reading", "keyword and phrase based (English, Spanish)");
+    return juce::var (o);
+}
+
+Intent Intent::fromVar (const juce::var& v)
+{
+    Intent in;
+    if (auto* a = v["items"].getArray())
+        for (auto& x : *a)
+        {
+            IntentItem i;
+            i.kind = x["kind"].toString().substring (0, 20); i.id = x["id"].toString().substring (0, 40);
+            i.negative = (bool) x["negative"]; i.amount = juce::jlimit (0.0f, 2.0f, x.hasProperty ("amount") ? (float) (double) x["amount"] : 1.0f);
+            i.target = x["target"].toString().substring (0, 40); i.heard = x["heard"].toString().substring (0, 80);
+            if (i.kind.isNotEmpty() && i.id.isNotEmpty() && in.items.size() < 64) in.items.push_back (i);
+        }
+    return in;
+}
+
+Intent readIntent (const juce::String& textIn)
+{
+    Intent in;
+    // words and clause marks; apostrophes go ("don't" -> "dont")
+    auto text = fold (textIn).replace ("'", "").replace (juce::CharPointer_UTF8 ("\xe2\x80\x99"), "");
+    struct Tok { juce::String w; bool boundaryBefore = false; bool commaBefore = false; };
+    std::vector<Tok> toks;
+    {
+        juce::String cur; bool boundary = true, comma = false;
+        auto flush = [&] { if (cur.isNotEmpty()) { toks.push_back ({ cur, boundary, comma }); boundary = comma = false; cur.clear(); } };
+        for (auto c : text)
+        {
+            if (juce::CharacterFunctions::isLetterOrDigit (c) || c == '-' || c == '#') { cur << juce::String::charToString (c); continue; }
+            flush();
+            if (c == '.' || c == ';' || c == '!' || c == '?' || c == '\n' || c == ':' || c == '(' || c == ')') boundary = true;
+            else if (c == ',' || c == '/') comma = true;
+            else if (c == '>') boundary = true;   // "->"
+        }
+        flush();
+    }
+    if (toks.empty()) return in;
+    const auto& lex = lexiconOfIntent();
+    // match a phrase at token i: each word a stem (or the whole word, with $)
+    auto matchAt = [&toks] (size_t i, const juce::String& phrase) -> int
+    {
+        juce::StringArray ws; ws.addTokens (phrase, " ", "");
+        if (i + (size_t) ws.size() > toks.size()) return 0;
+        for (int k = 0; k < ws.size(); ++k)
+        {
+            auto w = ws[k];
+            const bool whole = w.endsWith ("$");
+            if (whole) w = w.dropLastCharacters (1);
+            const auto& t = toks[i + (size_t) k].w;
+            if (whole ? t != w : ! t.startsWith (w)) return 0;
+            if (k > 0 && toks[i + (size_t) k].boundaryBefore) return 0;
+        }
+        return ws.size();
+    };
+
+    bool neg = false; float negAmount = 1; juce::String hand;
+    std::set<size_t> used;
+    for (size_t i = 0; i < toks.size(); ++i)
+    {
+        const auto& w = toks[i].w;
+        if (toks[i].boundaryBefore || isClauseStart (w) || (toks[i].commaBefore && (isClauseStart (w) || ! neg))) { neg = false; hand = {}; }
+        if (toks[i].boundaryBefore) hand = {};
+        float a = 1;
+        if (isNegator (w, a)) { neg = true; negAmount = a; if (i + 1 < toks.size() && toks[i + 1].w == "too") negAmount = 0.5f; continue; }
+        if (w == "left" || w == "izquierda") { if (i + 1 < toks.size() && (toks[i + 1].w.startsWith ("hand") || toks[i + 1].w.startsWith ("mano"))) hand = "lh"; }
+        if (w == "right" || w == "derecha") { if (i + 1 < toks.size() && (toks[i + 1].w.startsWith ("hand") || toks[i + 1].w.startsWith ("mano"))) hand = "rh"; }
+        if (w == "mano" && i + 1 < toks.size()) { if (toks[i + 1].w == "izquierda") hand = "lh"; else if (toks[i + 1].w == "derecha") hand = "rh"; }
+        if (used.count (i)) continue;
+
+        // "repeating arpeggios" / "arpegios repetitivos": repetition, in the arpeggios (the arpeggio itself isn't asked for or refused)
+        if (isRepetitionModifier (w))
+        {
+            juce::String target;
+            for (size_t k = i + 1; k < juce::jmin (toks.size(), i + 4) && ! toks[k].boundaryBefore; ++k)
+            {
+                for (auto& e : lex)
+                    if (juce::String (e.kind) == "technique" || juce::String (e.kind) == "part")
+                        for (auto* ph : e.phrases)
+                            if (const int n = matchAt (k, ph); n > 0 && juce::String (e.id) != "repetition") { target = e.id; for (int q = 0; q < n; ++q) used.insert (k + (size_t) q); break; }
+                if (target.isNotEmpty()) break;
+                if (toks[k].w.startsWith ("pattern") || toks[k].w.startsWith ("patron") || toks[k].w.startsWith ("phrase") || toks[k].w.startsWith ("frase")) { target = "phrases"; used.insert (k); break; }
+            }
+            // ...and the Spanish order: "arpegios repetitivos"
+            if (target.isEmpty() && i > 0)
+                for (auto& e : lex)
+                    if ((juce::String (e.kind) == "technique" || juce::String (e.kind) == "part") && juce::String (e.id) != "repetition")
+                        for (auto* ph : e.phrases) if (matchAt (i - 1, ph) == 1) { target = e.id; break; }
+            if (target.isNotEmpty())
+            {
+                // drop the noun's own item if it was taken before the modifier (Spanish order)
+                in.items.erase (std::remove_if (in.items.begin(), in.items.end(), [&] (const IntentItem& x) { return x.id == target && x.heard == toks[i - (i > 0 ? 1 : 0)].w && (x.kind == "technique" || x.kind == "part"); }), in.items.end());
+                in.items.push_back ({ "technique", "repetition", neg, neg ? negAmount : 1.0f, target, w + " " + target });
+                continue;
+            }
+        }
+        // the longest phrase that matches here
+        const Lex* best = nullptr; int bestN = 0;
+        for (auto& e : lex)
+            for (auto* ph : e.phrases)
+                if (const int n = matchAt (i, ph); n > bestN) { bestN = n; best = &e; }
+        if (best != nullptr)
+        {
+            for (int q = 0; q < bestN; ++q) used.insert (i + (size_t) q);
+            juce::String heardWords;
+            for (int q = 0; q < bestN; ++q) heardWords << (q > 0 ? " " : "") << toks[i + (size_t) q].w;
+            IntentItem it { best->kind, best->id, neg, neg ? negAmount : 1.0f, hand, heardWords };
+            if (juce::String (best->kind) == "quality" && best->sign < 0) { it.negative = ! it.negative; }   // "sparse" = density down; "not sparse" = up
+            // "piano" as a dynamic ("play piano" after soft words) is rare: an instrument it is
+            in.items.push_back (it);
+            i += (size_t) bestN - 1;
+            continue;
+        }
+        // feelings: the named ones and the words that colour one
+        {
+            bool found = false;
+            for (auto* n : { "tender", "melancholic", "melanc", "hopeful", "joyful", "intense", "dark", "dreamy", "romantic", "angry", "playful", "nostalgic", "epic", "sad", "triste",
+                             "happy", "alegre", "calm", "tranquil", "peaceful", "nostalg", "esperanz", "sombr", "oniric", "sereno", "serene", "longing", "anhel" })
+                if (w.startsWith (n))
+                {
+                    juce::String e = n;
+                    if (e == "melanc" || e == "sad" || e == "triste") e = "melancholic"; else if (e == "happy" || e == "alegre") e = "joyful";
+                    else if (e == "calm" || e == "tranquil" || e == "peaceful" || e == "sereno" || e == "serene") e = "tender";
+                    else if (e == "nostalg" || e == "longing" || e == "anhel") e = "nostalgic"; else if (e == "esperanz") e = "hopeful"; else if (e == "sombr") e = "dark"; else if (e == "oniric") e = "dreamy";
+                    in.items.push_back ({ "emotion", e, neg, neg ? negAmount : 1.0f, {}, w });
+                    found = true; break;
+                }
+            if (! found)
+            {
+                bool f = false; const auto e = emotionOfText (w, &f);
+                if (f) { in.items.push_back ({ "emotion", e.name, neg, neg ? negAmount : 1.0f, {}, w }); found = true; }
+            }
+            if (found) continue;
+        }
+        static const juce::StringArray stop { "with", "that", "this", "these", "there", "their", "should", "would", "could", "make", "made", "like", "play", "plays", "playing", "into", "from",
+            "have", "more", "some", "very", "much", "just", "also", "almost", "about", "over", "under", "each", "every", "time", "times", "part", "song", "music", "piece", "notes", "note",
+            "hand", "hands", "left", "right", "keep", "want", "something", "while", "where", "when", "which", "para", "como", "pero", "muy", "toda", "todo", "algo", "cada", "sobre",
+            "entre", "hasta", "desde", "esta", "este", "quiero", "haga", "hacer", "mano", "manos", "izquierda", "derecha", "then", "luego", "despues", "starts", "start", "ends", "end",
+            "begin", "becoming", "become", "gradually", "slowly", "always", "sound", "sounds", "feel", "feels", "feeling", "performance", "really", "little", "bit", "lots", "full",
+            "maybe", "please", "around", "through", "through-composed", "using", "uses", "elaborate", "both", "less", "inside", "within", "throughout" };
+        if (w.length() >= 5 && ! stop.contains (w) && in.unknownWords.size() < 8) in.unknownWords.addIfNotAlreadyThere (w);
+    }
+    return in;
+}
+
+Direction readDirection (const juce::String& textIn, const Intent* extra)
 {
     Direction d;
-    const auto text = fold (textIn);
-    if (text.trim().isEmpty()) return d;
-    auto has = [&text] (std::initializer_list<const char*> ws) { for (auto* w : ws) if (text.contains (w)) return true; return false; };
-    auto heard = [&d] (const juce::String& h) { d.heard.addIfNotAlreadyThere (h); };
-    if (has ({ "sparse", "minimal", "simple", "few notes", "pocas notas", "sencill", "minimo", "less busy", "menos notas", "space between" })) { d.density -= 0.4f; heard ("sparser"); }
-    if (has ({ "busy", "dense", "complex", "lots of notes", "muchas notas", "complej", "virtuos", "more notes", "mas notas" })) { d.density += 0.4f; heard ("busier"); }
-    if (has ({ "high", "higher", "agud", "alto ", "bright register", "up an octave", "una octava arriba" })) { d.registerShift += 7; heard ("higher"); }
-    if (has ({ "low", "lower", "deep", "grave", "bajo registro", "down an octave", "una octava abajo" })) { d.registerShift -= 7; heard ("lower"); }
-    if (has ({ "staccato", "short notes", "notas cortas", "choppy", "punchy", "cortad" })) { d.articulation -= 0.6f; heard ("short notes"); }
-    if (has ({ "legato", "smooth", "flowing", "long notes", "notas largas", "ligad", "suave y largo", "sustained" })) { d.articulation += 0.6f; heard ("legato"); }
-    if (has ({ "soft", "quiet", "gentle", "delicate", "suave", "bajito", "delicad" })) { d.dynamics -= 0.5f; heard ("softer"); }
-    if (has ({ "loud", "strong", "powerful", "aggressive", "fuerte", "potente", "agresiv" })) { d.dynamics += 0.5f; heard ("stronger"); }
-    if (has ({ "dark", "sad", "moody", "triste", "oscur", "melanc" })) { d.brightness -= 0.6f; heard ("darker"); }
-    if (has ({ "bright", "happy", "uplifting", "alegre", "brillante", "feliz", "luminos" })) { d.brightness += 0.6f; heard ("brighter"); }
-    if (has ({ "tense", "tension", "dissonan", "jazzy", "chromatic", "cromatic", "tenso" })) { d.tension += 0.5f; heard ("more tension"); }
-    if (has ({ "syncopat", "sincop", "off-beat", "offbeat", "contratiempo", "funky" })) { d.syncopation += 0.5f; heard ("syncopated"); }
-    if (has ({ "on the beat", "straight", "a tiempo", "recto", "cuadrad" })) { d.syncopation -= 0.4f; d.swing = -1; heard ("straight"); }
-    if (has ({ "swing", "shuffle", "swung" })) { d.swing = 1; heard ("swung"); }
-    if (has ({ "build", "grow", "crescendo", "rise", "crece", "sube", "va creciendo" })) { d.build += 0.7f; heard ("builds"); }
-    if (has ({ "fade", "calm down", "wind down", "diminuendo", "se apaga", "baja la energia", "relaja" })) { d.build -= 0.7f; heard ("winds down"); }
-    if (has ({ "answer the vocal", "respond", "call and response", "between the vocal", "around the vocal", "responde", "pregunta y respuesta", "entre la voz", "fill the gaps", "rellen" }))
-    { d.answerVocal = true; heard ("answers the vocal"); }
-    // styles
-    struct S { const char* w; const char* id; };
-    const S styles[] { { "cumbia", "latin" }, { "salsa", "latin" }, { "latin", "latin" }, { "bachata", "latin" }, { "reggaeton", "reggaeton" }, { "dembow", "reggaeton" },
-                       { "perreo", "reggaeton" }, { "pop", "pop" }, { "house", "electronic" }, { "techno", "electronic" }, { "edm", "electronic" }, { "electronic", "electronic" },
-                       { "hip hop", "hiphop" }, { "hip-hop", "hiphop" }, { "trap", "hiphop" }, { "rap", "hiphop" }, { "rock", "rock" }, { "punk", "rock" }, { "jazz", "jazz" },
-                       { "bossa", "jazz" }, { "folk", "folk" }, { "acoustic", "folk" }, { "ballad", "folk" }, { "balada", "folk" }, { "cinematic", "cinematic" }, { "film", "cinematic" },
-                       { "orchestral", "cinematic" }, { "epic", "cinematic" } };
-    for (auto& st : styles) if (text.contains (st.w)) { d.style = st.id; heard (juce::String (st.w) + " style"); break; }
-    // parts and instruments named
-    struct P { const char* w; const char* part; };
-    const P parts[] { { "bassline", "bass" }, { "bass line", "bass" }, { "linea de bajo", "bass" }, { "bajo", "bass" }, { "bass", "bass" }, { "chords", "chords" }, { "acordes", "chords" },
-                      { "comping", "chords" }, { "pad", "pad" }, { "colchon", "pad" }, { "arpeggio", "arp" }, { "arpegio", "arp" }, { "counter melody", "counter" },
-                      { "countermelody", "counter" }, { "contramelodia", "counter" }, { "melody", "melody" }, { "melodia", "melody" }, { "riff", "melody" }, { "hook", "melody" },
-                      { "drums", "drums" }, { "beat", "drums" }, { "bateria", "drums" }, { "percussion", "drums" } };
-    for (auto& p : parts) if (text.contains (p.w)) { d.part = p.part; heard (juce::String (p.part) + " part"); break; }
-    struct I { const char* w; const char* id; };
-    const I insts[] { { "muted trumpet", "mutedtrumpet" }, { "trompeta con sordina", "mutedtrumpet" }, { "trumpet", "trumpet" }, { "trompeta", "trumpet" }, { "trombone", "trombone" },
-                      { "trombon", "trombone" }, { "sax", "sax" }, { "organ", "organ" }, { "organo", "organ" }, { "rhodes", "epiano" }, { "electric piano", "epiano" }, { "piano electrico", "epiano" },
-                      { "e-piano", "epiano" }, { "epiano", "epiano" }, { "piano", "piano" }, { "marimba", "marimba" },
-                      { "strings", "twin" }, { "cuerdas", "twin" }, { "synth lead", "rave" }, { "pluck", "rave" }, { "acid", "acid" }, { "808", "acid" }, { "glide", "ribbon" } };
-    for (auto& i : insts) if (text.contains (i.w)) { d.instrument = i.id; heard (juce::String (i.id)); break; }
-    // an emotional journey: "starts tender ... then joyful ... ends dark" (Spanish too)
+    d.intent = readIntent (textIn);
+    if (extra != nullptr) for (auto& i : extra->items) d.intent.items.push_back (i);
+    const auto& in = d.intent;
+    if (in.empty()) return d;
+    auto q = [&in] (const char* id) { return juce::jlimit (-1.5f, 1.5f, in.amountOf ("quality", id)); };
+    d.density = juce::jlimit (-1.0f, 1.0f, 0.4f * q ("density"));
+    d.complexity = juce::jlimit (-1.0f, 1.0f, 0.35f * q ("complexity"));
+    d.registerShift = 7.0f * juce::jlimit (-1.0f, 1.0f, q ("register"));
+    d.articulation = 0.6f * juce::jlimit (-1.0f, 1.0f, q ("articulation"));
+    d.dynamics = juce::jlimit (-1.0f, 1.0f, 0.5f * q ("dynamics"));
+    d.brightness = 0.6f * juce::jlimit (-1.0f, 1.0f, q ("brightness"));
+    d.tension = 0.5f * juce::jlimit (-1.0f, 1.0f, q ("tension")) + (in.wants ("technique", "chromatic") ? 0.2f : 0.0f);
+    d.syncopation = 0.5f * juce::jlimit (-1.0f, 1.0f, q ("syncopation")) - 0.4f * juce::jmax (0.0f, q ("straight"));
+    d.build = 0.7f * juce::jlimit (-1.0f, 1.0f, q ("build"));
+    d.expression = 0.4f * juce::jlimit (-1.0f, 1.0f, q ("expression"));
+    if (q ("swing") > 0) d.swing = 1; else if (q ("straight") > 0 || q ("swing") < 0) d.swing = -1;
+    d.answerVocal = in.wants ("technique", "call-response");
+    d.style = in.first ("style");
+    d.instrument = in.first ("instrument");
+    d.part = in.first ("part");
+    // a technique can imply a part, when none was named and it isn't refused
+    if (d.part.isEmpty() && in.wants ("technique", "arpeggio") && d.instrument != "piano") d.part = "arp";
+    if (d.part.isEmpty() && (in.wants ("technique", "broken-chords") || in.wants ("technique", "crossing")) && (d.instrument == "piano" || d.instrument.isEmpty())) d.part = "piano";
+    if (d.part.isEmpty() && d.instrument == "piano" && (d.style == "neoclassical" || in.wants ("technique", "runs") || in.wants ("technique", "counterpoint"))) d.part = "piano";
+    d.improvise = in.wants ("technique", "improvisation");
+    d.heard.add (in.describe());
+
+    // an emotional journey: "starts tender ... then joyful ... ends dark" (Spanish too); refused feelings never count
     {
+        const auto text = fold (textIn);
         juce::StringArray chunks;
         auto t = text.replace (" then ", "|").replace (" luego ", "|").replace (" despues ", "|").replace (" and ends ", "|").replace (" y termina ", "|")
-                     .replace (" until ", "|").replace (" hasta ", "|").replace (" into ", "|").replace (" -> ", "|").replace (" to the end ", "|");
+                     .replace (" until ", "|").replace (" hasta ", "|").replace (" into ", "|").replace ("->", "|").replace (" to the end ", "|")
+                     .replace (" becoming ", "|").replace (" gradually ", "|").replace (" volviendose ", "|");
         chunks.addTokens (t, "|", "");
         std::vector<Emotion> found;
         for (auto& c : chunks)
         {
-            Emotion e; bool any = false;
-            for (auto* n : { "tender", "melancholic", "hopeful", "joyful", "intense", "dark", "dreamy", "romantic", "angry", "playful", "nostalgic", "epic" })
-                if (c.contains (n)) { e = emotionByName (n); any = true; break; }
-            if (! any) { bool f = false; e = emotionOfText (c, &f); any = f; }
-            if (! any)
-            {
-                if (c.contains ("calm") || c.contains ("tranquil") || c.contains ("quiet") || c.contains ("suave")) { e = emotionByName ("tender"); any = true; }
-                else if (c.contains ("explo") || c.contains ("big") || c.contains ("energ") || c.contains ("full")) { e = emotionByName ("epic"); any = true; }
-            }
-            if (any) found.push_back (e);
+            const auto ci = readIntent (c);
+            const auto e = ci.first ("emotion");
+            if (e.isNotEmpty()) found.push_back (emotionByName (e));
+            else if (c.contains ("explo") || c.contains ("big ") || c.contains ("climax") || c.contains ("energ")) found.push_back (emotionByName ("epic"));
         }
         if (found.size() >= 2)
-        {
             for (size_t i = 0; i < found.size(); ++i) d.arc.push_back ({ (float) i / (float) (found.size() - 1), found[i] });
-            juce::StringArray names; for (auto& e : found) names.add (e.name);
-            heard ("a journey: " + names.joinIntoString (" > "));
-        }
-        else if (found.size() == 1) { d.arc.push_back ({ 0.0f, found[0] }); heard ("feels " + found[0].name); }
+        else if (found.size() == 1) d.arc.push_back ({ 0.0f, found[0] });
     }
-    d.density = juce::jlimit (-1.0f, 1.0f, d.density); d.dynamics = juce::jlimit (-1.0f, 1.0f, d.dynamics);
     return d;
 }
 

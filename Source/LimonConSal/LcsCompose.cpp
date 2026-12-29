@@ -1,4 +1,4 @@
-#include "LcsEngine.h"
+#include "LcsMusic.h"
 #include "../FactoryPresets.h"
 
 // =============================================================================
@@ -68,6 +68,10 @@ const Style& styleFor (const juce::String& id)
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.2f, 0.0f, 0.9f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.3f, 0.0f },
                         { 1.0f, 0.0f, 0.6f, 0.0f, 0.7f, 0.0f, 0.6f, 0.0f, 0.9f, 0.0f, 0.6f, 0.0f, 0.7f, 0.0f, 0.6f, 0.0f }, 0.9f, 0.9f, 0.6f, 0.15f, 0.5f, false,
                         "patchbay", "piano", "ribbon", "trumpet", "trombone", "piano"));
+        v.push_back (mk ("neoclassical", "Neoclassical",
+                        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+                        { 1.0f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.6f, 0.0f, 0.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f }, 0.95f, 0.98f, 0.55f, 0.15f, 0.5f, false,
+                        "patchbay", "piano", "twin", "piano", "piano", "piano"));
         v.push_back (mk ("cinematic", "Cinematic",
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
                         { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, 0.98f, 0.98f, 0.45f, 0.1f, 0.5f, false,
@@ -114,6 +118,7 @@ Range rangeFor (const juce::String& instrument, const juce::String& role)
     else if (role == "pad") r = { 48, 81 };
     else if (role == "arp") r = { 55, 88 };
     else if (role == "counter") r = { 50, 74 };
+    else if (role == "piano") r = { 24, 100 };
     else r = { 60, 84 };
     if (instrument == "trumpet" || instrument == "mutedtrumpet") r = role == "counter" ? Range { 58, 76 } : Range { 60, 81 };
     else if (instrument == "trombone") r = role == "bass" ? Range { 36, 55 } : Range { 43, 67 };
@@ -142,7 +147,12 @@ juce::String presetFor (const juce::String& instrument, const juce::String& role
 juce::String choosePart (const Ctx& c)
 {
     if (c.r.part != "auto" && c.r.part.isNotEmpty()) return c.r.part;
-    if (c.dir.part.isNotEmpty()) return c.dir.part;
+    if (c.dir.part.isNotEmpty() && ! c.dir.intent.avoids ("part", c.dir.part)) return c.dir.part;
+    // a piano asked for (or picked) with a neoclassical or improvising direction: both hands
+    {
+        const auto inst = c.r.instrument != "auto" ? c.r.instrument : c.dir.instrument;
+        if (inst == "piano" && (c.style->id == "neoclassical" || c.improvise || c.s.missing.contains ("harmony") || c.dir.intent.wants ("technique", "runs"))) return "piano";
+    }
     const auto& miss = c.s.missing;
     if (auto* inst = findInstrument (c.r.instrument != "auto" ? c.r.instrument : c.dir.instrument))
     {
@@ -172,6 +182,7 @@ juce::String chooseInstrument (const Ctx& c, const juce::String& role)
     if (role == "arp") return st.arpInst;
     if (role == "counter") return st.counterInst;
     if (role == "drums") return "drums";
+    if (role == "piano") return "piano";
     return st.melodyInst;
 }
 
@@ -345,7 +356,7 @@ std::vector<Note> playBass (Ctx& c, double from, double to, const Range& rIn, co
     for (double bar = std::floor (from / c.bar()) * c.bar(); bar < to - 1.0e-6; bar += c.bar())
     {
         const float energy = c.energyAt (bar);
-        const float density = juce::jlimit (0.0f, 1.0f, 0.15f + 0.6f * c.complexity + 0.25f * c.dir.density + 0.15f * (energy - 0.5f) + 0.1f * c.emotionAt (bar).arousal) * pp.density * 2.0f;
+        const float density = juce::jlimit (0.0f, 1.0f, 0.15f + 0.6f * c.density + 0.15f * (energy - 0.5f) + 0.1f * c.emotionAt (bar).arousal) * pp.density * 2.0f;
         const int count = st.walking ? c.s.beatsPerBar : juce::jlimit (1, steps / 2, (int) std::lround (1 + density * 6));
         std::vector<float> w ((size_t) steps);
         for (int s = 0; s < steps; ++s)
@@ -434,7 +445,7 @@ std::vector<Note> playChords (Ctx& c, double from, double to, const Range& rIn, 
     for (double bar = std::floor (from / c.bar()) * c.bar(); bar < to - 1.0e-6; bar += c.bar())
     {
         const float energy = c.energyAt (bar);
-        const float density = juce::jlimit (0.0f, 1.0f, 0.2f + 0.55f * c.complexity + 0.25f * c.dir.density + 0.2f * (energy - 0.5f)) * pp.density * 2.0f;
+        const float density = juce::jlimit (0.0f, 1.0f, 0.2f + 0.55f * c.density + 0.2f * (energy - 0.5f)) * pp.density * 2.0f;
         int count = juce::jlimit (1, steps / 2, (int) std::lround (1 + density * 5));
         std::vector<float> w ((size_t) steps);
         for (int s = 0; s < steps; ++s)
@@ -480,7 +491,7 @@ std::vector<Note> playArp (Ctx& c, double from, double to, const Range& rIn, con
     std::vector<Note> out;
     Range r = rIn; r.low += pp.registerShift; r.high += pp.registerShift;
     Rng rng (pp.seed);
-    const double step = c.complexity + 0.3f * c.dir.density > 0.55f ? 0.25 : 0.5;
+    const double step = c.density > 0.55f ? 0.25 : 0.5;
     const int pattern = rng.below (3);   // up, up-down, broken
     std::vector<int> prevVoicing;
     int idx = 0, dirn = 1;
@@ -598,7 +609,7 @@ std::vector<Note> playMelody (Ctx& c, double from, double to, const Range& rIn, 
 
         // ---- a new phrase: rhythm first ----
         const double beats = p1 - p0;
-        float density = st.melodyDensity * (0.7f + c.complexity) * (1.0f + 0.45f * e.arousal + 0.35f * c.dir.density) * (0.8f + 0.5f * energy) * pp.density * 2.0f;
+        float density = st.melodyDensity * (0.7f + c.density) * (1.0f + 0.45f * e.arousal) * (0.8f + 0.5f * energy) * pp.density * 2.0f;
         if (counter) density *= 0.55f;
         density = juce::jlimit (0.2f, 3.0f, density);
         const double grid = c.complexity > 0.62f && ! counter ? 0.25 : 0.5;
@@ -856,7 +867,7 @@ std::vector<Note> playDrums (Ctx& c, double from, double to, const PartParams& p
         };
         for (int s : p.kick) add (36, s, s == 0 ? 0.95f : 0.85f);
         for (int s : p.snare) if (! (fillBar && s >= steps - 4)) add (p.snareNote, s, 0.85f);
-        const bool sixteenths = c.complexity > 0.65f && energy > 0.5f;
+        const bool sixteenths = c.density > 0.65f && energy > 0.5f;
         if (! p.hat.empty())
             for (int s = 0; s < steps; s += sixteenths && p.hatNote == 42 ? 1 : 1)
             {
@@ -868,7 +879,7 @@ std::vector<Note> playDrums (Ctx& c, double from, double to, const PartParams& p
         for (int s : p.perc)
         {
             const float accent = grooveAt (c.s.groove.all, s);
-            if (layer && rng.chance (0.25 * (1.0 - c.complexity))) continue;
+            if (layer && rng.chance (0.25 * (1.0 - c.density))) continue;
             add (p.percNote, s, 0.35f + 0.3f * accent, 0.1);
         }
         if (layer && c.complexity > 0.35f)
@@ -887,15 +898,33 @@ std::vector<Note> playDrums (Ctx& c, double from, double to, const PartParams& p
     return out;
 }
 
+std::vector<ChordSpan> chordSpans (Ctx& c, double from, double to) { return chordsIn (c, from, to); }
+
+// melodies and counter-lines: phrases of different lengths, motifs developed from memory (LcsPhrase.cpp)
+static std::vector<Note> playLine (Ctx& c, double from, double to, const Range& r, const PartParams& pp, bool counter)
+{
+    Rng rng (pp.seed * 13 + 3);
+    auto plan = planPhrases (c, from, to, rng);
+    MotifMemory mem;
+    LineOptions o;
+    o.range = r; o.counter = counter; o.avoidVocal = counter || (c.s.leadVocalId != 0 && c.dir.answerVocal);
+    o.velocity = pp.velocity; o.densityScale = 0.6f + 0.8f * pp.density; o.seed = pp.seed; o.registerShift = pp.registerShift;
+    auto res = composeLine (c, from, to, o, plan, mem);
+    juce::StringArray ops; for (auto& [op, n] : mem.opsUsed) if (op.isNotEmpty()) ops.add (op);
+    if (! ops.isEmpty()) c.notes.addIfNotAlreadyThere ("The melody develops its ideas by " + ops.joinIntoString (", ") + (c.improvise ? "; improvising, no phrase comes back as it was." : "."));
+    return res.notes;
+}
+
 std::vector<Note> playRole (Ctx& c, const juce::String& role, double from, double to, const Range& r, const PartParams& pp)
 {
     if (role == "bass") return playBass (c, from, to, r, pp);
     if (role == "chords") return playChords (c, from, to, r, pp, false);
     if (role == "pad") return playChords (c, from, to, r, pp, true);
-    if (role == "arp") return playArp (c, from, to, r, pp);
-    if (role == "counter") return playMelody (c, from, to, r, pp, true);
+    if (role == "arp") return composeArp (c, from, to, r, pp);
+    if (role == "counter") return playLine (c, from, to, r, pp, true);
     if (role == "drums") return playDrums (c, from, to, pp);
-    return playMelody (c, from, to, r, pp, false);
+    if (role == "piano") { juce::StringArray story; auto n = playPiano (c, from, to, pp, story); for (auto& s : story) c.notes.addIfNotAlreadyThere (s); return n; }
+    return playLine (c, from, to, r, pp, false);
 }
 
 }

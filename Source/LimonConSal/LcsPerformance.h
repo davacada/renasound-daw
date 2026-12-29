@@ -32,9 +32,15 @@ struct Request
     juce::String sourceInstrument;      // its instrument id
     double startBeat = 0, endBeat = 0;  // the region
     float expression = 0.5f, complexity = 0.5f, humanFeel = 0.5f;
+    float density = 0.5f;          // how many notes (Complexity is how elaborate they are: harmony, rhythm, development)
+    bool improvise = false;        // through-composed: no phrase is reused, ideas keep developing
     juce::String direction, lyrics, emotion = "auto";
     int variations = 3;
     juce::int64 seed = 1;
+    // from a composition plan (limon.plan/1): an intensity curve (bar from the region's start -> 0..1) and
+    // structured intent items added to what the direction says
+    std::vector<std::pair<double, float>> intensity;
+    juce::var intent;
     bool replaceSource = true;          // Humanise / Variations: mute the original when the new part is added
 
     juce::var toVar() const;
@@ -50,6 +56,7 @@ struct Part
     int alternative = -1;              // Variations: which alternative this is (-1: always part of the performance)
     juce::String why;
     std::vector<Note> notes;           // song beats
+    juce::var evaluation;              // what listening back found (LcsEvaluate.cpp), when it has been checked
 };
 
 struct Performance
