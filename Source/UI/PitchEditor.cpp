@@ -85,16 +85,15 @@ public:
         }
 
         // bar / beat lines, following the song's tempo
-        const double bpm = owner.ctx.project.bpm;
-        const double secPerBeat = 60.0 / bpm;
-        const double clipStartSec = clip->startBeat * secPerBeat;   // song time where the clip begins
-        for (double songSec = clipStartSec - std::fmod (clipStartSec, secPerBeat); ; songSec += secPerBeat)
+        const auto& prj = owner.ctx.project;
+        const double clipStartSec = prj.secondsAt (clip->startBeat);   // song time where the clip begins
+        for (double beat = std::floor (clip->startBeat); ; beat += 1.0)
         {
-            const double srcSec = clip->offsetSeconds + (songSec - clipStartSec);
+            const double srcSec = clip->offsetSeconds + (prj.secondsAt (beat) - clipStartSec);
             const float x = owner.secToX (srcSec);
             if (x > getWidth()) break;
             if (x < 0) continue;
-            const bool bar = std::abs (std::fmod (songSec / secPerBeat, (double) owner.ctx.project.beatsPerBar)) < 1.0e-6;
+            const bool bar = std::abs (std::fmod (beat, (double) prj.beatsPerBar)) < 1.0e-6;
             g.setColour (bar ? theme::gridBar : theme::grid.withAlpha (0.6f));
             g.drawVerticalLine ((int) x, 0, (float) getHeight());
         }
@@ -172,7 +171,7 @@ public:
         }
 
         // playhead
-        const double songSec = owner.ctx.engine.getPositionBeats() * secPerBeat;
+        const double songSec = prj.secondsAt (owner.ctx.engine.getPositionBeats());
         const float px = owner.secToX (clip->offsetSeconds + songSec - clipStartSec);
         if (px >= 0 && px <= getWidth())
         {
@@ -273,9 +272,9 @@ public:
         // a plain click anywhere in the editor puts the playhead there
         if (owner.clip != nullptr && e.getDistanceFromDragStart() < 3 && ! e.mods.isPopupMenu() && ! e.mods.isShiftDown() && ! e.mods.isCommandDown())
         {
-            const double secPerBeat = 60.0 / owner.ctx.project.bpm;
-            const double songSec = owner.xToSec (e.position.x) - owner.clip->offsetSeconds + owner.clip->startBeat * secPerBeat;
-            owner.ctx.engine.setPositionBeats (juce::jmax (0.0, songSec / secPerBeat));
+            const auto& prj = owner.ctx.project;
+            const double songSec = owner.xToSec (e.position.x) - owner.clip->offsetSeconds + prj.secondsAt (owner.clip->startBeat);
+            owner.ctx.engine.setPositionBeats (juce::jmax (0.0, prj.beatAt (juce::jmax (0.0, songSec))));
         }
         dragging = false;
         pressedNote = -1;
@@ -353,16 +352,14 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
     ruler.xToBeat = [this] (float x)
     {
         if (clip == nullptr) return 0.0;
-        const double spb = 60.0 / ctx.project.bpm;
-        return (clip->startBeat * spb + (xToSec (x) - clip->offsetSeconds)) / spb;
+        return ctx.project.beatAt (juce::jmax (0.0, ctx.project.secondsAt (clip->startBeat) + (xToSec (x) - clip->offsetSeconds)));
     };
     ruler.beatToX = [this] (double b)
     {
         if (clip == nullptr) return 0.0f;
-        const double spb = 60.0 / ctx.project.bpm;
-        return secToX (b * spb - clip->startBeat * spb + clip->offsetSeconds);
+        return secToX (ctx.project.secondsAt (b) - ctx.project.secondsAt (clip->startBeat) + clip->offsetSeconds);
     };
-    ruler.clipSpan = [this] { return clip != nullptr ? std::pair<double, double> { clip->startBeat, clip->getEndBeat (ctx.project.bpm) } : std::pair<double, double> { 0, 0 }; };
+    ruler.clipSpan = [this] { return clip != nullptr ? std::pair<double, double> { clip->startBeat, clip->getEndBeat (ctx.project.tempo()) } : std::pair<double, double> { 0, 0 }; };
     addAndMakeVisible (playClip);
     setUpPlayClipButton (playClip);
     playClip.onClick = [this] { if (clip != nullptr) ctx.engine.playClip (clip->id); };
@@ -846,8 +843,8 @@ void PitchEditor::mouseUp (const juce::MouseEvent& e)
         selA = selB = -1;
         if (clip != nullptr)
         {
-            const double spb = 60.0 / ctx.project.bpm;
-            ctx.engine.setPositionBeats (clip->startBeat + (selDown - clip->offsetSeconds) / spb);
+            const auto& prj = ctx.project;
+            ctx.engine.setPositionBeats (prj.beatAt (juce::jmax (0.0, prj.secondsAt (clip->startBeat) + selDown - clip->offsetSeconds)));
         }
         updateSelectionControls();
         repaint();

@@ -7,6 +7,7 @@
 #include "InsertList.h"
 #include "../Effects.h"
 #include "AudioEditMenus.h"
+#include "Sends.h"
 
 namespace rs
 {
@@ -39,16 +40,17 @@ public:
         if (owner.ctx.showTime)
         {
             // minutes:seconds, labels at least ~70 px apart
-            const double secPerBeat = 60.0 / p.bpm;
+            // with tempo changes, seconds aren't evenly spaced along the beats
+            const double secPerBeat = 60.0 / p.bpmAt (juce::jmax (0.0, owner.xToBeat (0)));
             const double pxPerSec = owner.pixelsPerBeat / secPerBeat;
             double step = 1.0;
             for (double cand : { 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0 })
                 if (cand * pxPerSec >= 70.0) { step = cand; break; } else step = cand;
-            const double t0 = juce::jmax (0.0, std::floor (owner.xToBeat (0) * secPerBeat / step) * step);
-            const double t1 = owner.xToBeat ((float) getWidth()) * secPerBeat + step;
+            const double t0 = juce::jmax (0.0, std::floor (p.secondsAt (juce::jmax (0.0, owner.xToBeat (0))) / step) * step);
+            const double t1 = p.secondsAt (owner.xToBeat ((float) getWidth())) + step;
             for (double t = t0; t <= t1; t += step)
             {
-                const float x = owner.beatToX (t / secPerBeat);
+                const float x = owner.beatToX (p.beatAt (t));
                 g.setColour (theme::gridBar);
                 g.drawVerticalLine ((int) x, 12.0f, (float) getHeight());
                 g.setColour (theme::textDim);
@@ -59,7 +61,7 @@ public:
                 for (int k = 1; k < 4 && pxPerSec * step > 40; ++k)
                 {
                     g.setColour (theme::grid);
-                    g.drawVerticalLine ((int) owner.beatToX ((t + step * k / 4.0) / secPerBeat), (float) getHeight() - 7, (float) getHeight());
+                    g.drawVerticalLine ((int) owner.beatToX (p.beatAt (t + step * k / 4.0)), (float) getHeight() - 7, (float) getHeight());
                 }
             }
         }
@@ -144,6 +146,221 @@ private:
 };
 
 // =============================================================================
+//  The song strip: markers (top row) and tempo (bottom row), under the bar ruler
+// =============================================================================
+class TimelineView::SongStrip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit SongStrip (TimelineView& o) : owner (o)
+    {
+        setTooltip ("Markers (top) and tempo (bottom). Double-click to add one, drag to move it, double-click it to rename "
+                    "or change it, right-click for more. M adds a marker at the playhead.");
+    }
+
+    static constexpr int rowH = TimelineView::stripRowHeight;
+
+    void paint (juce::Graphics& g) override
+    {
+        auto& p = owner.ctx.project;
+        g.fillAll (theme::panel.darker (0.12f));
+        g.setColour (theme::bg);
+        g.drawHorizontalLine (rowH, 0, (float) getWidth());
+        g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+        g.setFont (theme::font (10.5f, true));
+
+        // markers: a flag in their colour and their name, up to the next marker
+        for (size_t i = 0; i < p.markers.size(); ++i)
+        {
+            auto& m = p.markers[i];
+            const float x = owner.beatToX (m.beat);
+            const float nextX = i + 1 < p.markers.size() ? owner.beatToX (p.markers[i + 1].beat) : (float) getWidth() + 200.0f;
+            if (nextX < 0 || x > getWidth()) continue;
+            const bool sel = m.id == selectedMarker;
+            auto flag = juce::Rectangle<float> (x, 1.0f, juce::jmax (8.0f, juce::jmin (nextX - x - 2.0f, 9.0f + 6.5f * (float) m.name.length())), (float) rowH - 2.0f);
+            g.setColour (m.colour.withAlpha (sel ? 0.95f : 0.75f));
+            g.fillRoundedRectangle (flag, 2.5f);
+            g.fillRect (x, 0.0f, 2.0f, (float) getHeight());
+            g.setColour (m.colour.getPerceivedBrightness() > 0.55f ? juce::Colours::black : juce::Colours::white);
+            g.drawText (m.name, flag.reduced (4, 0).toNearestInt(), juce::Justification::centredLeft, true);
+        }
+
+        // tempo: the first one at the start, then each change
+        auto tag = [&] (double beat, double bpm, bool first)
+        {
+            const float x = owner.beatToX (beat);
+            if (x > getWidth() || x < -80) return;
+            const auto text = juce::String (bpm, bpm == std::floor (bpm) ? 0 : 1) + " BPM";
+            auto r = juce::Rectangle<float> (x, (float) rowH + 1.0f, 10.0f + 6.0f * (float) text.length(), (float) rowH - 2.0f);
+            const bool sel = ! first && std::abs (beat - selectedTempo) < 1.0e-9;
+            g.setColour ((first ? theme::textDim : theme::accent2).withAlpha (sel ? 0.9f : 0.55f));
+            g.fillRoundedRectangle (r, 2.5f);
+            if (! first) g.fillRect (x, (float) rowH, 2.0f, (float) rowH);
+            g.setColour (juce::Colours::black);
+            g.drawText (text, r.reduced (4, 0).toNearestInt(), juce::Justification::centredLeft, false);
+        };
+        tag (0.0, p.bpm, true);
+        for (auto& c : p.tempoChanges) tag (c.beat, c.bpm, false);
+    }
+
+    int markerAt (juce::Point<int> pos) const
+    {
+        if (pos.y >= rowH) return 0;
+        auto& p = owner.ctx.project;
+        for (int i = (int) p.markers.size() - 1; i >= 0; --i)
+        {
+            auto& m = p.markers[(size_t) i];
+            const float x = owner.beatToX (m.beat);
+            if (pos.x >= x - 3 && pos.x <= x + juce::jmin (90.0f, 9.0f + 6.5f * (float) m.name.length())) return m.id;
+        }
+        return 0;
+    }
+    double tempoAt (juce::Point<int> pos) const   // the beat of a tempo change under the mouse, -1 = none
+    {
+        if (pos.y < rowH) return -1;
+        auto& p = owner.ctx.project;
+        for (int i = (int) p.tempoChanges.size() - 1; i >= 0; --i)
+        {
+            const float x = owner.beatToX (p.tempoChanges[(size_t) i].beat);
+            if (pos.x >= x - 3 && pos.x <= x + 56) return p.tempoChanges[(size_t) i].beat;
+        }
+        return -1;
+    }
+    bool onFirstTempo (juce::Point<int> pos) const
+    {
+        const float x = owner.beatToX (0.0);
+        return pos.y >= rowH && pos.x >= x && pos.x <= x + 56;
+    }
+    double beatAtMouse (const juce::MouseEvent& e) const
+    {
+        return juce::jmax (0.0, owner.ctx.snapBeat (owner.xToBeat ((float) e.x), owner.getSnap()));
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        auto& ctx = owner.ctx;
+        auto& p = ctx.project;
+        dragMarker = markerAt (e.getPosition());
+        dragTempo = dragMarker == 0 ? tempoAt (e.getPosition()) : -1;
+        selectedMarker = dragMarker;
+        selectedTempo = dragTempo;
+        moved = false;
+        if (e.mods.isPopupMenu()) { showMenu (e); repaint(); return; }
+        if (dragMarker != 0)
+            if (auto* m = p.findMarker (dragMarker)) { grabOffset = owner.xToBeat ((float) e.x) - m->beat; ctx.engine.setPositionBeats (m->beat); }
+        if (dragTempo >= 0) grabOffset = owner.xToBeat ((float) e.x) - dragTempo;
+        repaint();
+        owner.repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 3) return;
+        auto& p = owner.ctx.project;
+        const double b = juce::jmax (0.0, owner.ctx.snapBeat (owner.xToBeat ((float) e.x) - grabOffset, owner.getSnap()));
+        if (dragMarker != 0)
+        {
+            if (! moved) p.beginEdit();
+            moved = true;
+            {
+                const juce::ScopedLock sl (p.lock);
+                if (auto* m = p.findMarker (dragMarker)) m->beat = b;
+                p.sortMarkers();
+            }
+            p.dirty = true;
+            owner.repaint(); repaint();
+        }
+        else if (dragTempo >= 0 && b > 0)
+        {
+            if (! moved) p.beginEdit();
+            moved = true;
+            const double beat = owner.ctx.engine.getPositionBeats();
+            p.moveTempoChange (dragTempo, b);
+            owner.ctx.engine.setPositionBeats (beat);
+            dragTempo = selectedTempo = b;
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (moved && dragMarker != 0) owner.ctx.project.changed();
+        moved = false;
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (const int id = markerAt (e.getPosition())) { owner.renameMarker (id); return; }
+        if (const double t = tempoAt (e.getPosition()); t >= 0) { owner.editTempoAt (t, true); return; }
+        if (onFirstTempo (e.getPosition())) { owner.editTempoAt (0.0, true); return; }
+        if (e.y < rowH) owner.addMarkerAt (beatAtMouse (e), true);
+        else owner.editTempoAt (beatAtMouse (e), false);
+    }
+
+    void showMenu (const juce::MouseEvent& e)
+    {
+        auto& ctx = owner.ctx;
+        auto& p = ctx.project;
+        juce::PopupMenu m;
+        const double beat = beatAtMouse (e);
+        if (const int id = markerAt (e.getPosition()))
+        {
+            m.addItem ("Rename marker...", [this, id] { owner.renameMarker (id); });
+            juce::PopupMenu colours;
+            static const std::pair<const char*, juce::uint32> palette[] = { { "Yellow", 0xffffc94a }, { "Blue", 0xff58c4ff }, { "Pink", 0xffff6b8b },
+                                                                             { "Green", 0xff7ee08a }, { "Purple", 0xffc38bff }, { "Orange", 0xffff9f43 } };
+            for (auto& [name, argb] : palette)
+                colours.addItem (name, [&p, id, c = juce::Colour (argb)]
+                {
+                    p.beginEdit();
+                    { const juce::ScopedLock sl (p.lock); if (auto* mk = p.findMarker (id)) mk->colour = c; }
+                    p.changed();
+                });
+            m.addSubMenu ("Colour", colours);
+            m.addItem ("Loop from here to the next marker", [&ctx, &p, id]
+            {
+                const juce::ScopedLock sl (p.lock);
+                for (size_t i = 0; i < p.markers.size(); ++i)
+                    if (p.markers[i].id == id)
+                    {
+                        p.loopStart = p.markers[i].beat;
+                        p.loopEnd = i + 1 < p.markers.size() ? p.markers[i + 1].beat : juce::jmax (p.markers[i].beat + 4.0, p.getEndBeat());
+                        p.loopEnabled = p.loopEnd > p.loopStart;
+                    }
+                ctx.engine.setPositionBeats (p.loopStart);
+            });
+            m.addSeparator();
+            m.addItem ("Delete marker", [&p, id] { p.beginEdit(); p.removeMarker (id); });
+        }
+        else if (const double t = tempoAt (e.getPosition()); t >= 0)
+        {
+            m.addItem ("Change tempo...", [this, t] { owner.editTempoAt (t, true); });
+            m.addItem ("Delete tempo change", [&ctx, &p, t]
+            {
+                const double pos = ctx.engine.getPositionBeats();
+                p.beginEdit();
+                p.removeTempoChange (t);
+                ctx.engine.setPositionBeats (pos);
+            });
+        }
+        else
+        {
+            m.addItem ("Add marker here", [this, beat] { owner.addMarkerAt (beat, true); });
+            m.addItem ("Add tempo change here...", [this, beat] { owner.editTempoAt (beat, false); });
+            if (onFirstTempo (e.getPosition())) m.addItem ("Change the starting tempo...", [this] { owner.editTempoAt (0.0, true); });
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
+    }
+
+    int selectedMarker = 0;
+    double selectedTempo = -1;
+
+private:
+    TimelineView& owner;
+    int dragMarker = 0;
+    double dragTempo = -1, grabOffset = 0;
+    bool moved = false;
+};
+
+// =============================================================================
 //  Automation helpers
 // =============================================================================
 struct AutomationTarget { juce::String id, label; };
@@ -209,6 +426,62 @@ static juce::String automationValueText (const Track& t, const AutomationLane& l
             if (auto* param = t.getAutomationParameter (lane)) return param->getText (v, 12) + " " + param->getLabel();
             return juce::String (juce::roundToInt (v * 100.0f)) + "%";
     }
+}
+
+// what to type for a lane's values
+static juce::String automationValueHint (const AutomationLane& lane)
+{
+    switch (lane.kind)
+    {
+        case AutomationLane::Kind::Volume: return "In dB (for example -6, 0 or -inf)";
+        case AutomationLane::Kind::Pan:    return "C for the centre, or 30 L / 30 R (up to 100)";
+        case AutomationLane::Kind::Channel:
+            if (lane.paramIndex == AutomationLane::LowPassCutoff || lane.paramIndex == AutomationLane::HighPassCutoff) return "In Hz or kHz (20 Hz to 20 kHz)";
+            if (lane.paramIndex == AutomationLane::Pitch) return "In semitones (-12 to +12)";
+            return "In % (0 to 100)";
+        default: return "In the setting's own units";
+    }
+}
+
+// a typed value (in the parameter's own units) as 0..1; -1 if it can't be read
+static float automationValueFromText (const Track& t, const AutomationLane& lane, juce::String text, float current)
+{
+    text = text.trim().toLowerCase();
+    if (text.isEmpty()) return -1.0f;
+    const bool hasNumber = text.containsAnyOf ("0123456789");
+    const double num = text.retainCharacters ("0123456789.-").getDoubleValue();
+    switch (lane.kind)
+    {
+        case AutomationLane::Kind::Volume:
+            if (text.contains ("inf")) return 0.0f;
+            if (! hasNumber) return -1.0f;
+            return AutomationLane::volumeToValue (juce::Decibels::decibelsToGain ((float) num));
+        case AutomationLane::Kind::Pan:
+        {
+            if (text.startsWith ("c") || text == "0") return 0.5f;
+            if (! hasNumber) return -1.0f;
+            double amount = juce::jlimit (0.0, 100.0, std::abs (num)) / 100.0;
+            const bool left = text.contains ("l") || (! text.contains ("r") && num < 0);
+            return AutomationLane::panToValue ((float) (left ? -amount : amount));
+        }
+        case AutomationLane::Kind::Channel:
+        {
+            if (! hasNumber) return -1.0f;
+            if (lane.paramIndex == AutomationLane::LowPassCutoff || lane.paramIndex == AutomationLane::HighPassCutoff)
+            {
+                const double hz = juce::jlimit (20.0, 20000.0, num * (text.contains ("k") ? 1000.0 : 1.0));
+                return (float) (std::log (hz / 20.0) / std::log (1000.0));
+            }
+            if (lane.paramIndex == AutomationLane::Pitch) return juce::jlimit (0.0f, 1.0f, (float) num / 24.0f + 0.5f);
+            return juce::jlimit (0.0f, 1.0f, (float) num / 100.0f);
+        }
+        case AutomationLane::Kind::Effect:
+        case AutomationLane::Kind::Instrument:
+        default:
+            if (auto* param = t.getAutomationParameter (lane)) return juce::jlimit (0.0f, 1.0f, param->getValueForText (text));
+            return hasNumber ? juce::jlimit (0.0f, 1.0f, (float) num / 100.0f) : -1.0f;
+    }
+    juce::ignoreUnused (current);
 }
 
 static juce::PopupMenu::Item itemWithKey (const juce::String& text, const juce::String& key, bool enabled, std::function<void()> action)
@@ -808,7 +1081,23 @@ public:
         // type icon
         auto icon = top.removeFromLeft (16).toFloat().withSizeKeepingCentre (14, 12);
         g.setColour (theme::textDim);
-        if (track->isSubmix)
+        if (track->isReturn)
+        {
+            // an arrow coming back
+            juce::Path p;
+            p.startNewSubPath (icon.getX(), icon.getY() + 2);
+            p.lineTo (icon.getRight() - 3, icon.getY() + 2);
+            p.quadraticTo (icon.getRight(), icon.getCentreY(), icon.getRight() - 3, icon.getBottom() - 2);
+            p.lineTo (icon.getX() + 3, icon.getBottom() - 2);
+            g.strokePath (p, juce::PathStrokeType (1.4f));
+            g.fillPath ([&] { juce::Path a; a.addTriangle (icon.getX(), icon.getBottom() - 2, icon.getX() + 4, icon.getBottom() - 5, icon.getX() + 4, icon.getBottom() + 1); return a; }());
+            int n = 0;
+            for (auto& t : owner.ctx.project.tracks) if (owner.ctx.project.findSend (*t, track->id) != nullptr) ++n;
+            g.setFont (theme::font (10.5f, true));
+            g.drawText ("RETURN  " + juce::String::fromUTF8 ("\xc2\xb7") + "  " + juce::String (n) + (n == 1 ? " track sends" : " tracks send"),
+                        r.getX(), r.getY() + 3, r.getWidth() - 90, 18, juce::Justification::centredLeft);
+        }
+        else if (track->isSubmix)
         {
             // three lines joining into one
             juce::Path p;
@@ -968,7 +1257,7 @@ public:
                 sends.addItem ("None (straight to the master)", true, track->submixId == 0, [&o = owner, id = track->id]
                                { o.ctx.project.beginEdit(); o.ctx.project.setSubmix (id, 0); });
                 for (auto& t : owner.ctx.project.tracks)
-                    if (t->isSubmix)
+                    if (t->isGroup())
                         sends.addItem (t->name, true, track->submixId == t->id, [&o = owner, id = track->id, sid = t->id]
                                        { o.ctx.project.beginEdit(); o.ctx.project.setSubmix (id, sid); });
                 sends.addSeparator();
@@ -983,6 +1272,8 @@ public:
                 });
                 menu.addSubMenu ("Send to submix", sends);
             }
+            if (! track->isReturn && ! track->isMaster)
+                menu.addSubMenu ("Sends (reverb, delay...)", sends::menuFor (owner.ctx, track));
             menu.addItem (itemWithKey ("Add lane", "K", track->numLanes < 16 && ! track->isSubmix, [&o = owner, id = track->id] { o.addClipLane (id); }));
             menu.addItem (itemWithKey ("Duplicate track", juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons(), true,
                                        [&o = owner, id = track->id] { o.duplicateTrack (id); }));
@@ -1212,7 +1503,11 @@ public:
 class TimelineView::Lanes : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit Lanes (TimelineView& o) : owner (o) {}
+    explicit Lanes (TimelineView& o) : owner (o)
+    {
+        // takes the keys when clicked (selected automation points, a selected part); what it doesn't use goes on up
+        setWantsKeyboardFocus (true);
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -1230,7 +1525,20 @@ public:
             g.setColour (rt->isMaster ? theme::accent.withAlpha (0.06f).overlaidWith (theme::lane) : sel ? theme::laneAlt.brighter (0.04f) : (i % 2 ? theme::laneAlt : theme::lane));
             const int clipRows = owner.clipRowHeight (i);
             g.fillRect (0, y, getWidth(), clipRows);
-            if (rt->isSubmix)
+            if (rt->isReturn)
+            {
+                g.setColour (rt->colour.withAlpha (0.08f));
+                g.fillRect (0, y, getWidth(), clipRows);
+                juce::StringArray names;
+                for (auto& t : p.tracks)
+                    if (auto* s = p.findSend (*t, rt->id)) names.add (t->name + " " + sends::levelText (s->level) + (s->preFader ? " pre" : ""));
+                g.setColour (theme::textDim.withAlpha (0.8f));
+                g.setFont (theme::font (12.0f));
+                g.drawText (names.isEmpty() ? juce::String ("No sends yet: right-click a track > Sends, or use SENDS in the mixer")
+                                            : "Sent here: " + names.joinIntoString (", "),
+                            12, y + 8, juce::jmax (200, getWidth() - 24), 18, juce::Justification::centredLeft, true);
+            }
+            else if (rt->isSubmix)
             {
                 // a submix has no clips: a tint in its colour, and what plays into it
                 g.setColour (rt->colour.withAlpha (0.08f));
@@ -1288,6 +1596,21 @@ public:
             if (! bar && ! beat && owner.pixelsPerBeat < 60) continue;
             g.setColour (bar ? theme::gridBar : beat ? theme::grid : theme::grid.withAlpha (0.45f));
             g.drawVerticalLine ((int) x, 0, (float) getHeight());
+        }
+        // markers and tempo changes, faintly through the lanes
+        for (auto& m : p.markers)
+        {
+            const float x = owner.beatToX (m.beat);
+            if (x < 0 || x > getWidth()) continue;
+            g.setColour (m.colour.withAlpha (0.35f));
+            g.fillRect (x, 0.0f, 1.0f, (float) getHeight());
+        }
+        for (auto& c : p.tempoChanges)
+        {
+            const float x = owner.beatToX (c.beat);
+            if (x < 0 || x > getWidth()) continue;
+            g.setColour (theme::accent2.withAlpha (0.3f));
+            for (float y = 0; y < getHeight(); y += 8.0f) g.fillRect (x, y, 1.0f, 4.0f);
         }
 
         for (int i = 0; i < numRows; ++i)
@@ -1354,7 +1677,7 @@ public:
             g.fillRoundedRectangle (ghost, 4.0f);
             g.setColour (theme::accent);
             g.drawRoundedRectangle (ghost, 4.0f, 2.0f);
-            const double origLen = anchor->lengthSeconds * owner.ctx.project.bpm / 60.0;
+            const double origLen = anchor->getLengthBeats (owner.ctx.project.tempo());
             g.setFont (theme::font (12.0f, true));
             g.drawText ("STRETCH " + juce::String (juce::roundToInt (stretchLen / origLen * 100.0)) + "%", ghost.reduced (6, 2).removeFromBottom (16), juce::Justification::bottomRight);
         }
@@ -1394,9 +1717,8 @@ public:
 
     juce::Rectangle<float> getClipBounds (int trackIndex, const Clip& c) const
     {
-        const double bpm = owner.ctx.project.bpm;
         const float x0 = owner.beatToX (c.startBeat);
-        const float x1 = owner.beatToX (c.getEndBeat (bpm));
+        const float x1 = owner.beatToX (c.getEndBeat (owner.ctx.project.tempo()));
         const int lane = juce::jlimit (0, owner.numClipLanes (trackIndex) - 1, c.lane);
         return { x0, (float) (owner.trackTop (trackIndex) + lane * owner.laneH (trackIndex) - owner.scrollY + 3), juce::jmax (4.0f, x1 - x0), (float) owner.laneH (trackIndex) - 7 };
     }
@@ -1441,16 +1763,34 @@ public:
                 g.fillPath (dashed);
                 g.setColour (theme::textDim);
                 g.setFont (theme::font (11.0f));
-                g.drawText ("Click to add automation points", 10, top, 300, laneHeight, juce::Justification::centredLeft);
+                g.drawText ("Click to add points, Cmd/Ctrl-drag to draw, or right-click for shapes", 10, top, 500, laneHeight, juce::Justification::centredLeft);
                 continue;
             }
 
-            // filled curve
+            // filled curve: straight lines, bends and steps
             juce::Path curve, fill;
             const float firstY = laneValueToY (top, lane.points.front().value);
             curve.startNewSubPath (0, firstY);
-            for (auto& pt : lane.points)
-                curve.lineTo (owner.beatToX (pt.beat), laneValueToY (top, pt.value));
+            for (size_t k = 0; k < lane.points.size(); ++k)
+            {
+                const auto& pt = lane.points[k];
+                const float x0 = owner.beatToX (pt.beat), y0 = laneValueToY (top, pt.value);
+                curve.lineTo (x0, y0);
+                if (k + 1 >= lane.points.size()) break;
+                const auto& nx = lane.points[k + 1];
+                const float x1 = owner.beatToX (nx.beat), y1 = laneValueToY (top, nx.value);
+                if (x1 < 0 || x0 > getWidth()) continue;
+                if (pt.step) curve.lineTo (x1, y0);
+                else if (std::abs (pt.curve) > 1.0e-3f)
+                {
+                    const int steps = juce::jlimit (4, 48, (int) ((x1 - x0) / 4.0f));
+                    for (int j = 1; j < steps; ++j)
+                    {
+                        const float f = (float) j / (float) steps;
+                        curve.lineTo (x0 + (x1 - x0) * f, y0 + (y1 - y0) * AutomationPoint::shaped (f, pt.curve));
+                    }
+                }
+            }
             curve.lineTo ((float) getWidth(), laneValueToY (top, lane.points.back().value));
             fill = curve;
             fill.lineTo ((float) getWidth(), (float) (top + laneHeight - 2));
@@ -1461,23 +1801,49 @@ public:
             g.setColour (t.colour.brighter (0.3f));
             g.strokePath (curve, juce::PathStrokeType (1.8f));
 
+            // a curve handle in the middle of each line long enough to grab: drag it to bend the line
+            for (int si = 0; si + 1 < (int) lane.points.size(); ++si)
+                if (auto hp = curveHandlePos (lane, top, si))
+                {
+                    const bool on = (autoDrag == AutoDrag::Bend && bendSeg == si && dragLaneTrack == trackIndex && dragLane == li)
+                                    || (hoverHandle == si && hoverHandleLane == li && hoverHandleTrack == t.id);
+                    g.setColour (theme::lane);
+                    g.fillEllipse (hp->x - 3.5f, hp->y - 3.5f, 7.0f, 7.0f);
+                    g.setColour (t.colour.brighter (on ? 0.8f : 0.3f).withAlpha (on ? 1.0f : 0.8f));
+                    g.drawEllipse (hp->x - 3.5f, hp->y - 3.5f, 7.0f, 7.0f, on ? 2.0f : 1.3f);
+                }
+
+            // close together (a drawn line, a shape): smaller dots, so the line shows
+            float minGap = 1.0e9f;
+            for (size_t k = 1; k < lane.points.size(); ++k)
+                minGap = juce::jmin (minGap, (float) ((lane.points[k].beat - lane.points[k - 1].beat) * owner.pixelsPerBeat));
+            const float r = minGap < 14.0f ? 2.5f : 4.5f;
             for (int pi = 0; pi < (int) lane.points.size(); ++pi)
             {
                 const auto& pt = lane.points[(size_t) pi];
                 const float px = owner.beatToX (pt.beat), py = laneValueToY (top, pt.value);
                 if (px < -6 || px > getWidth() + 6) continue;
-                const bool active = dragLaneTrack == trackIndex && dragLane == li && dragPoint == pi;
-                g.setColour (active ? juce::Colours::white : t.colour.brighter (0.5f));
-                g.fillEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f);
-                g.setColour (theme::bg);
-                g.drawEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f, 1.2f);
-                if (active)
+                const bool selected = pointSel.has (t.id, li, pi);
+                const bool active = autoDrag == AutoDrag::Move && selected && dragLaneTrack == trackIndex && dragLane == li
+                                    && (pi == autoAnchorNow || (autoAnchorNow < 0 && pointSel.points.size() == 1));
+                g.setColour (selected ? juce::Colours::white : t.colour.brighter (0.5f));
+                g.fillEllipse (px - r, py - r, 2 * r, 2 * r);
+                g.setColour (selected ? t.colour.brighter (0.2f) : theme::bg);
+                g.drawEllipse (px - r, py - r, 2 * r, 2 * r, selected ? (r > 3 ? 2.0f : 1.0f) : 1.2f);
+                if (active || (selected && pointSel.points.size() == 1 && autoDrag == AutoDrag::None))
                 {
                     g.setColour (theme::text);
                     g.setFont (theme::font (11.0f, true));
                     g.drawText (automationValueText (t, lane, pt.value), (int) px + 8, (int) py - 16, 120, 14, juce::Justification::centredLeft);
                 }
             }
+        }
+        if (! autoBox.isEmpty())
+        {
+            g.setColour (theme::text.withAlpha (0.08f));
+            g.fillRect (autoBox);
+            g.setColour (theme::text.withAlpha (0.6f));
+            g.drawRect (autoBox, 1.0f);
         }
     }
 
@@ -1493,6 +1859,73 @@ public:
         return -1;
     }
 
+    // where a line's curve handle is (the middle of the line), if the line is long and steep enough to bend
+    std::optional<juce::Point<float>> curveHandlePos (const AutomationLane& lane, int laneTop, int seg) const
+    {
+        if (seg < 0 || seg + 1 >= (int) lane.points.size()) return std::nullopt;
+        const auto& a = lane.points[(size_t) seg];
+        const auto& b = lane.points[(size_t) seg + 1];
+        const float x0 = owner.beatToX (a.beat), x1 = owner.beatToX (b.beat);
+        if (a.step || x1 - x0 < 28.0f || std::abs (b.value - a.value) < 0.02f) return std::nullopt;
+        if (x1 < 0 || x0 > getWidth()) return std::nullopt;
+        const double mid = (a.beat + b.beat) * 0.5;
+        return juce::Point<float> ((x0 + x1) * 0.5f, laneValueToY (laneTop, lane.valueAt (mid)));
+    }
+    int curveHandleAt (const AutomationLane& lane, int laneTop, juce::Point<int> pos) const
+    {
+        for (int si = 0; si + 1 < (int) lane.points.size(); ++si)
+            if (auto hp = curveHandlePos (lane, laneTop, si); hp && hp->getDistanceFrom (pos.toFloat()) < 7.0f) return si;
+        return -1;
+    }
+    int hoverHandle = -1, hoverHandleLane = -1, hoverHandleTrack = 0;
+
+    // the line between two points under the mouse: the index of its first point, or -1
+    int segmentAt (const AutomationLane& lane, int laneTop, juce::Point<int> pos, float tolerance = 8.0f) const
+    {
+        const double beat = owner.xToBeat ((float) pos.x);
+        for (int i = 0; i + 1 < (int) lane.points.size(); ++i)
+            if (beat > lane.points[(size_t) i].beat && beat < lane.points[(size_t) i + 1].beat)
+                return std::abs (laneValueToY (laneTop, lane.valueAt (beat)) - (float) pos.y) < tolerance ? i : -1;
+        return -1;
+    }
+
+    // ---- the automation point selection: points in one lane ----
+    struct PointSelection
+    {
+        int trackId = 0, lane = -1;
+        std::set<int> points;
+        bool any() const { return lane >= 0 && ! points.empty(); }
+        bool has (int trackId_, int lane_, int i) const { return trackId == trackId_ && lane == lane_ && points.count (i) > 0; }
+    } pointSel;
+
+    AutomationLane* selectedLane (TrackPtr* trackOut = nullptr)
+    {
+        auto t = owner.ctx.project.findTrack (pointSel.trackId);
+        if (t == nullptr || pointSel.lane < 0 || pointSel.lane >= (int) t->automation.size()) return nullptr;
+        if (trackOut != nullptr) *trackOut = t;
+        return &t->automation[(size_t) pointSel.lane];
+    }
+    void clearPointSelection() { if (pointSel.any() || pointSel.lane >= 0) { pointSel = {}; repaint(); } }
+    bool hasPointSelection() { return pointSel.any() && selectedLane() != nullptr; }
+
+    // points copied with Cmd+C (beats relative to the first one), for pasting at the playhead
+    std::vector<AutomationPoint> pointClipboard;
+
+    enum class AutoDrag { None, Move, Box, Bend, Pencil };
+    AutoDrag autoDrag = AutoDrag::None;
+    std::vector<AutomationPoint> autoOrig;    // the lane as it was when the drag began
+    std::set<int> autoOrigSel, boxStartSel;
+    int autoAnchor = -1, bendSeg = -1;
+    juce::Point<int> autoDown;
+    double pencilLast = -1;
+    juce::Rectangle<float> autoBox;
+    bool autoMoved = false;
+
+    double autoSnap (double beat, const juce::MouseEvent& e) const
+    {
+        return juce::jmax (0.0, owner.ctx.snapBeat (beat, e.mods.isShiftDown() ? 0.0 : owner.getSnap()));
+    }
+
     // returns true if the click was in an automation lane
     bool automationMouseDown (const juce::MouseEvent& e)
     {
@@ -1503,51 +1936,492 @@ public:
         auto& lane = track->automation[(size_t) hit.lane];
         const int top = hit.laneTop - owner.scrollY;
         owner.ctx.selectTrack (track->id);
+        grabKeyboardFocus();
+        dragLaneTrack = hit.track;
+        dragLane = hit.lane;
+        dragLaneTop = hit.laneTop;
+        autoDown = e.getPosition();
+        autoMoved = false;
+        if (pointSel.trackId != track->id || pointSel.lane != hit.lane) { pointSel = {}; pointSel.trackId = track->id; pointSel.lane = hit.lane; }
 
-        int pi = pointAt (*track, lane, top, e.getPosition());
-        if (pi >= 0 && (e.mods.isPopupMenu() || e.mods.isAltDown()))
+        const int pi = pointAt (*track, lane, top, e.getPosition());
+        const int handle = pi < 0 ? curveHandleAt (lane, top, e.getPosition()) : -1;
+        const int seg = pi < 0 ? (handle >= 0 ? handle : segmentAt (lane, top, e.getPosition())) : -1;
+        if (handle >= 0 && ! e.mods.isPopupMenu())   // the curve handle: drag it to bend the line
+        {
+            p.beginEdit();
+            autoDrag = AutoDrag::Bend;
+            bendSeg = handle;
+            autoOrig = lane.points;
+            return true;
+        }
+        if (e.mods.isPopupMenu())
+        {
+            if (pi >= 0 && pointSel.points.count (pi) == 0) pointSel.points = { pi };
+            showAutomationMenu (track, hit.lane, pi, seg, owner.xToBeat ((float) e.x));
+            repaint();
+            return true;
+        }
+        if (pi >= 0 && e.mods.isAltDown())   // Alt-click a point: delete it
         {
             p.beginEdit();
             { const juce::ScopedLock sl (p.lock); lane.points.erase (lane.points.begin() + pi); }
+            pointSel.points.clear();
             p.changed();
             return true;
         }
-        if (e.mods.isPopupMenu()) return true;
-
-        p.beginEdit();
-        if (pi < 0)
+        if (pi >= 0)
         {
-            AutomationPoint pt;
-            pt.beat = juce::jmax (0.0, owner.ctx.snapBeat (owner.xToBeat ((float) e.x), e.mods.isShiftDown() ? 0.0 : owner.getSnap() * 0.25));
-            pt.value = laneYToValue (top, (float) e.y);
-            const juce::ScopedLock sl (p.lock);
-            auto it = std::lower_bound (lane.points.begin(), lane.points.end(), pt.beat, [] (const AutomationPoint& a, double b) { return a.beat < b; });
-            pi = (int) (lane.points.insert (it, pt) - lane.points.begin());
+            if (e.mods.isShiftDown() || e.mods.isCommandDown())
+            {
+                if (pointSel.points.count (pi) > 0) { pointSel.points.erase (pi); repaint(); return true; }
+                pointSel.points.insert (pi);
+            }
+            else if (pointSel.points.count (pi) == 0) pointSel.points = { pi };
+            beginPointDrag (lane, pi);
+            return true;
         }
-        dragLaneTrack = hit.track;
-        dragLane = hit.lane;
-        dragPoint = pi;
-        dragLaneTop = hit.laneTop;
-        repaint();
+        if (e.mods.isCommandDown())   // Cmd/Ctrl-drag: draw freehand
+        {
+            p.beginEdit();
+            autoDrag = AutoDrag::Pencil;
+            pencilLast = -1;
+            pointSel.points.clear();
+            pencilTo (lane, top, e.position);
+            return true;
+        }
+        if (e.mods.isShiftDown())   // Shift-drag: box-select points
+        {
+            autoDrag = AutoDrag::Box;
+            boxStartSel = pointSel.points;
+            autoBox = {};
+            return true;
+        }
+        if (seg >= 0 && e.mods.isAltDown() && ! lane.points[(size_t) seg].step)   // Alt-drag a line: bend it
+        {
+            p.beginEdit();
+            autoDrag = AutoDrag::Bend;
+            bendSeg = seg;
+            autoOrig = lane.points;
+            return true;
+        }
+        // a plain click on the lane: a new point there, dragged into place
+        p.beginEdit();
+        AutomationPoint pt;
+        pt.beat = autoSnap (owner.xToBeat ((float) e.x), e);
+        pt.value = laneYToValue (top, (float) e.y);
+        int ni;
+        {
+            const juce::ScopedLock sl (p.lock);
+            auto it = std::upper_bound (lane.points.begin(), lane.points.end(), pt.beat, [] (double b, const AutomationPoint& a) { return b < a.beat; });
+            // a new point in the middle of a curve or step keeps the shape of the line it splits
+            if (it != lane.points.begin()) { pt.curve = (it - 1)->curve; pt.step = (it - 1)->step; }
+            ni = (int) (lane.points.insert (it, pt) - lane.points.begin());
+        }
+        pointSel.points = { ni };
+        beginPointDrag (lane, ni);
+        autoMoved = true;   // adding was the change
         return true;
+    }
+
+    void beginPointDrag (const AutomationLane& lane, int anchor)
+    {
+        autoDrag = AutoDrag::Move;
+        autoAnchor = anchor;
+        autoOrig = lane.points;
+        autoOrigSel = pointSel.points;
+        repaint();
+    }
+
+    void pencilTo (AutomationLane& lane, int top, juce::Point<float> pos)
+    {
+        auto& p = owner.ctx.project;
+        const double beat = juce::jmax (0.0, owner.xToBeat (pos.x));
+        const float v = laneYToValue (top, pos.y);
+        const juce::ScopedLock sl (p.lock);
+        if (pencilLast >= 0)
+        {
+            // what the pen passed over is replaced by the new line
+            const double a = juce::jmin (pencilLast, beat), b = juce::jmax (pencilLast, beat);
+            lane.points.erase (std::remove_if (lane.points.begin(), lane.points.end(), [&] (auto& pt) { return pt.beat > a + 1.0e-6 && pt.beat < b - 1.0e-6; }),
+                               lane.points.end());
+        }
+        lane.points.erase (std::remove_if (lane.points.begin(), lane.points.end(), [&] (auto& pt) { return std::abs (pt.beat - beat) < 1.0e-6; }), lane.points.end());
+        lane.points.push_back ({ beat, v });
+        lane.sortPoints();
+        pencilLast = beat;
     }
 
     void automationMouseDrag (const juce::MouseEvent& e)
     {
         auto& p = owner.ctx.project;
         auto dragTrack = owner.rowTrack (dragLaneTrack);
-        if (dragTrack == nullptr || dragLane >= (int) dragTrack->automation.size()) return;
+        if (dragTrack == nullptr || dragLane < 0 || dragLane >= (int) dragTrack->automation.size()) return;
         auto& lane = dragTrack->automation[(size_t) dragLane];
-        if (dragPoint < 0 || dragPoint >= (int) lane.points.size()) return;
+        const int top = dragLaneTop - owner.scrollY;
+        if (e.getDistanceFromDragStart() > 2) autoMoved = true;
+
+        if (autoDrag == AutoDrag::Pencil) { pencilTo (lane, top, e.position); repaint(); return; }
+        if (autoDrag == AutoDrag::Box)
+        {
+            autoBox = juce::Rectangle<float> (autoDown.toFloat(), e.position);
+            pointSel.points = boxStartSel;
+            for (int i = 0; i < (int) lane.points.size(); ++i)
+                if (autoBox.expanded (3).contains (owner.beatToX (lane.points[(size_t) i].beat), laneValueToY (top, lane.points[(size_t) i].value)))
+                    pointSel.points.insert (i);
+            repaint();
+            return;
+        }
+        if (autoDrag == AutoDrag::Bend)
+        {
+            if (bendSeg < 0 || bendSeg + 1 >= (int) autoOrig.size() || autoOrig.size() != lane.points.size()) return;
+            const auto& a = autoOrig[(size_t) bendSeg];
+            const auto& b = autoOrig[(size_t) bendSeg + 1];
+            // the middle of the line follows the mouse: at half way the curve gives 1 / (e^(3c) + 1) of the rise
+            const float v = laneYToValue (top, (float) e.y);
+            const float f = juce::jlimit (0.05f, 0.95f, (v - a.value) / (b.value - a.value));
+            const float c = std::log (1.0f / f - 1.0f) / 3.0f;
+            const juce::ScopedLock sl (p.lock);
+            lane.points[(size_t) bendSeg].curve = juce::jlimit (-1.0f, 1.0f, std::abs (c) < 0.04f ? 0.0f : c);   // snaps straight near the middle
+            repaint();
+            return;
+        }
+        if (autoDrag != AutoDrag::Move || autoAnchor < 0 || autoAnchor >= (int) autoOrig.size()) return;
+
+        // every selected point moves by as much as the one being dragged (it snaps; the others keep their spacing)
+        const auto& anchor = autoOrig[(size_t) autoAnchor];
+        double dBeat = autoSnap (anchor.beat + owner.xToBeat ((float) e.x) - owner.xToBeat ((float) autoDown.x), e) - anchor.beat;
+        float dValue = laneYToValue (top, laneValueToY (top, anchor.value) + (float) (e.y - autoDown.y)) - anchor.value;
+        for (int i : autoOrigSel) if (i < (int) autoOrig.size()) dBeat = juce::jmax (dBeat, -autoOrig[(size_t) i].beat);
+        struct P { AutomationPoint pt; bool sel; };
+        std::vector<P> all;
+        for (int i = 0; i < (int) autoOrig.size(); ++i)
+        {
+            auto pt = autoOrig[(size_t) i];
+            const bool sel = autoOrigSel.count (i) > 0;
+            if (sel) { pt.beat += dBeat; pt.value = juce::jlimit (0.0f, 1.0f, pt.value + dValue); }
+            all.push_back ({ pt, sel });
+        }
+        std::stable_sort (all.begin(), all.end(), [] (auto& a, auto& b) { return a.pt.beat < b.pt.beat; });
+        // moved sideways over other points: the selection replaces them (no zig-zag through them)
+        if (std::abs (dBeat) > 1.0e-9) dropCovered (all);
         const juce::ScopedLock sl (p.lock);
-        auto& pt = lane.points[(size_t) dragPoint];
-        double beat = juce::jmax (0.0, owner.ctx.snapBeat (owner.xToBeat ((float) e.x), e.mods.isShiftDown() ? 0.0 : owner.getSnap() * 0.25));
-        // stay between the neighbours so the lane stays in order
-        if (dragPoint > 0) beat = juce::jmax (beat, lane.points[(size_t) dragPoint - 1].beat + 1.0e-4);
-        if (dragPoint + 1 < (int) lane.points.size()) beat = juce::jmin (beat, lane.points[(size_t) dragPoint + 1].beat - 1.0e-4);
-        pt.beat = beat;
-        pt.value = laneYToValue (dragLaneTop - owner.scrollY, (float) e.y);
+        lane.points.clear();
+        pointSel.points.clear();
+        for (int i = 0; i < (int) all.size(); ++i)
+        {
+            lane.points.push_back (all[(size_t) i].pt);
+            if (all[(size_t) i].sel) pointSel.points.insert (i);
+        }
+        // the dragged point's new place in the list
+        for (int i = 0; i < (int) all.size(); ++i)
+            if (all[(size_t) i].sel && std::abs (all[(size_t) i].pt.beat - (anchor.beat + dBeat)) < 1.0e-9) autoAnchorNow = i;
         repaint();
+    }
+    int autoAnchorNow = -1;
+
+    template <typename P> static void dropCovered (std::vector<P>& all)
+    {
+        double lo = 1.0e18, hi = -1.0e18;
+        for (auto& a : all) if (a.sel) { lo = juce::jmin (lo, a.pt.beat); hi = juce::jmax (hi, a.pt.beat); }
+        all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& a) { return ! a.sel && a.pt.beat >= lo - 1.0e-9 && a.pt.beat <= hi + 1.0e-9; }), all.end());
+    }
+
+    void automationMouseUp()
+    {
+        auto& p = owner.ctx.project;
+        if (autoDrag == AutoDrag::Pencil)
+            if (auto t = owner.rowTrack (dragLaneTrack); t != nullptr && dragLane < (int) t->automation.size())
+            {
+                const juce::ScopedLock sl (p.lock);
+                t->automation[(size_t) dragLane].thin();
+            }
+        const bool changedSomething = autoDrag == AutoDrag::Pencil || ((autoDrag == AutoDrag::Move || autoDrag == AutoDrag::Bend) && autoMoved);
+        autoDrag = AutoDrag::None;
+        autoBox = {};
+        autoAnchor = autoAnchorNow = bendSeg = -1;
+        dragLaneTrack = dragLane = -1;
+        if (changedSomething) p.changed();
+        repaint();
+    }
+
+    // ---- point editing commands (keys and menus) ----
+    void deleteSelectedPoints()
+    {
+        auto* lane = selectedLane();
+        if (lane == nullptr || pointSel.points.empty()) return;
+        auto& p = owner.ctx.project;
+        p.beginEdit();
+        {
+            const juce::ScopedLock sl (p.lock);
+            for (auto it = pointSel.points.rbegin(); it != pointSel.points.rend(); ++it)
+                if (*it < (int) lane->points.size()) lane->points.erase (lane->points.begin() + *it);
+        }
+        pointSel.points.clear();
+        p.changed();
+    }
+
+    void copySelectedPoints (bool cut)
+    {
+        auto* lane = selectedLane();
+        if (lane == nullptr || pointSel.points.empty()) return;
+        pointClipboard.clear();
+        const double first = lane->points[(size_t) *pointSel.points.begin()].beat;
+        for (int i : pointSel.points) { auto pt = lane->points[(size_t) i]; pt.beat -= first; pointClipboard.push_back (pt); }
+        if (cut) deleteSelectedPoints();
+        if (owner.ctx.notify) owner.ctx.notify (juce::String ((int) pointClipboard.size()) + (pointClipboard.size() == 1 ? " point " : " points ") + (cut ? "cut" : "copied")
+                                                + ": Cmd/Ctrl+V pastes them at the playhead in this lane");
+    }
+
+    bool pastePoints()
+    {
+        auto* lane = selectedLane();
+        if (lane == nullptr || pointClipboard.empty()) return false;
+        auto& p = owner.ctx.project;
+        const double at = juce::jmax (0.0, owner.ctx.snapBeat (owner.ctx.engine.getPositionBeats(), owner.getSnap()));
+        p.beginEdit();
+        {
+            const juce::ScopedLock sl (p.lock);
+            lane->pasteRange (at, pointClipboard, pointClipboard.back().beat);
+            pointSel.points.clear();
+            for (int i = 0; i < (int) lane->points.size(); ++i)
+                if (lane->points[(size_t) i].beat >= at - 1.0e-6 && lane->points[(size_t) i].beat <= at + pointClipboard.back().beat + 1.0e-6) pointSel.points.insert (i);
+        }
+        p.changed();
+        return true;
+    }
+
+    void nudgePoints (double dBeat, float dValue)
+    {
+        auto* lane = selectedLane();
+        if (lane == nullptr || pointSel.points.empty()) return;
+        auto& p = owner.ctx.project;
+        for (int i : pointSel.points) if (lane->points[(size_t) i].beat + dBeat < -1.0e-9) return;
+        p.beginEdit();
+        {
+            const juce::ScopedLock sl (p.lock);
+            struct P { AutomationPoint pt; bool sel; };
+            std::vector<P> all;
+            for (int i = 0; i < (int) lane->points.size(); ++i)
+            {
+                auto pt = lane->points[(size_t) i];
+                const bool sel = pointSel.points.count (i) > 0;
+                if (sel) { pt.beat += dBeat; pt.value = juce::jlimit (0.0f, 1.0f, pt.value + dValue); }
+                all.push_back ({ pt, sel });
+            }
+            std::stable_sort (all.begin(), all.end(), [] (auto& a, auto& b) { return a.pt.beat < b.pt.beat; });
+            if (std::abs (dBeat) > 1.0e-9) dropCovered (all);
+            lane->points.clear(); pointSel.points.clear();
+            for (int i = 0; i < (int) all.size(); ++i) { lane->points.push_back (all[(size_t) i].pt); if (all[(size_t) i].sel) pointSel.points.insert (i); }
+        }
+        p.changed();
+    }
+
+    void selectAllPoints()
+    {
+        if (auto* lane = selectedLane())
+        {
+            pointSel.points.clear();
+            for (int i = 0; i < (int) lane->points.size(); ++i) pointSel.points.insert (i);
+            repaint();
+        }
+    }
+
+    // the shape of the lines starting at the selected points (or at one point)
+    void setSegmentShape (int trackId, int laneIndex, std::set<int> starts, float curve, bool step)
+    {
+        auto& p = owner.ctx.project;
+        auto t = p.findTrack (trackId);
+        if (t == nullptr || laneIndex >= (int) t->automation.size()) return;
+        auto& lane = t->automation[(size_t) laneIndex];
+        p.beginEdit();
+        {
+            const juce::ScopedLock sl (p.lock);
+            for (int i : starts) if (i >= 0 && i < (int) lane.points.size()) { lane.points[(size_t) i].curve = curve; lane.points[(size_t) i].step = step; }
+        }
+        p.changed();
+    }
+
+    // types an exact value for the selected points (shown and read in the parameter's own units)
+    void askPointValue (TrackPtr track, int laneIndex, int pointIndex)
+    {
+        if (track == nullptr || laneIndex >= (int) track->automation.size()) return;
+        const auto& lane = track->automation[(size_t) laneIndex];
+        if (pointIndex < 0 || pointIndex >= (int) lane.points.size()) return;
+        auto w = std::make_shared<std::unique_ptr<juce::AlertWindow>>();
+        const int n = juce::jmax (1, (int) pointSel.points.size());
+        *w = std::make_unique<juce::AlertWindow> (n > 1 ? "Set " + juce::String (n) + " points" : juce::String ("Set the point"),
+                                                  automationValueHint (lane), juce::MessageBoxIconType::NoIcon, this);
+        (*w)->addTextEditor ("value", automationValueText (*track, lane, lane.points[(size_t) pointIndex].value));
+        (*w)->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        (*w)->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<Lanes> sp (this);
+        (*w)->enterModalState (true, juce::ModalCallbackFunction::create ([sp, w, track, laneIndex, pointIndex] (int r)
+        {
+            const auto text = (*w)->getTextEditorContents ("value");
+            if (sp == nullptr || r != 1 || laneIndex >= (int) track->automation.size()) return;
+            auto& lane = track->automation[(size_t) laneIndex];
+            const float v = automationValueFromText (*track, lane, text, lane.points[(size_t) pointIndex].value);
+            if (v < 0) { if (sp->owner.ctx.notify) sp->owner.ctx.notify ("RENASOUND didn't understand \"" + text + "\""); return; }
+            auto& p = sp->owner.ctx.project;
+            p.beginEdit();
+            {
+                const juce::ScopedLock sl (p.lock);
+                std::set<int> which = sp->pointSel.has (track->id, laneIndex, pointIndex) ? sp->pointSel.points : std::set<int> { pointIndex };
+                for (int i : which) if (i < (int) lane.points.size()) lane.points[(size_t) i].value = v;
+            }
+            p.changed();
+        }));
+    }
+
+    // ---- drawing shapes over a stretch of the song ----
+    static double& shapeCycle() { static double c = 4.0; return c; }   // beats per cycle, remembered while RENASOUND runs
+
+    std::pair<double, double> shapeRange (const AutomationLane& lane, double atBeat) const
+    {
+        auto& ctx = owner.ctx;
+        if (ctx.hasRange()) return { ctx.rangeStart, ctx.rangeEnd };
+        if (pointSel.points.size() >= 2 && &lane == const_cast<Lanes*> (this)->selectedLane())
+            return { lane.points[(size_t) *pointSel.points.begin()].beat, lane.points[(size_t) *pointSel.points.rbegin()].beat };
+        if (ctx.project.loopEnabled && ctx.project.loopEnd > ctx.project.loopStart) return { ctx.project.loopStart, ctx.project.loopEnd };
+        const double bar = (double) ctx.project.beatsPerBar;
+        const double from = std::floor (juce::jmax (0.0, atBeat) / bar) * bar;
+        return { from, from + 4 * bar };
+    }
+
+    void drawShape (TrackPtr track, int laneIndex, int shape, double atBeat)
+    {
+        auto& p = owner.ctx.project;
+        if (track == nullptr || laneIndex >= (int) track->automation.size()) return;
+        auto& lane = track->automation[(size_t) laneIndex];
+        const auto [from, to] = shapeRange (lane, atBeat);
+        if (to - from < 1.0e-3) return;
+        float v0 = lane.points.empty() ? 0.5f : lane.valueAt (from);
+        if (lane.points.empty())
+        {
+            if (lane.kind == AutomationLane::Kind::Volume) v0 = AutomationLane::volumeToValue (track->volume);
+            else if (lane.kind == AutomationLane::Kind::Pan) v0 = AutomationLane::panToValue (track->pan);
+            else if (lane.kind == AutomationLane::Kind::Channel) v0 = AutomationLane::channelDefault (lane.paramIndex);
+            else if (auto* param = track->getAutomationParameter (lane)) v0 = param->getValue();
+        }
+        const float amp = 0.25f, centre = juce::jlimit (amp, 1.0f - amp, v0), lo = centre - amp, hi = centre + amp;
+        const double len = to - from, cyc = juce::jlimit (1.0 / 16.0, len, shapeCycle());
+        std::vector<AutomationPoint> pts;
+        switch (shape)
+        {
+            case 0: pts = { { 0.0, 0.0f }, { len, v0 } }; break;    // rise: from the bottom to where it is
+            case 1: pts = { { 0.0, v0 }, { len, 0.0f } }; break;    // fall: from where it is to the bottom
+            default:
+                for (double c0 = 0.0; c0 < len - 1.0e-6; c0 += cyc)
+                {
+                    const double c1 = juce::jmin (len, c0 + cyc);
+                    switch (shape)
+                    {
+                        case 2:   // sine: 12 points a cycle
+                            for (int k = 0; k < 12; ++k)
+                            {
+                                const double ph = k / 12.0;
+                                if (c0 + ph * cyc >= len) break;
+                                pts.push_back ({ c0 + ph * cyc, centre + amp * (float) std::sin (juce::MathConstants<double>::twoPi * ph) });
+                            }
+                            break;
+                        case 3: pts.push_back ({ c0, lo }); if (c0 + cyc * 0.5 < len) pts.push_back ({ c0 + cyc * 0.5, hi }); break;   // triangle
+                        case 4: pts.push_back ({ c0, lo }); pts.push_back ({ c1 - 1.0e-3, hi }); break;                          // saw up
+                        case 5: pts.push_back ({ c0, hi }); pts.push_back ({ c1 - 1.0e-3, lo }); break;                          // saw down
+                        case 6:                                                                                                // square
+                            pts.push_back ({ c0, hi, 0.0f, true });
+                            if (c0 + cyc * 0.5 < len) pts.push_back ({ c0 + cyc * 0.5, lo, 0.0f, true });
+                            break;
+                        default: break;
+                    }
+                }
+                pts.push_back ({ len, shape == 4 ? hi : shape == 5 ? lo : centre });
+                break;
+        }
+        p.beginEdit();
+        {
+            const juce::ScopedLock sl (p.lock);
+            lane.pasteRange (from, pts, len);
+        }
+        pointSel = {};
+        pointSel.trackId = track->id; pointSel.lane = laneIndex;
+        for (int i = 0; i < (int) lane.points.size(); ++i)
+            if (lane.points[(size_t) i].beat >= from - 1.0e-6 && lane.points[(size_t) i].beat <= to + 1.0e-6) pointSel.points.insert (i);
+        p.changed();
+    }
+
+    void showAutomationMenu (TrackPtr track, int laneIndex, int pointIndex, int seg, double atBeat)
+    {
+        auto& p = owner.ctx.project;
+        if (track == nullptr || laneIndex >= (int) track->automation.size()) return;
+        auto& lane = track->automation[(size_t) laneIndex];
+        juce::Component::SafePointer<Lanes> sp (this);
+        juce::PopupMenu m;
+        const int tid = track->id;
+        std::set<int> starts;
+        if (pointIndex >= 0) starts = pointSel.has (tid, laneIndex, pointIndex) ? pointSel.points : std::set<int> { pointIndex };
+        else if (seg >= 0) starts = { seg };
+        if (pointIndex >= 0)
+        {
+            const int n = (int) starts.size();
+            m.addItem (n > 1 ? "Set the value of " + juce::String (n) + " points..." : juce::String ("Set value..."), [sp, track, laneIndex, pointIndex]
+                       { if (sp != nullptr) sp->askPointValue (track, laneIndex, pointIndex); });
+            m.addItem (n > 1 ? "Delete " + juce::String (n) + " points" : juce::String ("Delete point"), [sp] { if (sp != nullptr) sp->deleteSelectedPoints(); });
+            m.addSeparator();
+        }
+        if (! starts.empty())
+        {
+            const auto& first = lane.points[(size_t) *starts.begin()];
+            juce::PopupMenu shapes;
+            auto add = [&] (const juce::String& name, float curve, bool step)
+            {
+                const bool on = first.step == step && (step || std::abs (first.curve - curve) < 0.05f);
+                shapes.addItem (name, true, on, [sp, tid, laneIndex, starts, curve, step] { if (sp != nullptr) sp->setSegmentShape (tid, laneIndex, starts, curve, step); });
+            };
+            add ("Straight", 0.0f, false);
+            add ("Curve: slow, then fast", 0.6f, false);
+            add ("Curve: fast, then slow", -0.6f, false);
+            add ("Step: hold, then jump", 0.0f, true);
+            shapes.addSeparator();
+            shapes.addItem ("Tip: drag the handle in the middle of a line to bend it", false, false, [] {});
+            m.addSubMenu (pointIndex >= 0 ? "Line to the next point" : "This line", shapes);
+            m.addSeparator();
+        }
+        const auto [from, to] = shapeRange (lane, atBeat);
+        const int bpb = p.beatsPerBar;
+        auto barText = [bpb] (double b) { return juce::String ((int) (b / bpb) + 1) + (std::fmod (b, (double) bpb) > 1.0e-6 ? "." + juce::String ((int) std::fmod (b, (double) bpb) + 1) : juce::String()); };
+        juce::PopupMenu draw;
+        draw.addSectionHeader ("Over bars " + barText (from) + " to " + barText (to)
+                               + (owner.ctx.hasRange() ? " (the selection)" : pointSel.points.size() >= 2 ? " (the selected points)" : p.loopEnabled ? " (the loop)" : ""));
+        const char* names[] = { "Rise (from the bottom)", "Fall (to the bottom)", "Sine", "Triangle", "Saw up", "Saw down", "Square" };
+        for (int s = 0; s < 7; ++s)
+            draw.addItem (names[s], [sp, track, laneIndex, s, atBeat] { if (sp != nullptr) sp->drawShape (track, laneIndex, s, atBeat); });
+        draw.addSeparator();
+        juce::PopupMenu speed;
+        for (auto [name, beats] : { std::pair { "1/16", 0.25 }, { "1/8", 0.5 }, { "1/4", 1.0 }, { "1/2", 2.0 }, { "1 bar", 4.0 }, { "2 bars", 8.0 }, { "4 bars", 16.0 } })
+            speed.addItem (name, true, std::abs (shapeCycle() - beats) < 1.0e-9, [beats] { shapeCycle() = beats; });
+        draw.addSubMenu ("How fast it repeats", speed);
+        m.addSubMenu ("Draw a shape", draw);
+        m.addSeparator();
+        m.addItem ("Select all points in this lane", ! lane.points.empty(), false, [sp] { if (sp != nullptr) sp->selectAllPoints(); });
+        m.addItem ("Thin out points (keeps the shape)", lane.points.size() > 2, false, [&p, track, laneIndex]
+        {
+            if (laneIndex >= (int) track->automation.size()) return;
+            p.beginEdit();
+            { const juce::ScopedLock sl (p.lock); track->automation[(size_t) laneIndex].thin (0.01f); }
+            p.changed();
+        });
+        m.addItem ("Clear this lane", ! lane.points.empty(), false, [sp, &p, track, laneIndex]
+        {
+            if (laneIndex >= (int) track->automation.size()) return;
+            p.beginEdit();
+            { const juce::ScopedLock sl (p.lock); track->automation[(size_t) laneIndex].points.clear(); }
+            if (sp != nullptr) sp->pointSel.points.clear();
+            p.changed();
+        });
+        m.addSeparator();
+        m.addItem (juce::String::fromUTF8 ("Click: add a point  \xc2\xb7  Middle handle: bend  \xc2\xb7  Shift-drag: select  \xc2\xb7  Cmd/Ctrl-drag: draw  \xc2\xb7  Alt-click: delete"), false, false, [] {});
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
     }
 
     // the play and mute buttons in a clip's title bar (none on clips too narrow to hold them)
@@ -1659,7 +2533,10 @@ public:
             // waveform from the cached peak overview
             const auto& peaks = c.audio->peaks;
             const int numPeaks = (int) peaks.size() / 2;
-            const double secondsPerPixel = (60.0 / owner.ctx.project.bpm) / owner.pixelsPerBeat;
+            // pixel -> beat -> seconds into the clip (the tempo can change under it)
+            const auto& prj = owner.ctx.project;
+            const double clipStartSec = prj.secondsAt (c.startBeat);
+            auto secondsAtPixel = [&] (double px) { return prj.secondsAt (juce::jmax (0.0, owner.xToBeat ((float) px))) - clipStartSec; };
             const double peaksPerSecond = c.audio->sampleRate / AudioData::peakBlock;
             const float mid = content.getCentreY(), half = content.getHeight() * 0.5f;
             g.setColour (t.colour.brighter (0.4f).withAlpha (0.85f));
@@ -1668,8 +2545,8 @@ public:
             const int px1 = (int) juce::jmin (content.getRight(), (float) getWidth());
             for (int px = px0; px < px1; ++px)
             {
-                const double s0 = c.offsetSeconds + (px - r.getX()) * secondsPerPixel;
-                const double s1 = s0 + secondsPerPixel;
+                const double s0 = c.offsetSeconds + secondsAtPixel (px - (r.getX() - owner.beatToX (c.startBeat)));
+                const double s1 = c.offsetSeconds + secondsAtPixel (px + 1 - (r.getX() - owner.beatToX (c.startBeat)));
                 int p0 = (int) (s0 * peaksPerSecond), p1 = juce::jmax (p0 + 1, (int) (s1 * peaksPerSecond));
                 p0 = juce::jlimit (0, numPeaks, p0); p1 = juce::jlimit (0, numPeaks, p1);
                 float lo = 0, hi = 0;
@@ -1810,6 +2687,42 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
+        if (auto hit = owner.rowAt (e.y); hit.track >= 0 && hit.lane >= 0 && owner.rowTrack (hit.track) != nullptr)
+        {
+            auto rt = owner.rowTrack (hit.track);
+            auto& lane = rt->automation[(size_t) hit.lane];
+            const int top = hit.laneTop - owner.scrollY;
+            const int pi = pointAt (*rt, lane, top, e.getPosition());
+            const int handle = pi < 0 ? curveHandleAt (lane, top, e.getPosition()) : -1;
+            const int seg = pi < 0 ? segmentAt (lane, top, e.getPosition()) : -1;
+            if (handle != hoverHandle || hit.lane != hoverHandleLane || rt->id != hoverHandleTrack)
+            {
+                hoverHandle = handle; hoverHandleLane = hit.lane; hoverHandleTrack = rt->id;
+                repaint();
+            }
+            if (handle >= 0)
+            {
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                setTooltip ("Drag to bend this line; double-click to straighten it");
+            }
+            else if (pi >= 0)
+            {
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                setTooltip ("Drag to move (Shift: off the grid), Shift-click to add to the selection, double-click to type a value, Alt-click to delete, right-click for more");
+            }
+            else if (seg >= 0 && e.mods.isAltDown())
+            {
+                setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+                setTooltip ("Drag up or down to bend this line");
+            }
+            else
+            {
+                setMouseCursor (e.mods.isCommandDown() ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
+                setTooltip ("Click to add a point. Shift-drag to select points, Cmd/Ctrl-drag to draw, drag a line's middle handle to bend it, right-click for shapes");
+            }
+            return;
+        }
+        if (hoverHandle >= 0) { hoverHandle = -1; repaint(); }
         auto h = hitTestClip (e.getPosition());
         if (h.clip == nullptr && owner.resizeRowAt (e.y) >= 0)
         {
@@ -1839,6 +2752,40 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         auto& ctx = owner.ctx;
+        if (hasPointSelection())
+        {
+            // selected automation points: Delete, Cmd/Ctrl + C, X, V, A, the arrows (sideways by the grid,
+            // up and down by a little, more with Shift), Escape lets go
+            const auto code = k.getKeyCode();
+            const auto mods = k.getModifiers();
+            if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && ! mods.isAnyModifierKeyDown()) { deleteSelectedPoints(); return true; }
+            if (code == juce::KeyPress::escapeKey) { clearPointSelection(); return true; }
+            if (code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey)
+            {
+                const double step = owner.getGridStep() > 0 ? owner.getGridStep() : 0.25;
+                nudgePoints (code == juce::KeyPress::leftKey ? -step : step, 0.0f);
+                return true;
+            }
+            if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)
+            {
+                const float dv = mods.isShiftDown() ? 0.1f : 0.01f;
+                nudgePoints (0.0, code == juce::KeyPress::upKey ? dv : -dv);
+                return true;
+            }
+            if (mods.isCommandDown())
+            {
+                const auto ch = juce::CharacterFunctions::toLowerCase (k.getTextCharacter() != 0 ? k.getTextCharacter() : (juce::juce_wchar) code);
+                if (ch == 'c') { copySelectedPoints (false); return true; }
+                if (ch == 'x') { copySelectedPoints (true); return true; }
+                if (ch == 'v') { pastePoints(); return true; }
+                if (ch == 'a') { selectAllPoints(); return true; }
+            }
+        }
+        else if (pointSel.lane >= 0 && ! pointClipboard.empty() && k.getModifiers().isCommandDown()
+                 && juce::CharacterFunctions::toLowerCase (k.getTextCharacter() != 0 ? k.getTextCharacter() : (juce::juce_wchar) k.getKeyCode()) == 'v')
+        {
+            if (pastePoints()) return true;
+        }
         if (! ctx.hasPartSelection()) return false;
         const auto code = k.getKeyCode();
         if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && ! k.getModifiers().isAnyModifierKeyDown())
@@ -1854,7 +2801,8 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dragLaneTrack = dragLane = dragPoint = -1;
+        dragLaneTrack = dragLane = -1;
+        autoDrag = AutoDrag::None;
         mode = Mode::None;
         dragging = false;
         selectOnlyOnUp = false;
@@ -1871,6 +2819,7 @@ public:
             }
         juce::Component::beginDragAutoRepeat (40);   // keeps scrolling while a drag rests at an edge
         if (automationMouseDown (e)) return;
+        clearPointSelection();   // a click anywhere else lets go of the selected points
         grabKeyboardFocus();
 
         auto& ctx = owner.ctx;
@@ -1906,7 +2855,7 @@ public:
                             { const juce::ScopedLock sl (c.project.lock); clips = t->clips; }
                             for (auto& cl : clips)
                                 for (double cut : { c.rangeEnd, c.rangeStart })   // the end first, so the clip keeps the start
-                                    if (! cl->locked && cut > cl->startBeat + 1.0e-6 && cut < cl->getEndBeat (c.project.bpm) - 1.0e-6)
+                                    if (! cl->locked && cut > cl->startBeat + 1.0e-6 && cut < cl->getEndBeat (c.project.tempo()) - 1.0e-6)
                                         c.project.splitClip (cl->id, cut);
                         }
                     c.rangeStart = c.rangeEnd = -1;
@@ -1967,9 +2916,8 @@ public:
                 ctx.selectClip (h.clip->id);
                 anchor = h.clip;
                 mode = h.edge == Edge::Left ? Mode::StretchLeft : Mode::StretchRight;
-                const double spb = 60.0 / p.bpm;
                 stretchStart = h.clip->startBeat;
-                stretchLen = h.clip->lengthSeconds / spb;
+                stretchLen = h.clip->getLengthBeats (p.tempo());
                 stretchTrack = h.trackIndex;
                 owner.repaint();
                 return;
@@ -2052,7 +3000,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (resizing) { owner.dragRowResize (e.getDistanceFromDragStartY()); return; }
-        if (dragPoint >= 0) { automationMouseDrag (e); return; }
+        if (autoDrag != AutoDrag::None) { automationMouseDrag (e); return; }
         if (mode == Mode::None || e.mods.isPopupMenu()) return;
         if (! dragging)
         {
@@ -2088,7 +3036,7 @@ public:
         if (mode == Mode::StretchLeft || mode == Mode::StretchRight)
         {
             if (anchor == nullptr) return;
-            const double spb = 60.0 / p.bpm, origLen = anchor->lengthSeconds / spb, minLen = 0.125;
+            const double origLen = anchor->getLengthBeats (p.tempo()), minLen = 0.125;
             if (mode == Mode::StretchRight)
             {
                 stretchStart = anchor->startBeat;
@@ -2122,7 +3070,6 @@ public:
         }
 
         const juce::ScopedLock sl (p.lock);
-        const double spb = 60.0 / p.bpm;
         if (mode == Mode::Move)
         {
             const Orig* a = nullptr;
@@ -2167,14 +3114,14 @@ public:
         {
             auto& o = origs.front();
             auto& c = *o.clip;
-            const double origLen = c.type == Clip::Type::Midi ? o.lenBeats : o.lenSec / spb;
+            const double origLen = c.type == Clip::Type::Midi ? o.lenBeats : p.beatAt (p.secondsAt (o.start) + o.lenSec) - o.start;
             const double minLen = juce::jmax (0.0625, snap > 0 ? juce::jmin (snap, 0.25) : 0.0625);
             if (mode == Mode::TrimRight)
             {
                 const double newEnd = ctx.snapBeat (o.start + origLen + raw, snap);
                 const double lenBeats = juce::jmax (minLen, newEnd - o.start);
                 if (c.type == Clip::Type::Midi) c.lengthBeats = lenBeats;
-                else if (c.audio != nullptr)    c.lengthSeconds = juce::jmin (lenBeats * spb, c.audio->getLengthSeconds() - o.offset);
+                else if (c.audio != nullptr)    c.lengthSeconds = juce::jmin (p.secondsAt (o.start + lenBeats) - p.secondsAt (o.start), c.audio->getLengthSeconds() - o.offset);
             }
             else   // TrimLeft: the end stays put
             {
@@ -2182,7 +3129,7 @@ public:
                 double newStart = ctx.snapBeat (o.start + raw, snap);
                 newStart = juce::jmin (newStart, end - minLen);
                 newStart = juce::jmax (newStart, 0.0);
-                if (c.type == Clip::Type::Audio) newStart = juce::jmax (newStart, o.start - o.offset / spb);   // can't go before the file starts
+                if (c.type == Clip::Type::Audio) newStart = juce::jmax (newStart, p.beatAt (juce::jmax (0.0, p.secondsAt (o.start) - o.offset)));   // can't go before the file starts
                 const double d = newStart - o.start;
                 c.startBeat = newStart;
                 if (c.type == Clip::Type::Midi)
@@ -2193,8 +3140,9 @@ public:
                 }
                 else
                 {
-                    c.offsetSeconds = o.offset + d * spb;
-                    c.lengthSeconds = o.lenSec - d * spb;
+                    const double ds = p.secondsAt (newStart) - p.secondsAt (o.start);
+                    c.offsetSeconds = o.offset + ds;
+                    c.lengthSeconds = o.lenSec - ds;
                 }
             }
         }
@@ -2204,12 +3152,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (resizing) { resizing = false; owner.endRowResize(); return; }
-        if (dragPoint >= 0)
-        {
-            dragLaneTrack = dragLane = dragPoint = -1;
-            owner.ctx.project.changed();
-            return;
-        }
+        if (autoDrag != AutoDrag::None) { automationMouseUp(); return; }
         if (mode == Mode::Part)
         {
             auto& ctx = owner.ctx;
@@ -2229,8 +3172,8 @@ public:
         }
         if ((mode == Mode::StretchLeft || mode == Mode::StretchRight) && anchor != nullptr)
         {
-            const double spb = 60.0 / owner.ctx.project.bpm;
-            const double newSec = stretchLen * spb;
+            const auto& prj = owner.ctx.project;
+            const double newSec = prj.secondsAt (stretchStart + stretchLen) - prj.secondsAt (stretchStart);
             if (dragging && std::abs (newSec - anchor->lengthSeconds) > 0.005)
             {
                 juce::MouseCursor::showWaitCursor();
@@ -2248,6 +3191,19 @@ public:
             anchor = nullptr;
             owner.repaint();
             return;
+        }
+        if (dragging && mode == Mode::Move && ! origs.empty())
+        {
+            // the automation under the clips goes with them (or is copied, for Option-drag copies)
+            auto& p = owner.ctx.project;
+            std::vector<ClipSpan> before;
+            for (auto& o : origs)
+            {
+                if (o.trackIndex < 0 || o.trackIndex >= (int) p.tracks.size()) continue;
+                const double end = o.clip->type == Clip::Type::Midi ? o.start + o.lenBeats : p.beatAt (p.secondsAt (o.start) + o.lenSec);
+                before.push_back ({ o.clip->id, p.tracks[(size_t) o.trackIndex]->id, o.start, end });
+            }
+            owner.automationAfterMove (before, duplicateOnDrag);
         }
         if (dragging && mode != Mode::Marquee) owner.ctx.project.changed();
         // a plain click on a clip also puts the playhead there (a click on empty space already does)
@@ -2292,18 +3248,15 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        // double-click an automation point to delete it
+        // double-click an automation point: type its exact value
         if (auto hit = owner.rowAt (e.y); hit.track >= 0 && hit.lane >= 0 && owner.rowTrack (hit.track) != nullptr)
         {
-            auto& p = owner.ctx.project;
             auto rt = owner.rowTrack (hit.track);
             auto& lane = rt->automation[(size_t) hit.lane];
             if (const int pi = pointAt (*rt, lane, hit.laneTop - owner.scrollY, e.getPosition()); pi >= 0)
-            {
-                p.beginEdit();
-                { const juce::ScopedLock sl (p.lock); lane.points.erase (lane.points.begin() + pi); }
-                p.changed();
-            }
+                askPointValue (rt, hit.lane, pi);
+            else if (const int h = curveHandleAt (lane, hit.laneTop - owner.scrollY, e.getPosition()); h >= 0)
+                setSegmentShape (rt->id, hit.lane, { h }, 0.0f, false);   // double-click a curve handle: straight again
             return;
         }
         auto h = hitTestClip (e.getPosition());
@@ -2383,6 +3336,16 @@ public:
         if (clip->type == Clip::Type::Audio && ! many)
         {
             m.addSubMenu ("Warp (stretch, same pitch)", audioedit::warpMenu (ctx, id), ! clip->locked);
+            {
+                // the selected audio clips, when this one is among them; else just this one
+                std::vector<int> targets;
+                const auto sel = ctx.getSelectedClips();
+                if (std::find (sel.begin(), sel.end(), id) != sel.end())
+                    for (int s : sel) if (auto sc = ctx.project.findClip (s); sc != nullptr && sc->type == Clip::Type::Audio) targets.push_back (s);
+                if (targets.empty()) targets = { id };
+                m.addSubMenu (targets.size() > 1 ? "Quantize audio (" + juce::String ((int) targets.size()) + " clips)" : juce::String ("Quantize audio"),
+                              audioedit::quantizeMenu (ctx, targets, owner.getGridStep()), ! clip->locked);
+            }
             m.addSubMenu ("Noise reduction", audioedit::noiseMenu (ctx, id, 0, 0), ! clip->locked);
             m.addItem ("Render to a new clip", [tv, id]
             {
@@ -2515,7 +3478,7 @@ private:
     int downGlobalLane = -1;
     int menuLane = 0;
     bool dragging = false, selectOnlyOnUp = false, duplicateOnDrag = false;
-    int dragLaneTrack = -1, dragLane = -1, dragPoint = -1, dragLaneTop = 0;
+    int dragLaneTrack = -1, dragLane = -1, dragLaneTop = 0;
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
@@ -2523,8 +3486,16 @@ private:
 TimelineView::TimelineView (AppContext& c) : ctx (c)
 {
     ruler = std::make_unique<Ruler> (*this);
+    strip = std::make_unique<SongStrip> (*this);
     lanes = std::make_unique<Lanes> (*this);
     addAndMakeVisible (*ruler);
+    addAndMakeVisible (*strip);
+    addAndMakeVisible (stripLabel);
+    stripLabel.setText (juce::String (juce::CharPointer_UTF8 ("MARKERS\nTEMPO")), juce::dontSendNotification);
+    stripLabel.setFont (theme::font (9.5f, true));
+    stripLabel.setColour (juce::Label::textColourId, theme::textDim);
+    stripLabel.setJustificationType (juce::Justification::centredRight);
+    stripLabel.setBorderSize ({});
     addAndMakeVisible (*lanes);
     addAndMakeVisible (headerHolder);
     for (auto* b : { &addTrackButton, &addMasterButton })
@@ -2542,6 +3513,9 @@ TimelineView::TimelineView (AppContext& c) : ctx (c)
         m.addItem ("Sampler", [this] { addSamplerButton.triggerClick(); });
         m.addSeparator();
         m.addItem ("Submix (group tracks and mix them together)", [this] { addSubmixTrack(); });
+        juce::PopupMenu ret;
+        sends::addReturnItems (ret, ctx, 0);
+        m.addSubMenu ("Return (a shared reverb or delay tracks send to)", ret);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackButton));
     };
     addVocoderButton.setTooltip ("Add a track with the Vocoder, already listening to your vocal track");
@@ -2846,11 +3820,14 @@ void TimelineView::resized()
     auto bottom = r.removeFromBottom (12);
     vScroll.setBounds (r.removeFromRight (12).withTrimmedTop (rulerHeight));
     auto top = r.removeFromTop (rulerHeight);
+    auto stripRow = top.removeFromBottom (2 * stripRowHeight);
     auto corner = top.removeFromLeft (headerWidth).reduced (4, 3);
     addTrackButton.setBounds (corner.removeFromLeft (76));
     corner.removeFromLeft (4);
     addMasterButton.setBounds (corner.removeFromLeft (76));
     ruler->setBounds (top);
+    stripLabel.setBounds (stripRow.removeFromLeft (headerWidth).reduced (8, 0));
+    strip->setBounds (stripRow);
     headerHolder.setBounds (r.removeFromLeft (headerWidth));
     lanes->setBounds (r);
     hScroll.setBounds (bottom.withTrimmedLeft (headerWidth).withTrimmedRight (12));
@@ -2913,6 +3890,7 @@ void TimelineView::deletePart()
     const double a = ctx.rangeStart, b = ctx.rangeEnd;
     p.beginEdit();
     int changed = 0;
+    std::vector<ClipSpan> cut;
     for (int tid : ctx.rangeTracks)
     {
         auto t = p.findTrack (tid);
@@ -2922,9 +3900,10 @@ void TimelineView::deletePart()
         for (auto& c : clips)
         {
             if (c->locked) continue;
-            const double s = c->startBeat, e = c->getEndBeat (p.bpm);
+            const double s = c->startBeat, e = c->getEndBeat (p.tempo());
             if (e <= a + 1.0e-9 || s >= b - 1.0e-9) continue;
             ++changed;
+            cut.push_back ({ c->id, tid, juce::jmax (a, s), juce::jmin (b, e) });
             if (a <= s && b >= e) { p.removeClip (c->id); continue; }      // all of it
             if (a > s && b < e)                                             // the middle: split twice, drop the middle
             {
@@ -2935,6 +3914,7 @@ void TimelineView::deletePart()
             if (auto right = p.splitClip (c->id, a)) p.removeClip (right->id);       // the end
         }
     }
+    automationAfterRemove (cut);
     ctx.rangeStart = ctx.rangeEnd = -1;
     ctx.rangeTracks.clear();
     ctx.clearClipSelection();
@@ -2944,6 +3924,7 @@ void TimelineView::deletePart()
 
 void TimelineView::deleteSelection()
 {
+    if (lanes->hasPointSelection()) { lanes->deleteSelectedPoints(); return; }
     if (ctx.hasPartSelection()) { deletePart(); return; }
     if (ctx.getSelectedClips().empty())
     {
@@ -2954,7 +3935,9 @@ void TimelineView::deleteSelection()
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
     if (ids.empty()) { if (ctx.notify) ctx.notify ("That clip is locked: unlock it first (Cmd+L)"); return; }
     ctx.project.beginEdit();
+    const auto spans = spansOf (ids);
     for (int id : ids) ctx.project.removeClip (id);
+    automationAfterRemove (spans);
     ctx.clearClipSelection();
 }
 
@@ -3033,7 +4016,7 @@ void TimelineView::duplicateSelection()
     if (ids.empty()) return;
     ctx.project.beginEdit();
     // the copies go right after the whole selection, keeping their spacing
-    const auto cb = clipops::copy (ctx.project, ids);
+    const auto cb = clipops::copy (ctx.project, ids, ctx.automationFollowsClips);
     double first = 1.0e9;
     for (int id : ids) if (auto c = ctx.project.findClip (id)) first = juce::jmin (first, c->startBeat);
     ctx.setClipSelection (clipops::paste (ctx.project, cb, first + cb.span, -1));
@@ -3045,7 +4028,7 @@ void TimelineView::splitSelection (double beat)
     if (ids.empty())   // nothing selected: split whatever is under the playhead on the selected track
         if (auto t = ctx.project.findTrack (ctx.selectedTrackId))
             for (auto& c : t->clips)
-                if (! c->locked && beat > c->startBeat && beat < c->getEndBeat (ctx.project.bpm)) ids.push_back (c->id);
+                if (! c->locked && beat > c->startBeat && beat < c->getEndBeat (ctx.project.tempo())) ids.push_back (c->id);
     if (ids.empty()) return;
     ctx.project.beginEdit();
     std::vector<int> keep = ids;
@@ -3056,21 +4039,23 @@ void TimelineView::splitSelection (double beat)
 
 void TimelineView::copySelection()
 {
+    if (lanes->hasPointSelection()) { lanes->copySelectedPoints (false); return; }
     if (ctx.hasPartSelection())   // a selected part of some clips: just that part
     {
-        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd);
+        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd, ctx.automationFollowsClips);
         if (ctx.notify) ctx.notify (ctx.clipboard.empty() ? juce::String ("Nothing there to copy") : juce::String ("Part copied"));
         return;
     }
     const auto ids = ctx.getSelectedClips();
-    if (! ids.empty()) ctx.clipboard = clipops::copy (ctx.project, ids);
+    if (! ids.empty()) ctx.clipboard = clipops::copy (ctx.project, ids, ctx.automationFollowsClips);
 }
 
 void TimelineView::cutSelection()
 {
+    if (lanes->hasPointSelection()) { lanes->copySelectedPoints (true); return; }
     if (ctx.hasPartSelection())
     {
-        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd);
+        ctx.clipboard = clipops::copyRange (ctx.project, ctx.rangeTracks, ctx.rangeStart, ctx.rangeEnd, ctx.automationFollowsClips);
         if (ctx.clipboard.empty()) return;
         deletePart();
         if (ctx.notify) ctx.notify ("Part cut");
@@ -3078,14 +4063,17 @@ void TimelineView::cutSelection()
     }
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
     if (ids.empty()) return;
-    ctx.clipboard = clipops::copy (ctx.project, ids);
+    ctx.clipboard = clipops::copy (ctx.project, ids, ctx.automationFollowsClips);
     ctx.project.beginEdit();
+    const auto spans = spansOf (ids);
     for (int id : ids) ctx.project.removeClip (id);
+    automationAfterRemove (spans);
     ctx.clearClipSelection();
 }
 
 void TimelineView::pasteAt (double beat)
 {
+    if (lanes->pointSel.lane >= 0 && ! lanes->pointClipboard.empty() && lanes->pastePoints()) return;
     if (ctx.clipboard.empty()) return;
     ctx.project.beginEdit();
     ctx.setClipSelection (clipops::paste (ctx.project, ctx.clipboard, juce::jmax (0.0, beat), ctx.selectedTrackId));
@@ -3122,8 +4110,11 @@ void TimelineView::toggleLockSelection()
     ctx.project.changed();
 }
 
+void TimelineView::deselectPoints() { lanes->clearPointSelection(); }
+
 void TimelineView::selectAll()
 {
+    if (lanes->hasPointSelection()) { lanes->selectAllPoints(); return; }
     std::vector<int> ids;
     for (auto& t : ctx.project.tracks) for (auto& c : t->clips) ids.push_back (c->id);
     ctx.setClipSelection (ids);
@@ -3132,15 +4123,18 @@ void TimelineView::selectAll()
 
 void TimelineView::nudgeSelection (int direction)
 {
+    if (lanes->hasPointSelection()) { lanes->nudgePoints (getGridStep() * direction, 0.0f); return; }
     const auto ids = unlockedOnly (ctx.project, ctx.getSelectedClips());
     if (ids.empty()) return;
     const double step = getGridStep() * direction;
     for (int id : ids) if (auto c = ctx.project.findClip (id); c != nullptr && c->startBeat + step < -1.0e-9) return;
     ctx.project.beginEdit();
+    const auto before = spansOf (ids);
     {
         const juce::ScopedLock sl (ctx.project.lock);
         for (int id : ids) if (auto c = ctx.project.findClip (id)) c->startBeat = juce::jmax (0.0, c->startBeat + step);
     }
+    automationAfterMove (before, false);
     ctx.project.changed();
 }
 
@@ -3153,7 +4147,7 @@ void TimelineView::loopSelection()
             if (auto c = ctx.project.findClip (id))
             {
                 a = a < 0 ? c->startBeat : juce::jmin (a, c->startBeat);
-                b = juce::jmax (b, c->getEndBeat (ctx.project.bpm));
+                b = juce::jmax (b, c->getEndBeat (ctx.project.tempo()));
             }
     if (a < 0 || b <= a) return;
     ctx.project.beginEdit();
@@ -3187,6 +4181,142 @@ void TimelineView::renameClip (int clipId)
             ctx.project.changed();
         }
     }), false);
+}
+
+// ---- automation that goes with clips ----
+std::vector<TimelineView::ClipSpan> TimelineView::spansOf (const std::vector<int>& ids) const
+{
+    std::vector<ClipSpan> out;
+    for (int id : ids)
+    {
+        TrackPtr owner;
+        if (auto c = ctx.project.findClip (id, &owner); c != nullptr && owner != nullptr)
+            out.push_back ({ id, owner->id, c->startBeat, c->getEndBeat (ctx.project.tempo()) });
+    }
+    return out;
+}
+
+void TimelineView::automationAfterMove (const std::vector<ClipSpan>& before, bool copies)
+{
+    if (! ctx.automationFollowsClips || before.empty()) return;
+    auto& p = ctx.project;
+    const juce::ScopedLock sl (p.lock);
+    struct Job { TrackPtr from, to; double s, e, at; std::vector<autoops::Piece> pieces; };
+    std::vector<Job> jobs;
+    std::set<int> moving;
+    for (auto& b : before) moving.insert (b.clipId);
+    for (auto& b : before)
+    {
+        TrackPtr now;
+        auto c = p.findClip (b.clipId, &now);
+        auto src = p.findTrack (b.trackId);
+        if (c == nullptr || now == nullptr || src == nullptr) continue;
+        if (now == src && std::abs (c->startBeat - b.from) < 1.0e-9) continue;   // didn't move
+        auto pieces = autoops::copy (*src, b.from, b.to);
+        if (! pieces.empty()) jobs.push_back ({ src, now, b.from, b.to, c->startBeat, std::move (pieces) });
+    }
+    if (! copies)
+        for (auto& j : jobs)
+        {
+            // another clip still there keeps the automation it shares
+            bool shared = false;
+            for (auto& c : j.from->clips)
+                if (moving.count (c->id) == 0 && c->startBeat < j.e - 1.0e-9 && c->getEndBeat (p.tempo()) > j.s + 1.0e-9) shared = true;
+            if (! shared) autoops::clear (*j.from, j.s, j.e);
+        }
+    for (auto& j : jobs) autoops::paste (*j.to, j.pieces, j.at, j.e - j.s, j.from == j.to);
+}
+
+void TimelineView::automationAfterRemove (const std::vector<ClipSpan>& removed)
+{
+    if (! ctx.automationFollowsClips || removed.empty()) return;
+    auto& p = ctx.project;
+    const juce::ScopedLock sl (p.lock);
+    for (auto& r : removed)
+    {
+        auto t = p.findTrack (r.trackId);
+        if (t == nullptr) continue;
+        bool shared = false;
+        for (auto& c : t->clips) if (c->startBeat < r.to - 1.0e-9 && c->getEndBeat (p.tempo()) > r.from + 1.0e-9) shared = true;
+        if (! shared) autoops::clear (*t, r.from, r.to);
+    }
+}
+
+// ---- markers and tempo ----
+void TimelineView::addMarkerAt (double beat, bool askName)
+{
+    ctx.project.beginEdit();
+    const int id = ctx.project.addMarker (beat);
+    strip->selectedMarker = id;
+    if (askName) renameMarker (id);
+}
+
+void TimelineView::renameMarker (int markerId)
+{
+    auto* m = ctx.project.findMarker (markerId);
+    if (m == nullptr) return;
+    renameWindow = std::make_unique<juce::AlertWindow> ("Marker", "Its name (Intro, Verse, Chorus...)", juce::MessageBoxIconType::NoIcon, this);
+    renameWindow->addTextEditor ("name", m->name);
+    renameWindow->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    renameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    renameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, markerId] (int result)
+    {
+        const auto name = renameWindow->getTextEditorContents ("name").trim();
+        renameWindow.reset();
+        if (result != 1 || name.isEmpty()) return;
+        if (auto* mk = ctx.project.findMarker (markerId); mk != nullptr && mk->name != name)
+        {
+            ctx.project.beginEdit();
+            { const juce::ScopedLock sl (ctx.project.lock); if (auto* again = ctx.project.findMarker (markerId)) again->name = name; }
+            ctx.project.changed();
+        }
+    }), false);
+}
+
+void TimelineView::editTempoAt (double beat, bool existingChange)
+{
+    auto& p = ctx.project;
+    const bool first = beat < 1.0e-6;
+    const double now = p.bpmAt (beat);
+    juce::String title = first ? "Starting tempo" : existingChange ? "Tempo change" : "New tempo change";
+    const int bar = (int) (beat / p.beatsPerBar) + 1;
+    const double inBar = std::fmod (beat, (double) p.beatsPerBar);
+    juce::String where = first ? "From the start of the song." : "From bar " + juce::String (bar)
+                         + (inBar > 1.0e-6 ? ", beat " + juce::String (inBar + 1.0, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") : juce::String()) + ".";
+    renameWindow = std::make_unique<juce::AlertWindow> (title, where + " MIDI and the grid stay on their beats; audio keeps its own speed.",
+                                                       juce::MessageBoxIconType::NoIcon, this);
+    renameWindow->addTextEditor ("bpm", juce::String (now, now == std::floor (now) ? 0 : 2), "BPM:");
+    renameWindow->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    renameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    renameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, beat] (int result)
+    {
+        const double v = renameWindow->getTextEditorContents ("bpm").getDoubleValue();
+        renameWindow.reset();
+        if (result != 1) return;
+        if (v < 20.0 || v > 300.0) { if (ctx.notify) ctx.notify ("A tempo between 20 and 300 BPM"); return; }
+        const double pos = ctx.engine.getPositionBeats();
+        ctx.project.beginEdit();
+        ctx.project.setTempoAt (beat, v);
+        ctx.engine.setPositionBeats (pos);   // the playhead stays on its beat
+        strip->selectedTempo = beat;
+    }), false);
+}
+
+void TimelineView::jumpToMarker (bool next)
+{
+    auto& p = ctx.project;
+    const double pos = ctx.engine.getPositionBeats();
+    double target = next ? -1.0 : 0.0;
+    for (auto& m : p.markers)
+    {
+        if (next && m.beat > pos + 1.0e-6) { target = m.beat; break; }
+        if (! next && m.beat < pos - 1.0e-6) target = m.beat;
+    }
+    if (target < 0) return;
+    ctx.engine.setPositionBeats (target);
+    const float px = beatToX (target);
+    if (px < 0 || px > lanes->getWidth() - 40) { scrollX = juce::jmax (0.0, target * pixelsPerBeat - 60.0); updateScrollBars(); }
+    repaint();
 }
 
 void TimelineView::zoomToFit()
@@ -3238,6 +4368,7 @@ void TimelineView::timerCallback()
     }
     for (auto* h : headers) { h->sync(); h->repaint(); }
     ruler->repaint();
+    strip->repaint();
     lanes->repaint();
 }
 

@@ -119,11 +119,16 @@ public:
     static void setActiveProject (const Project*);                 // the one whose file decides the folder
     static juce::File newMediaFile (const juce::String& name);     // a new, unused .wav in that folder (remembered while unsaved)
     static std::vector<juce::File> takeUnsavedMedia();             // the files written while the project had no folder (and forgets them)
+    static void adoptUnsavedMedia (const std::vector<juce::File>&); // a recovered untitled song's takes: they move with it when it's saved
     // Saves the project as <name>/<name>.renasound with <name>/Recordings beside it (no extra folder when the chosen
     // place already is a folder of that name). A project saved for the first time takes the recordings made
     // before it had a folder along. Returns the project file, or an empty File (and the reason) when it fails.
     static juce::File projectFileInOwnFolder (const juce::File& chosen);
     static juce::File saveProjectInOwnFolder (Project&, const juce::File& chosen, juce::StringArray& notMoved, juce::String& error);
+    // Keeps only the takes the song uses: audio files in the project's Recordings folder that neither the project,
+    // its undo history, nor any other project file in its folder mentions (and nothing else holds) go to the
+    // Trash / Recycle Bin. Run after saving and after opening. Returns how many went.
+    static int tidyRecordings (const Project&);
 
     // Fired on the message thread when a recording has become a clip.
     std::function<void()> onRecordingFinished;

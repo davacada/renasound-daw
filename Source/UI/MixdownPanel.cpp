@@ -193,7 +193,7 @@ void MixdownPanel::mouseUp (const juce::MouseEvent& e)
 
 juce::String MixdownPanel::summary() const
 {
-    const double sec = ctx.project.getEndBeat() * 60.0 / ctx.project.bpm;
+    const double sec = ctx.project.secondsAt (ctx.project.getEndBeat());
     const int m = (int) sec / 60, s = (int) sec % 60;
     auto st = settings();
     juce::String text = exporter::describe (st);

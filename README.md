@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.48
+
+- **Autosave every 5 minutes** (File menu, on by default): a saved song is saved where it is; an untitled one goes to a recovery file that RENASOUND offers to open if it closed before you saved.
+- **Only the takes the song uses are kept**: after saving and when a song opens, recordings nothing uses (not the song, not Undo, not another project in its folder) go to the Trash / Recycle Bin.
+- **Markers and tempo changes**: two rows under the bar numbers. M adds a marker at the playhead, Alt+Left/Right jumps between them; double-click the tempo row for a tempo change. MIDI and the grid stay on their beats, audio keeps its speed. MIDI files keep their tempo changes.
+- **Send / return tracks**: "+ Track" > Return adds a shared reverb, delay or empty return; each mixer strip has SENDS (right-click for pre-fader). Soloing a track keeps its returns open.
+- **Audio quantize**: right-click an audio clip > Quantize audio: moves the hits onto the grid (1/4 to 1/32, triplets) with a strength, stretching the audio between them. Works best on clearly separated hits.
+- **Better automation**: select points (Shift-drag a box, Shift-click), move them together, arrow keys, copy / paste, type exact values (double-click); a curve handle in the middle of each line to bend it; steps; freehand drawing (Cmd/Ctrl-drag); shapes (rise, fall, sine, triangle, saw, square) from the right-click menu; automation moves, copies and goes with its clips (Edit menu).
+
 ## What's new in 0.47: limón con sal. composes
 
 - **Two-handed piano**: a new part, Piano (two hands), with flowing broken chords, an expressive melody with an inner voice, rolled chords and cascading runs, growing to a climax and settling.

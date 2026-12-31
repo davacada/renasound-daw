@@ -9,6 +9,8 @@
 #include "Devices.h"
 #include "MultiSampler.h"
 #include "RecordedInstruments.h"
+#include "UI/Sends.h"
+#include "UI/AudioEditMenus.h"
 
 namespace rs
 {
@@ -98,10 +100,13 @@ MainComponent::MainComponent()
     bpm.setValue (project.bpm, juce::dontSendNotification);
     bpm.onValueChange = [this]
     {
+        // the tempo in force where the playhead is: the song's first tempo, or the tempo change before it
         const double beat = engine.getPositionBeats();
         {
             const juce::ScopedLock sl (project.lock);
-            project.bpm = bpm.getValue();
+            const double from = project.tempoStartAt (beat);
+            if (from <= 0.0) project.bpm = bpm.getValue();
+            else for (auto& c : project.tempoChanges) if (std::abs (c.beat - from) < 1.0e-9) c.bpm = bpm.getValue();
         }
         engine.setPositionBeats (beat);
         project.dirty = true;
@@ -303,12 +308,120 @@ MainComponent::MainComponent()
 
     setSize (1360, 860);
     startTimerHz (20);
+
+    autosaveOn = engine.pluginHost.settings->getBoolValue ("autosave", true);
+    ctx.automationFollowsClips = engine.pluginHost.settings->getBoolValue ("automationFollowsClips", true);
+    lastAutosaveMs = juce::Time::getMillisecondCounter();
+    juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp != nullptr) sp->offerRecovery(); });
+}
+
+juce::File MainComponent::recoveryFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+               .getChildFile ("Renasound").getChildFile ("Autosave").getChildFile ("Untitled song.renasound");
+}
+
+void MainComponent::autosaveTick()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    // nothing to keep: a recovery file from this session isn't needed any more (one from last time waits for an answer)
+    if (! recoveryAnswered) return;
+    if ((project.file != juce::File() || ! project.dirty) && recoveryFile().existsAsFile()) recoveryFile().deleteFile();
+    if (! autosaveOn || ! project.dirty) { lastAutosaveMs = now; return; }
+    // (RENASOUND_AUTOSAVE_SECONDS shortens the wait, for testing)
+    static const juce::uint32 interval = []
+    {
+        const auto s = juce::SystemStats::getEnvironmentVariable ("RENASOUND_AUTOSAVE_SECONDS", {});
+        return s.getIntValue() > 0 ? (juce::uint32) s.getIntValue() * 1000u : autosaveIntervalMs;
+    }();
+    if (now - lastAutosaveMs < interval) return;
+
+    // not in the middle of something: recording, a drag, a dialog or a file chooser
+    const bool busy = engine.isRecording() || engine.isCountingIn()
+                   || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()
+                   || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+    if (busy) { lastAutosaveMs = now - interval + juce::jmin (interval, 15000u); return; }   // try again in 15 s
+    lastAutosaveMs = now;
+
+    if (project.file != juce::File())
+    {
+        if (project.save (project.file))
+        {
+            afterSaved();
+            updateTitle();
+        }
+        else notice.show ("Autosave couldn't write " + project.file.getFileName());
+        return;
+    }
+    auto f = recoveryFile();
+    f.getParentDirectory().createDirectory();
+    if (auto xml = project.toXml())
+    {
+        xml->setAttribute ("autosavedUntitled", true);
+        if (! xml->writeTo (f)) notice.show ("Autosave couldn't write its recovery file");
+    }
+}
+
+void MainComponent::offerRecovery()
+{
+    const auto f = recoveryFile();
+    if (! f.existsAsFile()) { recoveryAnswered = true; return; }
+    const auto when = f.getLastModificationTime().toString (true, true, false);
+    auto opts = juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                    .withTitle ("Recover your untitled song?")
+                    .withMessage ("RENASOUND closed before an untitled song was saved. It was saved automatically at " + when
+                                  + ".\n\nOpen it? (Then save it somewhere to keep it.)")
+                    .withButton ("Open it", 1)
+                    .withButton ("Throw it away", 2)
+                    .withAssociatedComponent (this);
+    messageBox = juce::AlertWindow::showScopedAsync (opts, [this, f] (int r)
+    {
+        recoveryAnswered = true;
+        lastAutosaveMs = juce::Time::getMillisecondCounter();
+        if (r == 1)
+        {
+            auto xml = juce::parseXML (f);
+            if (xml == nullptr || ! xml->hasTagName ("RENASOUND_PROJECT")) { showMessage ("Couldn't recover it", "The recovery file is damaged."); return; }
+            engine.stop();
+            deviceWindows.clear();
+            project.loadImported (*xml);
+            suggestedProjectName = "Recovered Song";
+            bpm.setValue (project.bpm, juce::dontSendNotification);
+            engine.setPositionBeats (0);
+            pianoRoll.showClip (-1);
+            pitchEditor.showClip (-1);
+            if (! project.tracks.empty()) ctx.selectTrack (project.tracks.front()->id);
+            // its takes are still in the shared Recordings folder: they move into its folder when it's saved
+            std::vector<juce::File> media;
+            const auto shared = AudioEngine::getSharedRecordingsFolder();
+            for (auto& t : project.tracks)
+                for (auto& c : t->clips)
+                    if (c->audio != nullptr && c->audio->file.isAChildOf (shared)) media.push_back (c->audio->file);
+            AudioEngine::adoptUnsavedMedia (media);
+            notice.show ("Recovered. Save it to keep it.");
+        }
+        else if (r == 2) f.moveToTrash() || f.deleteFile();
+    });
+}
+
+void MainComponent::afterSaved()
+{
+    const int n = AudioEngine::tidyRecordings (project);
+    if (n > 0)
+        notice.show (juce::String (n) + (n == 1 ? " take the song doesn't use went" : " takes the song doesn't use went") + " to the "
+                    #if JUCE_WINDOWS
+                     + "Recycle Bin");
+                    #else
+                     + "Trash");
+                    #endif
 }
 
 MainComponent::~MainComponent()
 {
     sugarWindow.reset();   // its listening thread stops before the engine and project go
     limonWindow.reset();   // likewise limón con sal.'s
+    if (recoveryAnswered) recoveryFile().deleteFile();   // closed normally: nothing to recover next time
     removeKeyListener (&typing);
     deviceWindows.clear();
     pluginManager.reset();
@@ -563,6 +676,7 @@ void MainComponent::resized()
 void MainComponent::timerCallback()
 {
     engine.updateClipPlayback();
+    autosaveTick();
     {
         // a clip's play button shows a stop square while that clip plays
         static int shownClip = 0;
@@ -604,7 +718,7 @@ void MainComponent::timerCallback()
     const double beats = engine.getPositionBeats();
     const int bar = (int) (beats / project.beatsPerBar) + 1;
     const int beat = (int) std::fmod (beats, (double) project.beatsPerBar) + 1;
-    const double secs = beats * 60.0 / project.bpm;
+    const double secs = project.secondsAt (beats);
     if (ctx.showTime)
     {
         const int ms = (int) (std::fmod (secs, 1.0) * 1000.0);
@@ -626,8 +740,8 @@ void MainComponent::timerCallback()
         countInBox.setSelectedId (want, juce::dontSendNotification);
     loopButton.setToggleState (project.loopEnabled, juce::dontSendNotification);
     clickButton.setToggleState (engine.metronomeOn.load(), juce::dontSendNotification);
-    if (! bpm.isMouseButtonDown() && std::abs (bpm.getValue() - project.bpm) > 0.01)
-        bpm.setValue (project.bpm, juce::dontSendNotification);
+    if (const double here = project.bpmAt (beats); ! bpm.isMouseButtonDown() && std::abs (bpm.getValue() - here) > 0.01)
+        bpm.setValue (here, juce::dontSendNotification);
 
     juce::String plays = "Keyboard: no instrument";
     if (auto t = project.findTrack (engine.liveInputTrackId); t != nullptr)
@@ -854,6 +968,16 @@ void MainComponent::rememberRecent (const juce::File& f)
 
 void MainComponent::menuItemSelected (int id, int)
 {
+    if (id == autosaveMenuId)
+    {
+        autosaveOn = ! autosaveOn;
+        engine.pluginHost.settings->setValue ("autosave", autosaveOn);
+        engine.pluginHost.settings->saveIfNeeded();
+        lastAutosaveMs = juce::Time::getMillisecondCounter();
+        notice.show (autosaveOn ? "Autosave is on: every 5 minutes" : "Autosave is off");
+        menuItemsChanged();
+        return;
+    }
     if (id == clearRecentId)
     {
         recentFiles.clear();
@@ -897,6 +1021,7 @@ bool MainComponent::loadProjectFile (const juce::File& f)
     engine.stop();
     deviceWindows.clear();
     if (! project.load (f)) return false;
+    afterSaved();   // takes left behind last time (changes that weren't saved) go now
     suggestedProjectName.clear();
     bpm.setValue (project.bpm, juce::dontSendNotification);
     engine.setPositionBeats (0);
@@ -1239,7 +1364,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool)> done)
     if (! saveAs && project.file != juce::File())
     {
         const bool ok = project.save (project.file);
-        if (ok) rememberRecent (project.file);
+        if (ok) { rememberRecent (project.file); afterSaved(); }
         if (! ok) showMessage ("Couldn't save", "Renasound couldn't write " + project.file.getFullPathName());
         if (done) done (ok);
         return;
@@ -1267,6 +1392,7 @@ bool MainComponent::saveIntoOwnFolder (juce::File chosen)
     const auto f = AudioEngine::saveProjectInOwnFolder (project, chosen, notMoved, error);
     if (f == juce::File()) { showMessage ("Couldn't save", error); return false; }
     rememberRecent (f);
+    afterSaved();
     if (! notMoved.isEmpty())
         showMessage ("Saved", "Some recordings couldn't be moved into the project's folder and stay where they were:\n" + notMoved.joinIntoString ("\n"));
     updateTitle();
@@ -1476,7 +1602,8 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& c)
                   cmdPlayPause, cmdRecord, cmdToStart, cmdToggleLoop, cmdToggleMetronome,
                   cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
                   cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
-                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect, cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown });
+                  cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect, cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown,
+                  cmdAddMarker, cmdPrevMarker, cmdNextMarker, cmdAddTempoChange, cmdAddReturn, cmdQuantizeAudio });
 }
 
 void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info)
@@ -1504,6 +1631,19 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdJoin:      info.setInfo ("Join clips into one", "", "Edit", 0); info.addDefaultKeypress ('j', cmd); info.setActive (ctx.getSelectedClips().size() > 1); break;
         case cmdReverse:   info.setInfo ("Reverse clip", "", "Edit", 0); info.addDefaultKeypress ('r', cmd); info.setActive (timeline.hasClipSelection()); break;
         case cmdLock:      info.setInfo ("Lock / unlock clip", "", "Edit", 0); info.addDefaultKeypress ('l', cmd); info.setActive (timeline.hasClipSelection()); break;
+        case cmdAddMarker:  info.setInfo ("Add marker at playhead", "", "Transport", 0); info.addDefaultKeypress ('m', 0); break;
+        case cmdPrevMarker: info.setInfo ("Previous marker", "", "Transport", 0); info.addDefaultKeypress (KP::leftKey, juce::ModifierKeys::altModifier); break;
+        case cmdNextMarker: info.setInfo ("Next marker", "", "Transport", 0); info.addDefaultKeypress (KP::rightKey, juce::ModifierKeys::altModifier); break;
+        case cmdAddTempoChange: info.setInfo ("Tempo change at playhead...", "", "Transport", 0); break;
+        case cmdAddReturn:  info.setInfo ("Add return track (reverb)", "", "Edit", 0); break;
+        case cmdQuantizeAudio:
+        {
+            info.setInfo ("Quantize audio clips to the grid", "", "Edit", 0);
+            bool anyAudio = false;
+            for (int id : ctx.getSelectedClips()) if (auto c = project.findClip (id); c != nullptr && c->type == Clip::Type::Audio) anyAudio = true;
+            info.setActive (anyAudio);
+            break;
+        }
         case cmdNudgeLeft:  info.setInfo ("Nudge clips left", "", "Edit", 0);  info.addDefaultKeypress (KP::leftKey, 0); break;
         case cmdNudgeRight: info.setInfo ("Nudge clips right", "", "Edit", 0); info.addDefaultKeypress (KP::rightKey, 0); break;
         case cmdDeselect:  info.setInfo ("Deselect", "", "Edit", 0); info.addDefaultKeypress (KP::escapeKey, 0); break;
@@ -1612,9 +1752,36 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdJoin:          timeline.joinSelection(); break;
         case cmdReverse:       timeline.reverseSelection(); break;
         case cmdLock:          timeline.toggleLockSelection(); break;
+        case cmdAddMarker:
+        {
+            const double at = juce::jmax (0.0, ctx.snapBeat (engine.getPositionBeats(), timeline.getSnap()));
+            for (auto& m : project.markers) if (std::abs (m.beat - at) < 1.0e-6) { timeline.renameMarker (m.id); return true; }
+            timeline.addMarkerAt (at, false);
+            notice.show ("Marker added (double-click it to name it)");
+            break;
+        }
+        case cmdPrevMarker:    timeline.jumpToMarker (false); break;
+        case cmdNextMarker:    timeline.jumpToMarker (true); break;
+        case cmdAddTempoChange:
+        {
+            const double at = juce::jmax (0.0, ctx.snapBeat (engine.getPositionBeats(), timeline.getSnap()));
+            bool existing = at < 1.0e-6;
+            for (auto& c : project.tempoChanges) if (std::abs (c.beat - at) < 1.0e-6) existing = true;
+            timeline.editTempoAt (at, existing);
+            break;
+        }
+        case cmdAddReturn:     sends::addReturn (ctx, "Reverb", "builtin:reverb", 0); break;
+        case cmdQuantizeAudio:
+        {
+            std::vector<int> ids;
+            for (int id : ctx.getSelectedClips()) if (auto c = project.findClip (id); c != nullptr && c->type == Clip::Type::Audio) ids.push_back (id);
+            const double grid = timeline.getGridStep();
+            audioedit::quantizeClips (ctx, ids, grid > 0 ? grid : 0.25);
+            break;
+        }
         case cmdNudgeLeft:     timeline.nudgeSelection (-1); break;
         case cmdNudgeRight:    timeline.nudgeSelection (1); break;
-        case cmdDeselect:      ctx.clearClipSelection(); ctx.rangeStart = ctx.rangeEnd = -1; ctx.rangeTracks.clear(); timeline.repaint(); break;
+        case cmdDeselect:      timeline.deselectPoints(); ctx.clearClipSelection(); ctx.rangeStart = ctx.rangeEnd = -1; ctx.rangeTracks.clear(); timeline.repaint(); break;
         case cmdAddAudioTrack:      addTrack (Track::Type::Audio); break;
         case cmdAddInstrumentTrack: addTrack (Track::Type::Instrument); break;
         case cmdMakeInstrument:     chooseSoundForInstrument(); break;
@@ -1704,6 +1871,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             }
             m.addSeparator();
             m.addCommandItem (cm, cmdSave); m.addCommandItem (cm, cmdSaveAs);
+            m.addItem (autosaveMenuId, "Autosave every 5 minutes", true, autosaveOn);
             m.addSeparator();
             m.addCommandItem (cm, cmdImport); m.addCommandItem (cm, cmdImportMixcraft); m.addCommandItem (cm, cmdExport);
             m.addSeparator();
@@ -1724,8 +1892,17 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addSeparator();
             m.addCommandItem (cm, cmdSplitClip); m.addCommandItem (cm, cmdDuplicateClip); m.addCommandItem (cm, cmdJoin);
             m.addCommandItem (cm, cmdReverse); m.addCommandItem (cm, cmdLock); m.addCommandItem (cm, cmdDeleteClip);
+            m.addCommandItem (cm, cmdQuantizeAudio);
+            m.addItem ("Automation moves with clips", true, ctx.automationFollowsClips, [this]
+            {
+                ctx.automationFollowsClips = ! ctx.automationFollowsClips;
+                engine.pluginHost.settings->setValue ("automationFollowsClips", ctx.automationFollowsClips);
+                engine.pluginHost.settings->saveIfNeeded();
+                notice.show (ctx.automationFollowsClips ? "Automation now moves, copies and goes with the clips above it"
+                                                        : "Automation now stays put when clips move");
+            });
             m.addSeparator();
-            m.addCommandItem (cm, cmdAddAudioTrack); m.addCommandItem (cm, cmdAddInstrumentTrack);
+            m.addCommandItem (cm, cmdAddAudioTrack); m.addCommandItem (cm, cmdAddInstrumentTrack); m.addCommandItem (cm, cmdAddReturn);
             m.addCommandItem (cm, cmdDuplicateTrack); m.addCommandItem (cm, cmdAddLane);
             m.addCommandItem (cm, cmdMoveTrackUp); m.addCommandItem (cm, cmdMoveTrackDown);
             m.addSeparator();
@@ -1735,6 +1912,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             m.addCommandItem (cm, cmdPlayPause); m.addCommandItem (cm, cmdRecord); m.addCommandItem (cm, cmdToStart);
             m.addSeparator();
             m.addCommandItem (cm, cmdToggleLoop); m.addCommandItem (cm, cmdToggleMetronome);
+            m.addSeparator();
+            m.addCommandItem (cm, cmdAddMarker); m.addCommandItem (cm, cmdPrevMarker); m.addCommandItem (cm, cmdNextMarker);
+            m.addCommandItem (cm, cmdAddTempoChange);
             break;
         case 3:
             m.addCommandItem (cm, cmdZoomIn); m.addCommandItem (cm, cmdZoomOut);

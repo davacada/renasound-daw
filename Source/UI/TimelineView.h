@@ -59,9 +59,23 @@ public:
     void nudgeSelection (int direction);   // by one grid step
     void loopSelection();                  // loop the highlighted area, or the selected clips
     void renameClip (int clipId);
+    void deselectPoints();   // lets go of selected automation points
+
+    // automation that goes with clips (when ctx.automationFollowsClips): where clips were, before an edit
+    struct ClipSpan { int clipId; int trackId; double from, to; };
+    std::vector<ClipSpan> spansOf (const std::vector<int>& clipIds) const;
+    void automationAfterMove (const std::vector<ClipSpan>& before, bool copies);   // the clips are where they are now
+    void automationAfterRemove (const std::vector<ClipSpan>& removed);
+
+    // markers and tempo changes (the two rows under the bar ruler)
+    void addMarkerAt (double beat, bool askName);
+    void renameMarker (int markerId);
+    void editTempoAt (double beat, bool existingChange);   // asks for the BPM; a change at `beat`, or the tempo there
+    void jumpToMarker (bool next);
 
     // geometry
-    static constexpr int headerWidth = 340, rulerHeight = 30, laneHeight = 56;
+    // rulerHeight: the bar ruler and, under it, the marker and tempo rows
+    static constexpr int headerWidth = 340, barRulerHeight = 30, stripRowHeight = 15, rulerHeight = barRulerHeight + 2 * stripRowHeight, laneHeight = 56;
     int laneH (int row) const;   // the height of each clip lane of a row (the track's own, dragged by its bottom edge)
     double pixelsPerBeat = 28.0;
     double scrollX = 0;   // pixels
@@ -112,12 +126,15 @@ public:
 
 private:
     class Ruler;
+    class SongStrip;
     class Lanes;
     class TrackHeader;
     class LaneHeader;
     class ClipLaneHeader;
 
     std::unique_ptr<Ruler> ruler;
+    std::unique_ptr<SongStrip> strip;
+    juce::Label stripLabel;
     std::unique_ptr<Lanes> lanes;
     juce::OwnedArray<TrackHeader> headers;
     juce::Component headerHolder;

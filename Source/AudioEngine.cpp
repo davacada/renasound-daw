@@ -272,6 +272,39 @@ juce::File AudioEngine::saveProjectInOwnFolder (Project& project, const juce::Fi
     return f;
 }
 
+int AudioEngine::tidyRecordings (const Project& project)
+{
+    if (project.file == juce::File() || ! project.file.existsAsFile()) return 0;
+    const auto folder = project.file.getParentDirectory();
+    const auto rec = folder.getChildFile ("Recordings");
+    if (! rec.isDirectory()) return 0;
+
+    // everything that may still point at a file: the project as it is, its undo / redo history,
+    // and every project file in its folder (a copy saved next to it may use takes this one dropped)
+    juce::String used = project.allStatesText();
+    for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.renasound"))
+        used << f.loadFileAsString();
+
+    int moved = 0;
+    for (auto& f : rec.findChildFiles (juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"))
+    {
+        const auto name = f.getFileName();
+        if (used.contains (name)) continue;
+        const auto escaped = name.replace ("&", "&amp;").replace ("'", "&apos;").replace ("\"", "&quot;").replace ("<", "&lt;").replace (">", "&gt;");
+        if (used.contains (escaped)) continue;
+        if (project.audioCache.isHeld (f)) continue;
+        if (f.moveToTrash()) ++moved;   // never deleted outright: the Trash can give it back
+    }
+    return moved;
+}
+
+void AudioEngine::adoptUnsavedMedia (const std::vector<juce::File>& files)
+{
+    const juce::ScopedLock sl (mediaLock);
+    for (auto& f : files)
+        if (std::find (unsavedMedia.begin(), unsavedMedia.end(), f) == unsavedMedia.end()) unsavedMedia.push_back (f);
+}
+
 std::vector<juce::File> AudioEngine::takeUnsavedMedia()
 {
     const juce::ScopedLock sl (mediaLock);
@@ -328,7 +361,7 @@ void AudioEngine::playClip (int clipId)
     auto c = project.findClip (clipId);
     if (c == nullptr) return;
     const double pos = getPositionBeats();
-    const double start = (pos > c->startBeat && pos < c->getEndBeat (project.bpm) - 0.05) ? pos : c->startBeat;
+    const double start = (pos > c->startBeat && pos < c->getEndBeat (project.tempo()) - 0.05) ? pos : c->startBeat;
     soloClipReturnBeat = start;
     playing = false;
     setPositionBeats (start);
@@ -348,12 +381,12 @@ void AudioEngine::updateClipPlayback()
         if (end <= 0 || playStartBeat >= end - 1.0e-6 || pos < end) { quietTicks = 0; return; }
         const float level = juce::jmax (project.masterMeterL.load(), project.masterMeterR.load());
         quietTicks = level < 0.0008f ? quietTicks + 1 : 0;           // about -62 dB
-        const double maxTailBeats = 12.0 * project.bpm / 60.0;        // never more than 12 s past the end
+        const double maxTailBeats = 12.0 * project.bpmAt (end) / 60.0;   // never more than 12 s past the end
         if (quietTicks >= 5 || pos > end + maxTailBeats) { quietTicks = 0; playing = false; }
         return;
     }
     auto c = project.findClip (id);
-    if (c == nullptr || ! playing || getPositionBeats() >= c->getEndBeat (project.bpm)) stop();
+    if (c == nullptr || ! playing || getPositionBeats() >= c->getEndBeat (project.tempo())) stop();
 }
 
 bool AudioEngine::getRecordingPreview (RecordingPreview& out)
@@ -379,12 +412,12 @@ bool AudioEngine::getRecordingPreview (RecordingPreview& out)
 
 double AudioEngine::getPositionBeats() const
 {
-    return positionSeconds.load() * project.bpm / 60.0;
+    return project.beatAt (positionSeconds.load());
 }
 
 void AudioEngine::setPositionBeats (double beats)
 {
-    positionSeconds = juce::jmax (0.0, beats) * 60.0 / project.bpm;
+    positionSeconds = project.secondsAt (juce::jmax (0.0, beats));
     const juce::ScopedLock sl (project.lock);
     allNotesOff();
 }
@@ -483,7 +516,7 @@ void AudioEngine::startRecording()
     if (beats > 0)
     {
         // count in first; the audio thread starts recording when the last click is done
-        countInBeatLen = juce::jmax (1, (int) std::lround (60.0 / project.bpm * sampleRate));
+        countInBeatLen = juce::jmax (1, (int) std::lround (60.0 / project.bpmAt (getPositionBeats()) * sampleRate));
         countInTotal = countInBeatLen * beats;
         ciSamplesLeft = 0;
         countInLeft = countInTotal;
@@ -498,7 +531,7 @@ void AudioEngine::finishRecording()
     recording = false;
     const double endBeat = getPositionBeats();
     // the clip goes where the first sample was really recorded (a block after the button press, at most)
-    if (const double first = recordFirstSec.load(); first >= 0.0) recordStartBeat = first * project.bpm / 60.0;
+    if (const double first = recordFirstSec.load(); first >= 0.0) recordStartBeat = project.beatAt (first);
 
     {
         const juce::SpinLock::ScopedLockType sl (previewLock);
@@ -738,12 +771,12 @@ void AudioEngine::processChain (std::vector<FxPtr>& chain, juce::AudioBuffer<flo
 juce::Optional<juce::AudioPlayHead::PositionInfo> AudioEngine::getPosition() const
 {
     PositionInfo info;
-    const double bpm = project.bpm;
+    const double ppq = project.beatAt (playheadSeconds);
+    const double bpm = project.bpmAt (ppq);
     info.setBpm (bpm);
     info.setTimeSignature (TimeSignature { project.beatsPerBar, 4 });
     info.setTimeInSeconds (playheadSeconds);
     info.setTimeInSamples ((juce::int64) (playheadSeconds * sampleRate));
-    const double ppq = playheadSeconds * bpm / 60.0;
     info.setPpqPosition (ppq);
     info.setPpqPositionOfLastBarStart (std::floor (ppq / project.beatsPerBar) * project.beatsPerBar);
     info.setIsPlaying (playheadRunning);
@@ -963,8 +996,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         while (done < numSamples)
         {
             int n = numSamples - done;
-            const double loopStartSec = project.loopStart * 60.0 / project.bpm;
-            const double loopEndSec   = project.loopEnd   * 60.0 / project.bpm;
+            const double loopStartSec = project.secondsAt (project.loopStart);
+            const double loopEndSec   = project.secondsAt (project.loopEnd);
             const bool looping = project.loopEnabled && ! recording && loopEndSec > loopStartSec;
 
             if (looping && pos < loopEndSec && pos + n / sampleRate > loopEndSec)
@@ -1079,8 +1112,8 @@ void AudioEngine::capturePlayback (float* const* out, int numOut, int numSamples
 void AudioEngine::processMaster (juce::AudioBuffer<float>& mix, double startSec, int numSamples)
 {
     auto& m = *project.master;
-    const double beat0 = startSec * project.bpm / 60.0;
-    const double beat1 = (startSec + numSamples / sampleRate) * project.bpm / 60.0;
+    const double beat0 = project.beatAt (startSec);
+    const double beat1 = project.beatAt (startSec + numSamples / sampleRate);
     float vol0 = project.masterVolume, vol1 = vol0;
     bool volAuto = false;
     for (auto& lane : m.automation)
@@ -1110,7 +1143,7 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
     auto submixFor = [this] (const Track& t) -> Track*
     {
         if (t.submixId == 0 || t.isSubmix) return nullptr;
-        for (auto& s : project.tracks) if (s->id == t.submixId && s->isSubmix) return s.get();
+        for (auto& s : project.tracks) if (s->id == t.submixId && s->isGroup()) return s.get();
         return nullptr;
     };
     for (auto& t : project.tracks)
@@ -1124,6 +1157,12 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
     {
         if (t.solo) return true;
         if (auto* s = submixFor (t); s != nullptr && s->solo) return true;
+        if (t.isReturn)   // open for the soloed tracks that send to it
+        {
+            for (auto& c : project.tracks)
+                if (c->solo) for (auto& s : c->sends) if (s.returnId == t.id) return true;
+            return false;
+        }
         if (t.isSubmix)
             for (auto& c : project.tracks) if (c->solo && c->submixId == t.id && ! c->isSubmix) return true;
         return false;
@@ -1184,6 +1223,8 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         size_t w = 0;
         for (auto* t : order) { if (t->isSubmix) subs.push_back (t); else order[w++] = t; }
         order.resize (w);
+        // groups first (they can send to returns), returns last (everything has sent to them by then)
+        std::stable_partition (subs.begin(), subs.end(), [] (Track* t) { return ! t->isReturn; });
         order.insert (order.end(), subs.begin(), subs.end());
     }
 
@@ -1200,8 +1241,8 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
         }
 
         // ---- automation: read every lane at this point in the song ----
-        const double beat0 = startSec * project.bpm / 60.0;
-        const double beat1 = (startSec + numSamples / sampleRate) * project.bpm / 60.0;
+        const double beat0 = project.beatAt (startSec);
+        const double beat1 = project.beatAt (startSec + numSamples / sampleRate);
         float vol0 = t.volume, vol1 = t.volume, pan0 = t.pan, pan1 = t.pan;
         bool volAuto = false, panAuto = false;
         float chanV[AutomationLane::numChannelParams];
@@ -1246,10 +1287,29 @@ void AudioEngine::renderBlock (juce::AudioBuffer<float>& out, double startSec, i
                            : soloRender != 0 ? t.id == soloRender            // a stem: just this track
                                              : ! t.mute && (! anySolo || soloed (t));
         if (offlineRender && analysisTap) analysisTap (t, t.scratch, numSamples, audible, vol1, pan1);   // Sugar, offline only
+
+        // sends to returns (not when one clip or one stem plays on its own): before or after the fader
+        const bool sending = audible && ! t.sends.empty() && ! t.isReturn && soloClip == 0 && soloRender == 0;
+        auto sendTo = [&] (bool pre)
+        {
+            for (auto& s : t.sends)
+            {
+                if (s.preFader != pre || s.level <= 0.0f) continue;
+                for (auto& r : project.tracks)
+                    if (r->id == s.returnId && r->isReturn && r->bus.getNumSamples() >= numSamples)
+                    {
+                        for (int ch = 0; ch < 2; ++ch) r->bus.addFrom (ch, 0, t.scratch, ch, 0, numSamples, s.level);
+                        break;
+                    }
+            }
+        };
+        if (sending) sendTo (true);
+
         auto left  = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f - p); };
         auto right = [] (float v, float p) { return v * juce::jmin (1.0f, 1.0f + p); };
         t.scratch.applyGainRamp (0, 0, numSamples, left (vol0, pan0), left (vol1, pan1));
         t.scratch.applyGainRamp (1, 0, numSamples, right (vol0, pan0), right (vol1, pan1));
+        if (sending) sendTo (false);
 
         const float ml = audible ? t.scratch.getMagnitude (0, 0, numSamples) : 0.0f;
         const float mr = audible ? t.scratch.getMagnitude (1, 0, numSamples) : 0.0f;
@@ -1359,7 +1419,8 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
         }
     }
 
-    const double spb = 60.0 / project.bpm;   // seconds per beat
+    const auto tm = project.tempo();
+    auto secOf = [&tm] (double beat) { return tm.secondsAt (beat); };
     const double endSec = startSec + numSamples / sampleRate;
 
     if (t.type == Track::Type::Audio)
@@ -1373,7 +1434,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             if (soloClip == 0 && (t.laneMuted (c->lane) || c->muted)) continue;
             const AudioData* data = c->getPlaybackAudio();
             if (data == nullptr) continue;
-            const double cs = c->startBeat * spb;
+            const double cs = secOf (c->startBeat);
             const double ce = cs + c->lengthSeconds;
             if (ce <= startSec || cs >= endSec) continue;
 
@@ -1436,12 +1497,12 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             {
                 if (soloClip != 0 && c->id != soloClip) continue;
                 if (soloClip == 0 && (t.laneMuted (c->lane) || c->muted)) continue;
-                const double cs = c->startBeat * spb, ce = cs + c->lengthBeats * spb;
+                const double cs = secOf (c->startBeat), ce = secOf (c->startBeat + c->lengthBeats);
                 if (startSec <= cs + 1.0e-9 || startSec >= ce) continue;
                 for (auto& n : c->notes)
                 {
-                    const double on = cs + juce::jmax (0.0, n.start) * spb;
-                    const double off = cs + juce::jmin (n.start + n.length, c->lengthBeats) * spb;
+                    const double on = secOf (c->startBeat + juce::jmax (0.0, n.start));
+                    const double off = secOf (c->startBeat + juce::jmin (n.start + n.length, c->lengthBeats));
                     if (on < startSec - 1.0e-9 && off > startSec + 1.0e-6)
                         midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, n.velocity), 0);
                 }
@@ -1455,15 +1516,19 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             {
                 if (soloClip != 0 && c->id != soloClip) continue;
                 if (soloClip == 0 && pass == 1 && (t.laneMuted (c->lane) || c->muted)) continue;   // note-offs still go out
-                const double cs = c->startBeat * spb;
-                if (cs >= endSec || cs + c->lengthBeats * spb < startSec - 1.0) continue;
+                const double cs = secOf (c->startBeat);
+                if (cs >= endSec || secOf (c->startBeat + c->lengthBeats) < startSec - 1.0) continue;
+                // the block's beats: notes outside them are skipped before working out their times
+                const double b0 = tm.beatAt (startSec) - c->startBeat - 1.0e-6, b1 = tm.beatAt (endSec) - c->startBeat + 1.0e-6;
 
                 for (auto& n : c->notes)
                 {
                     // trimmed away; a note the clip's start cuts into plays from the clip's start
                     if (n.start >= c->lengthBeats || n.start + n.length <= 0.0) continue;
-                    const double on  = cs + juce::jmax (0.0, n.start) * spb;
-                    const double off = cs + juce::jmin (n.start + n.length, c->lengthBeats) * spb;
+                    const double nOn = juce::jmax (0.0, n.start), nOff = juce::jmin (n.start + n.length, c->lengthBeats);
+                    if ((nOn < b0 || nOn > b1) && (nOff < b0 || nOff > b1)) continue;
+                    const double on  = secOf (c->startBeat + nOn);
+                    const double off = secOf (c->startBeat + nOff);
 
                     if (pass == 0 && off >= startSec && off < endSec)
                         midi.addEvent (juce::MidiMessage::noteOff (1, n.pitch), toSample (off));
@@ -1500,12 +1565,14 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
 
 void AudioEngine::renderMetronome (juce::AudioBuffer<float>& out, double startSec, int numSamples)
 {
-    const double bps = project.bpm / 60.0;
-    double prevBeat = startSec * bps;
+    // the tempo across one block is taken as steady (a change lands on a block boundary at most a few ms late)
+    const double beatStart = project.beatAt (startSec);
+    const double bps = project.bpmAt (beatStart) / 60.0;
+    double prevBeat = beatStart;
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const double beat = (startSec + i / sampleRate) * bps;
+        const double beat = beatStart + (i / sampleRate) * bps;
         if ((long long) std::floor (beat) != (long long) std::floor (prevBeat) || (i == 0 && std::abs (beat - std::round (beat)) < 1.0e-9))
         {
             metronomeSamplesLeft = (int) (0.03 * sampleRate);
@@ -1529,12 +1596,11 @@ void AudioEngine::renderMetronome (juce::AudioBuffer<float>& out, double startSe
 
 void AudioEngine::captureLiveNotes (const juce::MidiBuffer& live, double blockStartSec, int)
 {
-    const double bps = project.bpm / 60.0;
     for (const auto meta : live)
     {
         const auto m = meta.getMessage();
         // counting in, the playhead stands still: notes played then belong to the first beat
-        const double beat = (blockStartSec + (playing.load() ? meta.samplePosition / sampleRate : 0.0)) * bps;
+        const double beat = project.beatAt (blockStartSec + (playing.load() ? meta.samplePosition / sampleRate : 0.0));
         const int p = m.getNoteNumber();
         if (m.isNoteOn())
         {
@@ -1579,8 +1645,8 @@ bool AudioEngine::renderSpan (juce::AudioBuffer<float>& out, int soloTrackId, bo
     const juce::ScopedLock sl (project.lock);   // the live callback goes silent while we render
 
     const bool span = endBeat > startBeat;
-    const double fromSec = span ? startBeat * 60.0 / project.bpm : 0.0;
-    const double songSec = (span ? endBeat : project.getEndBeat()) * 60.0 / project.bpm - fromSec;
+    const double fromSec = span ? project.secondsAt (startBeat) : 0.0;
+    const double songSec = project.secondsAt (span ? endBeat : project.getEndBeat()) - fromSec;
     const double totalSec = songSec + (span ? 2.0 : 6.0);   // room for reverb / delay tails, trimmed below
     const auto total = (juce::int64) (totalSec * sampleRate);
     if (total > (juce::int64) std::numeric_limits<int>::max() / 2) { error = "The song is too long to mix down."; return false; }

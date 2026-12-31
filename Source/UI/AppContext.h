@@ -165,6 +165,8 @@ struct AppContext
 
     // snap to grid (the Snap button next to the piano button): gridBeats 0 = follows the zoom
     bool snapOn = true;
+    // moving, copying or deleting clips does the same to the track's automation under them (Edit menu)
+    bool automationFollowsClips = true;
     double gridBeats = 0;
 
     clipops::Clipboard clipboard;

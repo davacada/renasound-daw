@@ -64,7 +64,7 @@ namespace
 
     juce::String base (const juce::String& name)
     {
-        for (auto suffix : { " (stretched)", " (edited)", " (clean)", " (part)" })
+        for (auto suffix : { " (stretched)", " (edited)", " (clean)", " (part)", " (quantized)" })
             if (name.endsWith (suffix)) return name.dropLastCharacters ((int) std::strlen (suffix));
         return name;
     }
@@ -85,6 +85,244 @@ bool stretch (Project& p, int clipId, double newLen)
     const bool ok = replaceAudio (p, *c, out->buffer, out->sampleRate, base (c->name) + " (stretched)");
     if (ok) p.changed();
     return ok;
+}
+
+std::vector<double> findHits (const juce::AudioBuffer<float>& b, double sr, float sensitivity)
+{
+    std::vector<double> hits;
+    const int n = b.getNumSamples();
+    if (n < 4096 || sr <= 0) return hits;
+    const int chans = juce::jmin (2, b.getNumChannels());
+    std::vector<float> mono ((size_t) n);
+    float peak = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        float s = 0;
+        for (int c = 0; c < chans; ++c) s += b.getSample (c, i);
+        mono[(size_t) i] = s / (float) chans;
+        peak = juce::jmax (peak, std::abs (mono[(size_t) i]));
+    }
+    if (peak < 1.0e-4f) return hits;
+
+    // spectral flux: how much new energy each frame brings (log magnitudes, increases only)
+    constexpr int order = 10, size = 1 << order;
+    const int hop = juce::jmax (64, (int) std::lround (sr * 0.0058));   // ~5.8 ms
+    juce::dsp::FFT fft (order);
+    std::vector<float> win ((size_t) size), work ((size_t) size * 2), prev ((size_t) size / 2 + 1, 0.0f);
+    for (int i = 0; i < size; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * i / (size - 1));
+    const int frames = (n - size) / hop + 1;
+    std::vector<float> flux ((size_t) juce::jmax (0, frames), 0.0f), level ((size_t) juce::jmax (0, frames), 0.0f);
+    for (int f = 0; f < frames; ++f)
+    {
+        const int at = f * hop;
+        double e = 0;
+        for (int i = 0; i < size; ++i) { const float v = mono[(size_t) (at + i)]; work[(size_t) i] = v * win[(size_t) i]; e += v * v; }
+        std::fill (work.begin() + size, work.end(), 0.0f);
+        fft.performFrequencyOnlyForwardTransform (work.data(), true);
+        float sum = 0;
+        for (int k = 1; k <= size / 2; ++k)
+        {
+            const float m = std::log1p (100.0f * work[(size_t) k]);
+            const float d = m - prev[(size_t) k];
+            if (d > 0) sum += d * (k > 8 ? 1.0f : 0.5f);   // the lowest bins drift with the bass: they count less
+            prev[(size_t) k] = m;
+        }
+        flux[(size_t) f] = sum;
+        level[(size_t) f] = (float) std::sqrt (e / size);
+    }
+    if (frames < 8) return hits;
+
+    // peaks over a moving threshold: the local median, raised more when the sensitivity is low
+    const float s = juce::jlimit (0.0f, 1.0f, sensitivity);
+    const float k = 1.25f + (1.0f - s) * 1.5f;
+    float meanFlux = 0;
+    for (auto v : flux) meanFlux += v;
+    meanFlux /= (float) frames;
+    const float floorFlux = meanFlux * (0.25f + (1.0f - s) * 0.6f);
+    const float quiet = peak * (0.015f + (1.0f - s) * 0.04f);   // well under the loud parts: no hits in the hiss
+    const int half = juce::jmax (4, (int) std::lround (0.12 * sr / hop));
+    const int minGap = juce::jmax (2, (int) std::lround (0.05 * sr / hop));
+    std::vector<float> scratch;
+    int last = -minGap * 2;
+    for (int f = 1; f < frames - 1; ++f)
+    {
+        if (flux[(size_t) f] < flux[(size_t) f - 1] || flux[(size_t) f] < flux[(size_t) f + 1]) continue;
+        const int a = juce::jmax (0, f - half), z = juce::jmin (frames, f + half + 1);
+        scratch.assign (flux.begin() + a, flux.begin() + z);
+        std::nth_element (scratch.begin(), scratch.begin() + (long) scratch.size() / 2, scratch.end());
+        const float med = scratch[scratch.size() / 2];
+        if (flux[(size_t) f] < juce::jmax (floorFlux, med * k)) continue;
+        if (level[(size_t) juce::jmin (frames - 1, f + 1)] < quiet) continue;
+        if (f - last < minGap) continue;
+        last = f;
+
+        // where the attack really starts: find the hit's peak near the frame, then walk back from it while
+        // the level keeps falling, until it's down to a fifth of the peak or the dip before it (the last
+        // hit's tail). Measured on how fast the wave changes (its first difference), so a ringing bass or
+        // an 808 under a hat doesn't hide where the hat starts; a centred 1 ms average, so it doesn't lag.
+        const int centre = f * hop + size / 2;
+        const int from = juce::jmax (0, centre - (int) (0.045 * sr)), to = juce::jmin (n, centre + (int) (0.03 * sr));
+        if (to - from < 8) continue;
+        const int w = juce::jmax (1, (int) (0.0005 * sr));
+        scratch.assign ((size_t) (to - from), 0.0f);
+        for (int i = from; i < to; ++i)   // the mean level over [i - w, i + w]
+        {
+            const int a = juce::jmax (0, i - w), z = juce::jmin (n - 1, i + w);
+            float acc = 0;
+            for (int k = juce::jmax (1, a); k <= z; ++k) acc += std::abs (mono[(size_t) k] - mono[(size_t) k - 1]);
+            scratch[(size_t) (i - from)] = acc / (float) (z - a + 1);
+        }
+        int peakAt = -1;
+        float top = 0;
+        const int searchFrom = juce::jmax (0, centre - (int) (0.025 * sr) - from), searchTo = juce::jmin (to - from, centre + (int) (0.025 * sr) - from);
+        for (int i = searchFrom; i < searchTo; ++i) if (scratch[(size_t) i] > top) { top = scratch[(size_t) i]; peakAt = i; }
+        if (peakAt < 0 || top <= 0) continue;
+        int start = peakAt;
+        float lowest = top;
+        while (start > 0)
+        {
+            const float v = scratch[(size_t) start - 1];
+            if (v <= 0.2f * top) break;                        // quiet enough: the hit starts here
+            if (v > lowest * 1.15f && lowest < 0.6f * top) break;   // rising again going back: the dip before the hit
+            lowest = juce::jmin (lowest, v);
+            --start;
+        }
+        const double t = (from + start) / sr;
+        if (! hits.empty() && t - hits.back() < 0.04) continue;
+        hits.push_back (t);
+    }
+    return hits;
+}
+
+QuantizeResult quantizeAudio (Project& p, int clipId, double gridBeats, float strength, float sensitivity)
+{
+    QuantizeResult res;
+    auto c = p.findClip (clipId);
+    if (c == nullptr || c->type != Clip::Type::Audio) { res.error = "Not an audio clip"; return res; }
+    if (c->locked) { res.error = "The clip is locked"; return res; }
+    if (gridBeats <= 0) { res.error = "No grid"; return res; }
+    juce::AudioBuffer<float> b;
+    double sr = 44100;
+    if (! playedAudio (*c, b, sr)) { res.error = "The clip has no audio"; return res; }
+    const int n = b.getNumSamples();
+    const double len = n / sr;
+
+    const auto hits = findHits (b, sr, sensitivity);
+    res.hits = (int) hits.size();
+    if (hits.empty()) { res.error = "No clear hits found in this clip"; return res; }
+
+    // where each hit should go: the nearest grid line in the song (the tempo may change under the clip)
+    const double clipSec = p.secondsAt (c->startBeat);
+    struct Anchor { double src, dst; };
+    std::vector<Anchor> anchors { { 0.0, 0.0 } };
+    const double minGap = 0.02;
+    double sumShift = 0;
+    for (double h : hits)
+    {
+        const double beat = p.beatAt (clipSec + h);
+        const double target = std::round (beat / gridBeats) * gridBeats;
+        const double want = p.secondsAt (target) - clipSec;
+        const double dst = h + juce::jlimit (0.0f, 1.0f, strength) * (want - h);
+        auto& prev = anchors.back();
+        if (h - prev.src < minGap || dst - prev.dst < minGap || dst < 0.0 || dst > len - minGap || h > len - minGap)
+            continue;   // two hits on one grid line, or too close to an edge: this one rides along with its neighbours
+        anchors.push_back ({ h, dst });
+        const double shift = std::abs (dst - h);
+        if (shift > 0.0005) { ++res.moved; sumShift += shift; res.maxShiftMs = juce::jmax (res.maxShiftMs, shift * 1000.0); }
+    }
+    anchors.push_back ({ len, len });
+    if (res.moved == 0) { res.meanShiftMs = 0; return res; }   // already on the grid
+    res.meanShiftMs = sumShift / res.moved * 1000.0;
+
+    // cut just before each attack (so the attack itself is never stretched or crossfaded), then stretch
+    // the audio between cuts to its new length and join the pieces with short crossfades
+    struct Cut { double src, dst; };
+    std::vector<Cut> cuts;
+    for (size_t i = 0; i < anchors.size(); ++i)
+    {
+        double pre = 0.0;
+        if (i > 0 && i + 1 < anchors.size())
+            pre = juce::jmin (0.005, 0.4 * (anchors[i].src - anchors[i - 1].src), 0.4 * (anchors[i].dst - anchors[i - 1].dst));
+        cuts.push_back ({ anchors[i].src - pre, anchors[i].dst - pre });
+    }
+    juce::AudioBuffer<float> out (2, n);
+    out.clear();
+    const int xfMax = juce::jmax (8, (int) std::lround (0.003 * sr));
+    auto samplesAt = [&] (double t) { return juce::jlimit (0, n, (int) std::lround (t * sr)); };
+    // one crossfade length per join, the same for the piece ending there and the one starting there
+    std::vector<int> joinXf (cuts.size(), 0);
+    for (size_t k = 1; k + 1 < cuts.size(); ++k)
+    {
+        const int sA = samplesAt (cuts[k].src) - samplesAt (cuts[k - 1].src), dA = samplesAt (cuts[k].dst) - samplesAt (cuts[k - 1].dst);
+        const int sB = samplesAt (cuts[k + 1].src) - samplesAt (cuts[k].src), dB = samplesAt (cuts[k + 1].dst) - samplesAt (cuts[k].dst);
+        joinXf[k] = juce::jmax (0, juce::jmin (xfMax, sA / 2, dA / 2, juce::jmin (sB / 2, dB / 2)));
+    }
+    for (size_t k = 0; k + 1 < cuts.size(); ++k)
+    {
+        const int s0 = juce::jlimit (0, n, (int) std::lround (cuts[k].src * sr));
+        const int s1 = juce::jlimit (0, n, (int) std::lround (cuts[k + 1].src * sr));
+        const int d0 = juce::jlimit (0, n, (int) std::lround (cuts[k].dst * sr));
+        const int d1 = juce::jlimit (0, n, (int) std::lround (cuts[k + 1].dst * sr));
+        const int S = s1 - s0, D = d1 - d0;
+        if (S <= 0 || D <= 0) continue;
+        const int xf = joinXf[k + 1], xfIn = joinXf[k];
+        const double ratio = (double) D / S;
+
+        // the piece and a little of what follows it (for the crossfade into the next piece)
+        const int extraSrc = juce::jmin (n - s1, (int) std::ceil ((xf + 4) / ratio) + 2);
+        juce::AudioBuffer<float> piece;
+        if (std::abs (ratio - 1.0) < 0.0005)
+        {
+            piece.setSize (2, S + extraSrc);
+            for (int ch = 0; ch < 2; ++ch) piece.copyFrom (ch, 0, b, ch, s0, S + extraSrc);
+        }
+        else if ((S + extraSrc) / sr < 0.08)
+        {
+            // too short for WSOLA: resample (a brief, tiny pitch change at most)
+            const int m = (int) std::ceil ((S + extraSrc) * ratio);
+            piece.setSize (2, m);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* in = b.getReadPointer (ch) + s0;
+                for (int i = 0; i < m; ++i)
+                {
+                    const double sp = i / ratio;
+                    const int i0 = (int) sp;
+                    const float fr = (float) (sp - i0);
+                    const float a = i0 < S + extraSrc ? in[i0] : 0.0f, z = i0 + 1 < S + extraSrc ? in[i0 + 1] : a;
+                    piece.setSample (ch, i, a + fr * (z - a));
+                }
+            }
+        }
+        else
+        {
+            AudioData src;
+            src.sampleRate = sr;
+            src.buffer.setSize (2, S + extraSrc);
+            for (int ch = 0; ch < 2; ++ch) src.buffer.copyFrom (ch, 0, b, ch, s0, S + extraSrc);
+            auto st = audiofit::render (src, ratio, 0.0);
+            if (st == nullptr) { res.error = "Couldn't stretch part of the clip"; return res; }
+            piece = std::move (st->buffer);
+        }
+
+        // in at d0 (fading in over the last piece's tail), out after D (fading under the next piece)
+        const int m = juce::jmin (piece.getNumSamples(), D + xf);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* in = piece.getReadPointer (ch);
+            float* dst = out.getWritePointer (ch);
+            for (int i = 0; i < m && d0 + i < n; ++i)
+            {
+                float g = 1.0f;
+                if (i < xfIn) g = std::sin (juce::MathConstants<float>::halfPi * (i + 0.5f) / (float) xfIn);
+                if (i >= D) g = std::cos (juce::MathConstants<float>::halfPi * (i - D + 0.5f) / (float) juce::jmax (1, xf));
+                dst[d0 + i] += g * in[i];
+            }
+        }
+    }
+    if (! replaceAudio (p, *c, out, sr, base (c->name) + " (quantized)")) { res.error = "Couldn't write the quantized audio"; return res; }
+    p.changed();
+    return res;
 }
 
 bool eraseRange (Project& p, int clipId, double from, double to, bool removeAndClose)
@@ -302,7 +540,7 @@ int newClipFromRange (Project& p, int clipId, double from, double to)
         t->audioInputStereo = owner->audioInputStereo;
     }
     p.moveTrack (t->id, index + 1);
-    const double startBeat = c->startBeat + (a / sr) * p.bpm / 60.0;
+    const double startBeat = p.beatAt (p.secondsAt (c->startBeat) + a / sr);
     auto nc = p.addAudioClip (t->id, file, startBeat);
     if (nc == nullptr) return -1;
     { const juce::ScopedLock sl (p.lock); nc->name = name; }
@@ -383,13 +621,12 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
     }
 
     std::vector<int> made;
-    const double spb = 60.0 / p.bpm;
     for (auto& [trackId, clips] : byTrack)
     {
         if (clips.size() < 2) continue;
         std::sort (clips.begin(), clips.end(), [] (auto& a, auto& b) { return a->startBeat < b->startBeat; });
         double start = 1.0e9, end = 0;
-        for (auto& c : clips) { start = juce::jmin (start, c->startBeat); end = juce::jmax (end, c->getEndBeat (p.bpm)); }
+        for (auto& c : clips) { start = juce::jmin (start, c->startBeat); end = juce::jmax (end, c->getEndBeat (p.tempo())); }
 
         auto joined = std::make_shared<Clip>();
         joined->type = clips.front()->type;
@@ -413,7 +650,8 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
         {
             // mix every clip (with its fades and pitch edits) into one file
             const double sr = clips.front()->audio != nullptr ? clips.front()->audio->sampleRate : 48000.0;
-            const int total = (int) std::ceil ((end - start) * spb * sr) + 1;
+            const double startSec = p.secondsAt (start), spanSec = p.secondsAt (end) - startSec;
+            const int total = (int) std::ceil (spanSec * sr) + 1;
             juce::AudioBuffer<float> mix (2, total);
             mix.clear();
             for (auto& c : clips)
@@ -421,7 +659,7 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
                 const AudioData* data = c->getPlaybackAudio();
                 if (data == nullptr) continue;
                 const auto& src = data->buffer;
-                const int at = (int) std::lround ((c->startBeat - start) * spb * sr);
+                const int at = (int) std::lround ((p.secondsAt (c->startBeat) - startSec) * sr);
                 const int n = (int) std::lround (c->lengthSeconds * sr);
                 for (int i = 0; i < n && at + i < total; ++i)
                 {
@@ -446,7 +684,7 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
             if (joined->audio == nullptr) continue;
             joined->name = joined->name + " (joined)";
             joined->offsetSeconds = 0;
-            joined->lengthSeconds = (end - start) * spb;
+            joined->lengthSeconds = spanSec;
         }
 
         {
@@ -464,7 +702,7 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
     return made;
 }
 
-Clipboard copy (const Project& p, const std::vector<int>& ids)
+Clipboard copy (const Project& p, const std::vector<int>& ids, bool withAutomation)
 {
     Clipboard cb;
     double first = 1.0e9, last = 0;
@@ -475,9 +713,11 @@ Clipboard copy (const Project& p, const std::vector<int>& ids)
         {
             int index = 0;
             for (int i = 0; i < (int) p.tracks.size(); ++i) if (p.tracks[(size_t) i] == owner) index = i;
-            cb.items.push_back ({ owner->id, index, *c });
+            Clipboard::Item item { owner->id, index, *c, {}, c->getLengthBeats (p.tempo()) };
+            if (withAutomation) item.automation = autoops::copy (*owner, c->startBeat, c->startBeat + item.length);
+            cb.items.push_back (std::move (item));
             first = juce::jmin (first, c->startBeat);
-            last = juce::jmax (last, c->getEndBeat (p.bpm));
+            last = juce::jmax (last, c->getEndBeat (p.tempo()));
         }
     }
     for (auto& it : cb.items) it.clip.startBeat -= first;   // relative to the earliest clip
@@ -485,11 +725,10 @@ Clipboard copy (const Project& p, const std::vector<int>& ids)
     return cb;
 }
 
-Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double from, double to)
+Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double from, double to, bool withAutomation)
 {
     Clipboard cb;
     if (to <= from) return cb;
-    const double spb = 60.0 / p.bpm;
     for (int tid : trackIds)
     {
         auto t = p.findTrack (tid);
@@ -499,15 +738,15 @@ Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double 
         const juce::ScopedLock sl (p.lock);
         for (auto& src : t->clips)
         {
-            const double s = src->startBeat, e = src->getEndBeat (p.bpm);
+            const double s = src->startBeat, e = src->getEndBeat (p.tempo());
             if (e <= from + 1.0e-9 || s >= to - 1.0e-9) continue;
             Clip c = *src;
             const double a = juce::jmax (from, s), b = juce::jmin (to, e);
             const double cutStart = a - s;                     // beats trimmed off the front
             if (c.type == Clip::Type::Audio)
             {
-                c.offsetSeconds += cutStart * spb;
-                c.lengthSeconds = (b - a) * spb;
+                c.offsetSeconds += p.secondsAt (a) - p.secondsAt (s);
+                c.lengthSeconds = p.secondsAt (b) - p.secondsAt (a);
                 c.fadeInSeconds = a > s ? 0.0 : juce::jmin (c.fadeInSeconds, c.lengthSeconds);
                 c.fadeOutSeconds = b < e ? 0.0 : juce::jmin (c.fadeOutSeconds, c.lengthSeconds);
             }
@@ -526,7 +765,9 @@ Clipboard copyRange (const Project& p, const std::vector<int>& trackIds, double 
                 c.lengthBeats = b - a;
             }
             c.startBeat = a - from;
-            cb.items.push_back ({ t->id, index, c });
+            Clipboard::Item item { t->id, index, c, {}, b - a };
+            if (withAutomation) item.automation = autoops::copy (*t, a, b);
+            cb.items.push_back (std::move (item));
         }
     }
     cb.span = to - from;
@@ -550,7 +791,15 @@ std::vector<int> paste (Project& p, const Clipboard& cb, double atBeat, int sele
         if (p.findTrack (target) == nullptr && it.trackIndex < (int) p.tracks.size())
             target = p.tracks[(size_t) it.trackIndex]->id;   // the track was deleted: use the one in its place
         if (auto c = p.addClipCopy (target, it.clip, atBeat + it.clip.startBeat))
+        {
             made.push_back (c->id);
+            if (! it.automation.empty())
+                if (auto t = p.findTrack (target))
+                {
+                    const juce::ScopedLock sl (p.lock);
+                    autoops::paste (*t, it.automation, c->startBeat, it.length, target == it.trackId);
+                }
+        }
     }
     return made;
 }

@@ -28,6 +28,124 @@ void AudioCache::relocate (const juce::File& from, const juce::File& to)
     cache[to.getFullPathName()] = data;
 }
 
+// ---- automation ranges ----
+std::vector<AutomationPoint> AutomationLane::copyRange (double from, double to) const
+{
+    std::vector<AutomationPoint> out;
+    if (points.empty() || to <= from) return out;
+    auto segmentAt = [this] (double b) -> const AutomationPoint*
+    {
+        const AutomationPoint* s = nullptr;
+        for (auto& p : points) { if (p.beat > b) break; s = &p; }
+        return s;
+    };
+    AutomationPoint first { 0.0, valueAt (from) };
+    if (auto* s = segmentAt (from)) first.step = s->step;
+    out.push_back (first);
+    for (auto& p : points)
+        if (p.beat > from + 1.0e-9 && p.beat < to - 1.0e-9) { auto q = p; q.beat -= from; out.push_back (q); }
+    out.push_back ({ to - from, valueAt (to) });
+    return out;
+}
+
+void AutomationLane::clearRange (double from, double to)
+{
+    if (points.empty() || to <= from) return;
+    const float vFrom = valueAt (from), vTo = valueAt (to);
+    bool before = false, after = false;
+    for (auto& p : points) { before = before || p.beat < from - 1.0e-9; after = after || p.beat > to + 1.0e-9; }
+    points.erase (std::remove_if (points.begin(), points.end(), [&] (auto& p) { return p.beat >= from - 1.0e-9 && p.beat <= to + 1.0e-9; }), points.end());
+    if (before) points.push_back ({ from, vFrom });
+    if (after) points.push_back ({ to, vTo });
+    sortPoints();
+}
+
+void AutomationLane::pasteRange (double at, const std::vector<AutomationPoint>& shape, double length)
+{
+    if (shape.empty()) return;
+    constexpr double eps = 1.0e-3;
+    const double end = at + juce::jmax (length, shape.back().beat);
+    const bool had = ! points.empty();
+    const float vFrom = had ? valueAt (at) : 0.0f, vTo = had ? valueAt (end) : 0.0f;
+    bool before = false, after = false;
+    for (auto& p : points) { before = before || p.beat < at - eps; after = after || p.beat > end + eps; }
+    points.erase (std::remove_if (points.begin(), points.end(), [&] (auto& p) { return p.beat >= at - eps && p.beat <= end + eps; }), points.end());
+    if (before && at - eps > 0.0) points.push_back ({ at - eps, vFrom });   // up to here, as it was
+    for (auto p : shape) { p.beat += at; points.push_back (p); }
+    if (after) points.push_back ({ end + eps, vTo });                         // and on from here
+    sortPoints();
+}
+
+void AutomationLane::thin (float tolerance)
+{
+    if (points.size() < 3) return;
+    for (size_t i = 1; i + 1 < points.size();)
+    {
+        const auto& a = points[i - 1];
+        const auto& b = points[i];
+        const auto& c = points[i + 1];
+        const bool plain = ! a.step && ! b.step && std::abs (a.curve) < 1.0e-3f && std::abs (b.curve) < 1.0e-3f;
+        const double t = (b.beat - a.beat) / juce::jmax (1.0e-9, c.beat - a.beat);
+        const float line = a.value + (c.value - a.value) * (float) t;
+        if (plain && std::abs (line - b.value) < tolerance) points.erase (points.begin() + (long) i);
+        else ++i;
+    }
+}
+
+namespace autoops
+{
+    std::vector<Piece> copy (const Track& t, double from, double to)
+    {
+        std::vector<Piece> out;
+        for (auto& lane : t.automation)
+        {
+            if (lane.points.empty()) continue;
+            bool inside = false;
+            for (auto& p : lane.points) inside = inside || (p.beat >= from - 1.0e-9 && p.beat <= to + 1.0e-9);
+            // a lane with nothing happening under the clip has nothing to take along
+            if (! inside && std::abs (lane.valueAt (from) - lane.valueAt (to)) < 1.0e-6f) continue;
+            out.push_back ({ lane.getId(), lane.copyRange (from, to) });
+        }
+        return out;
+    }
+
+    bool anyIn (const Track& t, double from, double to)
+    {
+        for (auto& lane : t.automation)
+            for (auto& p : lane.points) if (p.beat >= from - 1.0e-9 && p.beat <= to + 1.0e-9) return true;
+        return false;
+    }
+
+    void clear (Track& t, double from, double to)
+    {
+        for (auto& lane : t.automation) lane.clearRange (from, to);
+    }
+
+    void paste (Track& t, const std::vector<Piece>& pieces, double at, double length, bool sameTrack)
+    {
+        for (auto& piece : pieces)
+        {
+            AutomationLane* lane = nullptr;
+            for (auto& l : t.automation) if (l.getId() == piece.laneId) lane = &l;
+            if (lane == nullptr)
+            {
+                if (! sameTrack && ! movesBetweenTracks (piece.laneId)) continue;
+                t.automation.push_back (AutomationLane::fromId (piece.laneId));
+                lane = &t.automation.back();
+                lane->visible = true;
+            }
+            lane->pasteRange (at, piece.points, length);
+        }
+    }
+}
+
+bool AudioCache::isHeld (const juce::File& f) const
+{
+    const juce::ScopedLock sl (cacheLock);
+    auto it = cache.find (f.getFullPathName());
+    return it != cache.end() && it->second.use_count() > 1;
+}
+
 AudioDataPtr AudioCache::load (const juce::File& f)
 {
     const juce::ScopedLock sl (cacheLock);
@@ -340,7 +458,11 @@ void Project::removeTrack (int trackId)
     {
         const juce::ScopedLock sl (lock);
         tracks.erase (std::remove_if (tracks.begin(), tracks.end(), [=] (auto& t) { return t->id == trackId; }), tracks.end());
-        for (auto& t : tracks) if (t->submixId == trackId) t->submixId = 0;   // a removed submix's tracks go straight to the master
+        for (auto& t : tracks)
+        {
+            if (t->submixId == trackId) t->submixId = 0;   // a removed submix's tracks go straight to the master
+            t->sends.erase (std::remove_if (t->sends.begin(), t->sends.end(), [=] (auto& s) { return s.returnId == trackId; }), t->sends.end());
+        }
     }
     changed();
 }
@@ -348,7 +470,7 @@ void Project::removeTrack (int trackId)
 TrackPtr Project::submixOf (const Track& t) const
 {
     if (t.submixId == 0 || t.isSubmix) return nullptr;
-    for (auto& s : tracks) if (s->id == t.submixId && s->isSubmix) return s;
+    for (auto& s : tracks) if (s->id == t.submixId && s->isGroup()) return s;
     return nullptr;
 }
 
@@ -362,7 +484,7 @@ TrackPtr Project::addSubmix (const juce::String& name, int insertIndex)
         t->audioInput = -1;   // nothing to record
         t->volume = 1.0f;     // 0 dB: grouping alone changes nothing
         int n = 1;
-        for (auto& o : tracks) if (o->isSubmix && o != t) ++n;
+        for (auto& o : tracks) if (o->isGroup() && o != t) ++n;
         t->name = name.isNotEmpty() ? name : "Submix " + juce::String (n);
         if (insertIndex >= 0 && insertIndex + 1 < (int) tracks.size())
         {
@@ -381,7 +503,7 @@ void Project::setSubmix (int trackId, int submixId)
         auto t = findTrack (trackId);
         if (t == nullptr || t->isSubmix) return;
         TrackPtr sub = submixId != 0 ? findTrack (submixId) : nullptr;
-        if (sub != nullptr && ! sub->isSubmix) return;
+        if (sub != nullptr && ! sub->isGroup()) return;
         t->submixId = sub != nullptr ? sub->id : 0;
         if (sub != nullptr)
         {
@@ -459,7 +581,7 @@ ClipPtr Project::duplicateClip (int clipId)
         if (c == nullptr) return nullptr;
         copy = std::make_shared<Clip> (*c);
         copy->id = nextId++;
-        copy->startBeat = c->getEndBeat (bpm);
+        copy->startBeat = c->getEndBeat (tempo());
         owner->clips.push_back (copy);
     }
     changed();
@@ -491,7 +613,7 @@ ClipPtr Project::splitClip (int clipId, double atBeat)
         const juce::ScopedLock sl (lock);
         TrackPtr owner;
         auto c = findClip (clipId, &owner);
-        if (c == nullptr || atBeat <= c->startBeat + 0.01 || atBeat >= c->getEndBeat (bpm) - 0.01)
+        if (c == nullptr || atBeat <= c->startBeat + 0.01 || atBeat >= c->getEndBeat (tempo()) - 0.01)
             return nullptr;
 
         right = std::make_shared<Clip> (*c);
@@ -501,7 +623,7 @@ ClipPtr Project::splitClip (int clipId, double atBeat)
 
         if (c->type == Clip::Type::Audio)
         {
-            const double leftSec = leftBeats * 60.0 / bpm;
+            const double leftSec = secondsAt (atBeat) - secondsAt (c->startBeat);
             right->offsetSeconds = c->offsetSeconds + leftSec;
             right->lengthSeconds = c->lengthSeconds - leftSec;
             c->lengthSeconds = leftSec;
@@ -541,7 +663,12 @@ bool Project::isHeard (const Track& t) const
     for (auto& x : tracks) anySolo = anySolo || x->solo;
     if (! anySolo) return true;
     if (t.solo) return true;
-    for (auto& s : tracks) if (s->isSubmix && s->id == t.submixId && ! t.isSubmix && s->solo) return true;   // its submix is soloed
+    for (auto& s : tracks) if (s->isGroup() && s->id == t.submixId && ! t.isSubmix && s->solo) return true;   // its submix is soloed
+    if (t.isReturn)   // a return stays open for the soloed tracks that send to it
+    {
+        for (auto& c : tracks) if (c->solo && std::any_of (c->sends.begin(), c->sends.end(), [&t] (auto& s) { return s.returnId == t.id; })) return true;
+        return false;
+    }
     if (t.isSubmix)
         for (auto& c : tracks) if (c->solo && c->submixId == t.id && ! c->isSubmix) return true;           // one of its tracks is soloed
     return false;
@@ -572,8 +699,164 @@ double Project::getEndBeat() const
     double end = 0;
     for (auto& t : tracks)
         for (auto& c : t->clips)
-            end = juce::jmax (end, c->getEndBeat (bpm));
+            end = juce::jmax (end, c->getEndBeat (tempo()));
     return end;
+}
+
+// ---- tempo ----
+void Project::setTempoAt (double beat, double newBpm)
+{
+    newBpm = juce::jlimit (20.0, 300.0, newBpm);
+    {
+        const juce::ScopedLock sl (lock);
+        if (beat < 1.0e-6) bpm = newBpm;
+        else
+        {
+            bool found = false;
+            for (auto& c : tempoChanges) if (std::abs (c.beat - beat) < 1.0e-6) { c.bpm = newBpm; found = true; }
+            if (! found) tempoChanges.push_back ({ beat, newBpm });
+            std::sort (tempoChanges.begin(), tempoChanges.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+        }
+    }
+    changed();
+}
+
+void Project::removeTempoChange (double beat)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        tempoChanges.erase (std::remove_if (tempoChanges.begin(), tempoChanges.end(), [beat] (auto& c) { return std::abs (c.beat - beat) < 1.0e-6; }),
+                            tempoChanges.end());
+    }
+    changed();
+}
+
+void Project::moveTempoChange (double fromBeat, double toBeat)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        toBeat = juce::jmax (1.0e-3, toBeat);
+        double moved = -1;
+        for (auto& c : tempoChanges) if (std::abs (c.beat - fromBeat) < 1.0e-6) { moved = c.bpm; c.beat = -1; }
+        if (moved < 0) return;
+        tempoChanges.erase (std::remove_if (tempoChanges.begin(), tempoChanges.end(),
+                                            [toBeat] (auto& c) { return c.beat < 0 || std::abs (c.beat - toBeat) < 1.0e-6; }), tempoChanges.end());
+        tempoChanges.push_back ({ toBeat, moved });
+        std::sort (tempoChanges.begin(), tempoChanges.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+    }
+    changed();
+}
+
+double Project::tempoStartAt (double beat) const
+{
+    double from = 0;
+    for (auto& c : tempoChanges) { if (c.beat > beat + 1.0e-9) break; from = c.beat; }
+    return from;
+}
+
+// ---- markers ----
+int Project::addMarker (double beat, const juce::String& name)
+{
+    int id;
+    {
+        const juce::ScopedLock sl (lock);
+        Marker m;
+        m.id = id = nextId++;
+        m.beat = juce::jmax (0.0, beat);
+        m.name = name.isNotEmpty() ? name : "Marker " + juce::String ((int) markers.size() + 1);
+        static const juce::uint32 colours[] = { 0xffffc94a, 0xff58c4ff, 0xffff6b8b, 0xff7ee08a, 0xffc38bff, 0xffff9f43 };
+        m.colour = juce::Colour (colours[markers.size() % 6]);
+        markers.push_back (m);
+        sortMarkers();
+    }
+    changed();
+    return id;
+}
+
+void Project::removeMarker (int id)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        markers.erase (std::remove_if (markers.begin(), markers.end(), [id] (auto& m) { return m.id == id; }), markers.end());
+    }
+    changed();
+}
+
+Marker* Project::findMarker (int id)
+{
+    for (auto& m : markers) if (m.id == id) return &m;
+    return nullptr;
+}
+
+void Project::sortMarkers()
+{
+    std::stable_sort (markers.begin(), markers.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+}
+
+// ---- returns and sends ----
+TrackPtr Project::addReturn (const juce::String& name, const juce::String& fxType)
+{
+    auto t = addTrack (Track::Type::Audio);
+    {
+        const juce::ScopedLock sl (lock);
+        t->isSubmix = true;
+        t->isReturn = true;
+        t->autoName = false;
+        t->audioInput = -1;
+        t->volume = 1.0f;
+        int n = 1;
+        for (auto& o : tracks) if (o->isReturn && o != t) ++n;
+        t->name = name.isNotEmpty() ? name : "Return " + juce::String (n);
+    }
+    if (fxType.isNotEmpty() && createFx != nullptr)
+    {
+        juce::String error;
+        if (auto f = createFx (fxType, nullptr, error))
+        {
+            // a return carries only the effect: none of the dry sound
+            if (f->processor != nullptr)
+                for (auto* p : f->processor->getParameters())
+                    if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    {
+                        const auto id = rp->getParameterID().toLowerCase();
+                        if (id == "mix" || id == "wet" || id == "drywet") rp->setValueNotifyingHost (1.0f);
+                        if (id == "dry") rp->setValueNotifyingHost (0.0f);
+                    }
+            addFx (t->id, f);
+        }
+    }
+    changed();
+    return t;
+}
+
+const Send* Project::findSend (const Track& t, int returnId) const
+{
+    for (auto& s : t.sends) if (s.returnId == returnId) return &s;
+    return nullptr;
+}
+
+void Project::setSend (int trackId, int returnId, float level, bool preFader)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        auto t = findTrack (trackId);
+        auto r = findTrack (returnId);
+        if (t == nullptr || t->isReturn || r == nullptr || ! r->isReturn) return;
+        auto it = std::find_if (t->sends.begin(), t->sends.end(), [returnId] (auto& s) { return s.returnId == returnId; });
+        if (level < 0) { if (it != t->sends.end()) t->sends.erase (it); }
+        else if (it != t->sends.end()) { it->level = juce::jlimit (0.0f, 1.5f, level); it->preFader = preFader; }
+        else t->sends.push_back ({ returnId, juce::jlimit (0.0f, 1.5f, level), preFader });
+    }
+    changed();
+}
+
+juce::String Project::allStatesText() const
+{
+    juce::String s;
+    if (auto xml = toXml()) s << xml->toString();
+    for (auto& u : undoStack) s << u;
+    for (auto& r : redoStack) s << r;
+    return s;
 }
 
 // =============================================================================
@@ -623,6 +906,28 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
     auto root = std::make_unique<juce::XmlElement> ("RENASOUND_PROJECT");
     root->setAttribute ("version", 1);
     root->setAttribute ("bpm", bpm);
+    if (! tempoChanges.empty())
+    {
+        auto* te = root->createNewChildElement ("TEMPO");
+        for (auto& c : tempoChanges)
+        {
+            auto* e = te->createNewChildElement ("CHANGE");
+            e->setAttribute ("beat", c.beat);
+            e->setAttribute ("bpm", c.bpm);
+        }
+    }
+    if (! markers.empty())
+    {
+        auto* me = root->createNewChildElement ("MARKERS");
+        for (auto& m : markers)
+        {
+            auto* e = me->createNewChildElement ("MARKER");
+            e->setAttribute ("id", m.id);
+            e->setAttribute ("beat", m.beat);
+            e->setAttribute ("name", m.name);
+            e->setAttribute ("colour", m.colour.toString());
+        }
+    }
     if (countIn != 0) root->setAttribute ("countIn", countIn);
     {
         auto* se = root->createNewChildElement ("SONG");
@@ -666,6 +971,14 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         if (t->height != Track::defaultHeight) te->setAttribute ("height", t->height);
         if (t->isSubmix) te->setAttribute ("submix", true);
         if (t->submixId != 0) te->setAttribute ("sendTo", t->submixId);
+        if (t->isReturn) te->setAttribute ("return", true);
+        for (auto& s : t->sends)
+        {
+            auto* se = te->createNewChildElement ("SEND");
+            se->setAttribute ("to", s.returnId);
+            se->setAttribute ("level", s.level);
+            if (s.preFader) se->setAttribute ("pre", true);
+        }
         if (t->mutedLanes.load() != 0) te->setAttribute ("mutedLanes", (int) t->mutedLanes.load());
         te->setAttribute ("audioInput", t->audioInput);
         te->setAttribute ("audioInputStereo", t->audioInputStereo);
@@ -683,6 +996,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
                 auto* pe = ae->createNewChildElement ("P");
                 pe->setAttribute ("b", p.beat);
                 pe->setAttribute ("v", p.value);
+                if (p.curve != 0.0f) pe->setAttribute ("c", p.curve);
+                if (p.step) pe->setAttribute ("s", true);
             }
         }
 
@@ -748,6 +1063,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
             auto* pe = ae->createNewChildElement ("P");
             pe->setAttribute ("b", pt.beat);
             pe->setAttribute ("v", pt.value);
+            if (pt.curve != 0.0f) pe->setAttribute ("c", pt.curve);
+            if (pt.step) pe->setAttribute ("s", true);
         }
     }
     return root;
@@ -893,6 +1210,11 @@ void Project::fromXml (const juce::XmlElement& root)
         t->height = juce::jlimit (Track::minHeight, Track::maxHeight, te->getIntAttribute ("height", Track::defaultHeight));
         t->isSubmix = te->getBoolAttribute ("submix");
         t->submixId = t->isSubmix ? 0 : te->getIntAttribute ("sendTo", 0);
+        t->isReturn = t->isSubmix && te->getBoolAttribute ("return");
+        t->sends.clear();
+        if (! t->isReturn)
+            for (auto* se : te->getChildWithTagNameIterator ("SEND"))
+                t->sends.push_back ({ se->getIntAttribute ("to"), (float) juce::jlimit (0.0, 1.5, se->getDoubleAttribute ("level", 0.5)), se->getBoolAttribute ("pre") });
         t->mutedLanes = (juce::uint32) te->getIntAttribute ("mutedLanes", 0);
         t->audioInput = te->getIntAttribute ("audioInput", 0);
         t->audioInputStereo = te->getBoolAttribute ("audioInputStereo", true);
@@ -927,7 +1249,8 @@ void Project::fromXml (const juce::XmlElement& root)
             auto lane = AutomationLane::fromId (ae->getStringAttribute ("param", "volume"));
             lane.visible = ae->getBoolAttribute ("visible", true);
             for (auto* pe : ae->getChildWithTagNameIterator ("P"))
-                lane.points.push_back ({ pe->getDoubleAttribute ("b"), (float) juce::jlimit (0.0, 1.0, pe->getDoubleAttribute ("v", 0.5)) });
+                lane.points.push_back ({ pe->getDoubleAttribute ("b"), (float) juce::jlimit (0.0, 1.0, pe->getDoubleAttribute ("v", 0.5)),
+                                         (float) juce::jlimit (-1.0, 1.0, pe->getDoubleAttribute ("c", 0.0)), pe->getBoolAttribute ("s") });
             std::sort (lane.points.begin(), lane.points.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
             t->automation.push_back (lane);
         }
@@ -997,7 +1320,8 @@ void Project::fromXml (const juce::XmlElement& root)
             auto lane = AutomationLane::fromId (ae->getStringAttribute ("param", "volume"));
             lane.visible = ae->getBoolAttribute ("visible", true);
             for (auto* pe : ae->getChildWithTagNameIterator ("P"))
-                lane.points.push_back ({ pe->getDoubleAttribute ("b"), (float) juce::jlimit (0.0, 1.0, pe->getDoubleAttribute ("v", 0.5)) });
+                lane.points.push_back ({ pe->getDoubleAttribute ("b"), (float) juce::jlimit (0.0, 1.0, pe->getDoubleAttribute ("v", 0.5)),
+                                         (float) juce::jlimit (-1.0, 1.0, pe->getDoubleAttribute ("c", 0.0)), pe->getBoolAttribute ("s") });
             std::sort (lane.points.begin(), lane.points.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
             newMasterLanes.push_back (lane);
         }
@@ -1012,6 +1336,25 @@ void Project::fromXml (const juce::XmlElement& root)
     {
         const juce::ScopedLock sl (lock);
         bpm = juce::jlimit (20.0, 300.0, root.getDoubleAttribute ("bpm", 120));
+        tempoChanges.clear();
+        if (auto* te = root.getChildByName ("TEMPO"))
+            for (auto* e : te->getChildWithTagNameIterator ("CHANGE"))
+                if (const double b = e->getDoubleAttribute ("beat"); b > 1.0e-6)
+                    tempoChanges.push_back ({ b, juce::jlimit (20.0, 300.0, e->getDoubleAttribute ("bpm", 120)) });
+        std::sort (tempoChanges.begin(), tempoChanges.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+        markers.clear();
+        if (auto* me = root.getChildByName ("MARKERS"))
+            for (auto* e : me->getChildWithTagNameIterator ("MARKER"))
+            {
+                Marker m;
+                m.id = e->getIntAttribute ("id");
+                m.beat = juce::jmax (0.0, e->getDoubleAttribute ("beat"));
+                m.name = e->getStringAttribute ("name");
+                m.colour = juce::Colour::fromString (e->getStringAttribute ("colour", "ffffc94a"));
+                markers.push_back (m);
+            }
+        for (auto& m : markers) { if (m.id <= 0) m.id = id; id = juce::jmax (id, m.id + 1); }
+        sortMarkers();
         countIn = root.getIntAttribute ("countIn", 0);
         song = {};
         if (auto* se = root.getChildByName ("SONG"))
@@ -1081,6 +1424,8 @@ void Project::clear()
         master->automation.clear();
         showMaster = false;
         bpm = 120;
+        tempoChanges.clear();
+        markers.clear();
         loopEnabled = false;
         loopStart = 0; loopEnd = 16;
         masterVolume = 0.9f;

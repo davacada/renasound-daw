@@ -16,6 +16,8 @@ struct RawListening
 {
     static constexpr int envHop = 256;
     double sampleRate = 44100, bpm = 120;
+    std::vector<rs::TempoChange> tempoChanges;   // the song's later tempos
+    rs::TempoMap tempo() const { return { bpm, &tempoChanges }; }
     struct Track
     {
         bool audio = false;
@@ -37,7 +39,7 @@ namespace
     class ChromaListener
     {
     public:
-        ChromaListener (double sr, double bpm, RawListening::Track& t) : rate (sr), beatsPerSecond (bpm / 60.0), out (t), fft (14)
+        ChromaListener (double sr, rs::TempoMap tempo, RawListening::Track& t) : rate (sr), tmap (tempo), out (t), fft (14)
         {
             window.resize (size); buf.assign (size, 0.0f); work.assign (size * 2, 0.0f);
             for (int i = 0; i < size; ++i) window[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * i / (size - 1));
@@ -73,7 +75,7 @@ namespace
                     eF = eL = eH = 0; eN = 0;
                 }
                 // per-beat energy
-                const double beat = (double) pos * beatsPerSecond / rate;
+                const double beat = tmap.constant() ? (double) pos * tmap.bpm / 60.0 / rate : tmap.beatAt ((double) pos / rate);
                 const size_t b = (size_t) beat;
                 if (b >= beatSum.size()) { beatSum.resize (b + 1, 0.0); beatCount.resize (b + 1, 0); }
                 beatSum[b] += m * m; ++beatCount[b];
@@ -94,7 +96,8 @@ namespace
 
     private:
         static constexpr int size = 1 << 14, hop = size / 4;
-        double rate, beatsPerSecond;
+        double rate;
+        rs::TempoMap tmap;
         RawListening::Track& out;
         juce::dsp::FFT fft;
         std::vector<float> window, buf, work, binW;
@@ -147,7 +150,7 @@ namespace
                     if (p < 52) bs[(size_t) mod12 (p)] += v;
                 }
                 // the frame's centre, in beats
-                const double centre = (double) (frames * hop + size / 2) * beatsPerSecond / rate;
+                const double centre = tmap.beatAt ((double) (frames * hop + size / 2) / rate);
                 const size_t b = (size_t) centre;
                 if (b >= out.chroma.size()) { out.chroma.resize (b + 1); out.bass.resize (b + 1); }
                 for (int i = 0; i < 12; ++i) { out.chroma[b][(size_t) i] += c[(size_t) i]; out.bass[b][(size_t) i] += bs[(size_t) i]; }
@@ -503,7 +506,7 @@ namespace
             for (int b = 0; b < bars; ++b)
                 for (int st = 0; st < steps; ++st)
                 {
-                    const double sec = (b * bar + st * 0.25) * beatSec;
+                    const double sec = x.raw.tempo().secondsAt (b * bar + st * 0.25);
                     // the off-beat eighth may be swung late: look up to a triplet's worth after it
                     const bool offEighth = st % 4 == 2;
                     const double after = offEighth ? juce::jmax (0.03, 0.17 * beatSec) : 0.03;
@@ -527,7 +530,7 @@ namespace
             // swing: where the off-beat eighths and sixteenths really land
             for (int beat = 0; beat < (int) s.lengthBeats - 1; ++beat)
             {
-                const double b0 = beat * beatSec;
+                const double b0 = x.raw.tempo().secondsAt (beat), beatSec = 60.0 / x.raw.tempo().bpmAt (beat);
                 double w8 = 0, w16 = 0;
                 // (a hit on the last sixteenth, as in a dembow, is not swing: only up to a triplet eighth counts)
                 if (at (oF, b0 + 0.5 * beatSec, 0.08 * beatSec, 0.18 * beatSec, &w8) >= thr || at (oH, b0 + 0.5 * beatSec, 0.08 * beatSec, 0.18 * beatSec, &w8) >= thrH)
@@ -669,6 +672,7 @@ bool analyseSession (AudioEngine& engine, Project& project, Session& s, const st
         }
     }
     raw->bpm = s.bpm;
+    { const juce::ScopedLock sl (project.lock); raw->tempoChanges = project.tempoChanges; }
     raw->midi = midi;
     { const juce::ScopedLock sl (project.lock); raw->typed = project.chordSymbols; }
     if (s.lengthBeats <= 0) { error = "The project is empty."; return false; }
@@ -678,7 +682,7 @@ bool analyseSession (AudioEngine& engine, Project& project, Session& s, const st
         const juce::ScopedLock sl (project.lock);
         for (auto& t : project.tracks) { raw->tracks[t->id].audio = t->type == rs::Track::Type::Audio; }
         for (auto& t : project.tracks)
-            listeners[t->id] = std::make_unique<ChromaListener> (raw->sampleRate, s.bpm, raw->tracks[t->id]);
+            listeners[t->id] = std::make_unique<ChromaListener> (raw->sampleRate, raw->tempo(), raw->tracks[t->id]);
     }
     auto tap = [&listeners, raw] (const rs::Track& t, const juce::AudioBuffer<float>& b, int n, float vol, float)
     {

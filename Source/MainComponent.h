@@ -26,7 +26,8 @@ enum CommandIDs
     cmdAddAudioTrack, cmdAddInstrumentTrack, cmdAudioSettings, cmdZoomIn, cmdZoomOut,
     cmdShowEditor, cmdShowMixer, cmdShowLibrary, cmdPluginManager, cmdTrackEffects, cmdMasterEffects, cmdImportMixcraft,
     cmdCut, cmdCopy, cmdPaste, cmdSelectAll, cmdJoin, cmdReverse, cmdLock, cmdNudgeLeft, cmdNudgeRight, cmdDeselect,
-    cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown
+    cmdMakeInstrument, cmdDuplicateTrack, cmdAddLane, cmdMoveTrackUp, cmdMoveTrackDown,
+    cmdAddMarker, cmdPrevMarker, cmdNextMarker, cmdAddTempoChange, cmdAddReturn, cmdQuantizeAudio
 };
 
 class MainComponent : public juce::Component,
@@ -181,6 +182,19 @@ private:
 
     void timerCallback() override;
     juce::uint32 lastTimerMs = 0;
+
+    // ---- autosave: every 5 minutes while there are unsaved changes ----
+    // A saved project is saved where it is; an untitled one goes to a recovery file, offered on the next start
+    // if RENASOUND didn't close normally.
+    static constexpr juce::uint32 autosaveIntervalMs = 5 * 60 * 1000;
+    juce::uint32 lastAutosaveMs = 0;
+    bool autosaveOn = true;
+    bool recoveryAnswered = false;   // a recovery file from last time is kept until the user says what to do with it
+    static constexpr int autosaveMenuId = 8990;
+    static juce::File recoveryFile();
+    void autosaveTick();
+    void offerRecovery();
+    void afterSaved();   // tidies the Recordings folder (unused takes to the Trash)
     int healTick = 0, healBand = 0;   // the window redrawn a band at a time, in case macOS lost some of it   // a long gap between ticks: the Mac slept or the window was napping
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateTitle();

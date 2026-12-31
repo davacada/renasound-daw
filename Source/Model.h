@@ -36,6 +36,8 @@ public:
     AudioDataPtr load (const juce::File&);
     // a file has moved: the loaded audio keeps playing, under its new name
     void relocate (const juce::File& from, const juce::File& to);
+    // whether something besides the cache holds the loaded audio of a file (a clip, the clipboard, a preview)
+    bool isHeld (const juce::File&) const;
     juce::AudioFormatManager formats;
 
 private:
@@ -90,6 +92,72 @@ struct PitchEdit
     }
 };
 
+// -----------------------------------------------------------------------------
+// Tempo: the song's first tempo (Project::bpm) and the changes after it, each from a beat on.
+// The timeline counts in beats, so MIDI, the grid and markers don't move when the tempo changes;
+// audio keeps its real speed, so an audio clip covers more or fewer beats.
+struct TempoChange
+{
+    double beat = 0;   // > 0
+    double bpm = 120;
+};
+
+struct TempoMap
+{
+    double bpm = 120;                                  // from beat 0
+    const std::vector<TempoChange>* changes = nullptr; // sorted by beat, all after 0
+
+    double bpmAt (double beat) const
+    {
+        double b = bpm;
+        if (changes != nullptr)
+            for (auto& c : *changes) { if (c.beat > beat) break; b = c.bpm; }
+        return b;
+    }
+    double secondsAt (double beat) const   // seconds from the start of the song to a beat
+    {
+        double sec = 0, from = 0, b = bpm;
+        if (changes != nullptr)
+            for (auto& c : *changes)
+            {
+                if (c.beat >= beat) break;
+                sec += (c.beat - from) * 60.0 / b;
+                from = c.beat; b = c.bpm;
+            }
+        return sec + (beat - from) * 60.0 / b;
+    }
+    double beatAt (double seconds) const   // the beat a time in the song falls on
+    {
+        double sec = 0, from = 0, b = bpm;
+        if (changes != nullptr)
+            for (auto& c : *changes)
+            {
+                const double secAtChange = sec + (c.beat - from) * 60.0 / b;
+                if (secAtChange > seconds) break;
+                sec = secAtChange; from = c.beat; b = c.bpm;
+            }
+        return from + (seconds - sec) * b / 60.0;
+    }
+    bool constant() const { return changes == nullptr || changes->empty(); }
+};
+
+// A named place in the song (verse, chorus...), shown above the timeline
+struct Marker
+{
+    int id = 0;
+    double beat = 0;
+    juce::String name;
+    juce::Colour colour;
+};
+
+// A send: part of a track's sound goes to a return track (reverb, delay...) as well as on to its fader
+struct Send
+{
+    int returnId = 0;
+    float level = 0.5f;     // linear gain, 0..1.5
+    bool preFader = false;  // before the track's volume and pan (a monitor mix) or after (follows the fader)
+};
+
 struct Clip
 {
     enum class Type { Audio, Midi };
@@ -125,8 +193,14 @@ struct Clip
     double lengthBeats = 4;
     std::vector<MidiNote> notes;
 
-    double getLengthBeats (double bpm) const { return type == Type::Audio ? lengthSeconds * bpm / 60.0 : lengthBeats; }
-    double getEndBeat (double bpm) const     { return startBeat + getLengthBeats (bpm); }
+    // audio keeps its real length in seconds, so how many beats it covers depends on the tempo where it is
+    double getLengthBeats (const TempoMap& t) const
+    {
+        if (type != Type::Audio) return lengthBeats;
+        if (t.constant()) return lengthSeconds * t.bpm / 60.0;
+        return t.beatAt (t.secondsAt (startBeat) + lengthSeconds) - startBeat;
+    }
+    double getEndBeat (const TempoMap& t) const { return startBeat + getLengthBeats (t); }
 };
 
 using ClipPtr = std::shared_ptr<Clip>;
@@ -160,6 +234,18 @@ struct AutomationPoint
 {
     double beat = 0;
     float value = 0.5f;
+    // the shape of the line from this point to the next: curve -1..1 bends it (0 = straight),
+    // step holds this value until the next point, then jumps
+    float curve = 0.0f;
+    bool step = false;
+
+    // how far along a segment the value is, 0..1, at 0..1 of the way through it
+    static float shaped (float t, float curve)
+    {
+        if (std::abs (curve) < 1.0e-3f) return t;
+        const float k = curve * 6.0f;
+        return (std::exp (k * t) - 1.0f) / (std::exp (k) - 1.0f);
+    }
 };
 
 struct AutomationLane
@@ -192,9 +278,21 @@ struct AutomationLane
         auto it = std::upper_bound (points.begin(), points.end(), beat, [] (double b, const AutomationPoint& p) { return b < p.beat; });
         const auto& b = *it;
         const auto& a = *(it - 1);
+        if (a.step) return a.value;
         const double t = (beat - a.beat) / juce::jmax (1.0e-9, b.beat - a.beat);
-        return (float) (a.value + (b.value - a.value) * t);
+        return a.value + (b.value - a.value) * AutomationPoint::shaped ((float) t, a.curve);
     }
+
+    // ---- editing parts of a lane (the caller holds the project lock) ----
+    void sortPoints() { std::stable_sort (points.begin(), points.end(), [] (auto& a, auto& b) { return a.beat < b.beat; }); }
+    // the shape between two beats, relative to `from` (with points at both ends, so it starts and ends where it did)
+    std::vector<AutomationPoint> copyRange (double from, double to) const;
+    // takes the points between two beats out; the lane outside keeps its values (a straight line joins them)
+    void clearRange (double from, double to);
+    // puts a shape (beats relative to `at`) over at..at+length, replacing what was there; outside keeps its values
+    void pasteRange (double at, const std::vector<AutomationPoint>& shape, double length);
+    // removes points that a straight line through their neighbours already gives (within `tolerance`)
+    void thin (float tolerance = 0.006f);
 
     // value <-> the parameter's own units
     static float volumeToValue (float gain) { return std::sqrt (juce::jlimit (0.0f, 1.5f, gain) / 1.5f); }
@@ -253,6 +351,11 @@ struct Track
     // into its bus, then go through its effects, volume and pan to the master, as a group.
     bool isSubmix = false;
     int submixId = 0;                    // the submix this track plays into (0 = straight to the master)
+    // Returns: a return track is a kind of submix (no clips, a bus, effects, fader) that tracks don't play into
+    // but send part of their sound to (Send), usually for a shared reverb or delay. It plays to the master.
+    bool isReturn = false;
+    std::vector<Send> sends;             // (any track but a return)
+    bool isGroup() const { return isSubmix && ! isReturn; }
     juce::AudioBuffer<float> bus;        // (audio thread) what its tracks sent it this block
     std::vector<FxPtr>* externalFx = nullptr;
     const std::vector<FxPtr>& effects() const { return externalFx != nullptr ? *externalFx : fx; }
@@ -289,6 +392,19 @@ struct Track
 
 using TrackPtr = std::shared_ptr<Track>;
 
+// Automation that goes with clips: when clips move, copy or go, the automation under them does too
+namespace autoops
+{
+    struct Piece { juce::String laneId; std::vector<AutomationPoint> points; };   // beats relative to the clip's start
+    // volume, pan and the channel's own filters and pitch exist on every track; effect and instrument lanes
+    // belong to their track's own devices, so they only go along on the same track
+    inline bool movesBetweenTracks (const juce::String& laneId) { return ! laneId.startsWith ("fx:") && ! laneId.startsWith ("inst:"); }
+    std::vector<Piece> copy (const Track&, double from, double to);
+    bool anyIn (const Track&, double from, double to);
+    void clear (Track&, double from, double to);
+    void paste (Track&, const std::vector<Piece>&, double at, double length, bool sameTrack);
+}
+
 // -----------------------------------------------------------------------------
 class Project : public juce::ChangeBroadcaster
 {
@@ -297,7 +413,24 @@ public:
 
     juce::CriticalSection lock;
 
-    double bpm = 120.0;
+    double bpm = 120.0;                    // the tempo at the start of the song
+    std::vector<TempoChange> tempoChanges;  // later tempos, sorted by beat (all > 0)
+    TempoMap tempo() const { return { bpm, &tempoChanges }; }
+    double bpmAt (double beat) const { return tempo().bpmAt (beat); }
+    double secondsAt (double beat) const { return tempo().secondsAt (beat); }
+    double beatAt (double seconds) const { return tempo().beatAt (seconds); }
+    // a tempo from a beat on (a change at 0, or 0 itself, sets the first tempo); replaces one at the same beat
+    void setTempoAt (double beat, double newBpm);
+    void removeTempoChange (double beat);
+    void moveTempoChange (double fromBeat, double toBeat);
+    // the tempo that is in force at a beat, and where it starts (0 = the song's first tempo)
+    double tempoStartAt (double beat) const;
+
+    std::vector<Marker> markers;            // sorted by beat
+    int addMarker (double beat, const juce::String& name = {});
+    void removeMarker (int id);
+    Marker* findMarker (int id);
+    void sortMarkers();
     // the song's details and how it was last mixed down (the Mix down window)
     struct SongDetails
     {
@@ -341,6 +474,11 @@ public:
     // send a track into a submix (0 = none); the track moves under the submix's other tracks
     void setSubmix (int trackId, int submixId);
     TrackPtr submixOf (const Track&) const;   // the submix it plays into, or nullptr
+    // a new return track (with an effect when fxType isn't empty), placed at the end
+    TrackPtr addReturn (const juce::String& name, const juce::String& fxType = {});
+    // a track's send to a return: level < 0 removes it; adds one if there's none
+    void setSend (int trackId, int returnId, float level, bool preFader);
+    const Send* findSend (const Track&, int returnId) const;
     void moveTrack (int trackId, int newIndex);
     // a new track goes right under another (the selected one); nothing happens when there's none
     void placeTrackUnder (int trackId, int aboveTrackId);
@@ -373,6 +511,8 @@ public:
     // ---- undo / redo: snapshot-based ----
     // Call before making a change. Saves the current state so it can be restored.
     void beginEdit();
+    // every file path mentioned by the project and its undo / redo history (to tell which recordings are still used)
+    juce::String allStatesText() const;
     void undo();
     void redo();
     bool canUndo() const { return ! undoStack.empty(); }

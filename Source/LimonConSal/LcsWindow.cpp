@@ -1362,7 +1362,7 @@ private:
             if (pos < 0) { playing = false; roll.setCursor (-1); stopTimer(); updateButtons(); return; }
             auto d = currentPreview();
             const double sec = d != nullptr ? pos / d->sampleRate : 0;
-            roll.setCursor (previewFrom + sec * ctx.project.bpm / 60.0);
+            roll.setCursor (ctx.project.beatAt (ctx.project.secondsAt (previewFrom) + sec));
             return;
         }
         stopTimer();

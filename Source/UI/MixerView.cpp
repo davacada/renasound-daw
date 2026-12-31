@@ -3,11 +3,68 @@
 #include "DeviceWindow.h"
 #include "InsertList.h"
 #include "TrackColours.h"
+#include "Sends.h"
 
 namespace rs
 {
 
 // =============================================================================
+// One send on a strip: how much goes to a return (drag), right-click for pre / post and removing it
+class SendSlider : public juce::Slider
+{
+public:
+    SendSlider (AppContext& c, TrackPtr t, int rid) : ctx (c), track (std::move (t)), returnId (rid)
+    {
+        setSliderStyle (juce::Slider::LinearBar);
+        setTextBoxStyle (juce::Slider::TextBoxLeft, true, 0, 0);
+        setRange (0.0, 1.5);
+        setScrollWheelEnabled (false);
+        setDoubleClickReturnValue (true, 0.5);   // -6 dB
+        setColour (juce::Slider::trackColourId, theme::accent2.withAlpha (0.45f));
+        textFromValueFunction = [this] (double v)
+        {
+            auto r = ctx.project.findTrack (returnId);
+            const Send* s = ctx.project.findSend (*track, returnId);
+            return (r != nullptr ? r->name : juce::String ("?")) + "  " + sends::levelText ((float) v) + (s != nullptr && s->preFader ? " PRE" : "");
+        };
+        valueFromTextFunction = [] (const juce::String& s) { return juce::Decibels::decibelsToGain (s.getDoubleValue()); };
+        onDragStart = [this] { ctx.project.beginEdit(); };
+        onValueChange = [this]
+        {
+            const juce::ScopedLock sl (ctx.project.lock);
+            for (auto& s : track->sends) if (s.returnId == returnId) s.level = (float) getValue();
+            ctx.project.dirty = true;
+        };
+        setTooltip ("Send to a return: drag to set how much, double-click for -6 dB, right-click for before/after the fader or to remove it");
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu()) { juce::Slider::mouseDown (e); return; }
+        const Send* s = ctx.project.findSend (*track, returnId);
+        if (s == nullptr) return;
+        juce::PopupMenu m;
+        m.addItem ("Before the fader (pre)", true, s->preFader, [&p = ctx.project, tid = track->id, rid = returnId, level = s->level, pre = s->preFader]
+                   { p.beginEdit(); p.setSend (tid, rid, level, ! pre); });
+        m.addItem ("Remove this send", [&p = ctx.project, tid = track->id, rid = returnId] { p.beginEdit(); p.setSend (tid, rid, -1.0f, false); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
+
+    void sync()
+    {
+        if (isMouseButtonDown()) return;
+        if (const Send* s = ctx.project.findSend (*track, returnId))
+        {
+            if (std::abs (getValue() - s->level) > 1.0e-5) setValue (s->level, juce::dontSendNotification);
+            updateText();
+        }
+    }
+
+    AppContext& ctx;
+    TrackPtr track;
+    const int returnId;
+};
+
 class MixerView::Strip : public juce::Component
 {
 public:
@@ -53,13 +110,40 @@ public:
             solo.setColour (juce::TextButton::buttonOnColourId, theme::accent2);
             mute.onClick = [this] { const juce::ScopedLock sl (ctx.project.lock); track->mute = mute.getToggleState(); };
             solo.onClick = [this] { const juce::ScopedLock sl (ctx.project.lock); track->solo = solo.getToggleState(); };
+
+            if (! track->isReturn)
+            {
+                addAndMakeVisible (addSend);
+                addSend.getProperties().set ("compact", true);
+                addSend.setTooltip ("Send this track to a return (a shared reverb or delay)");
+                addSend.onClick = [this] { sends::menuFor (ctx, track).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addSend)); };
+            }
         }
+        buildSends();
         sync();
+    }
+
+    // one slider per send, rebuilt when the sends change
+    void buildSends()
+    {
+        if (track == nullptr || track->isReturn) return;
+        std::vector<int> ids;
+        for (auto& s : track->sends)
+            if (auto r = ctx.project.findTrack (s.returnId); r != nullptr && r->isReturn) ids.push_back (s.returnId);
+        bool same = ids.size() == (size_t) sendSliders.size();
+        for (int i = 0; same && i < sendSliders.size(); ++i) same = sendSliders[i]->returnId == ids[(size_t) i];
+        if (! same)
+        {
+            sendSliders.clear();
+            for (int id : ids) addAndMakeVisible (sendSliders.add (new SendSlider (ctx, track, id)));
+        }
+        for (auto* s : sendSliders) s->sync();
     }
 
     void refresh()
     {
         inserts.refresh();
+        buildSends();
         resized();
         repaint();
     }
@@ -75,6 +159,7 @@ public:
         if (! pan.isMouseButtonDown()) pan.setValue (ap >= -1.0f ? ap : track->pan, juce::dontSendNotification);
         mute.setToggleState (track->mute, juce::dontSendNotification);
         solo.setToggleState (track->solo, juce::dontSendNotification);
+        for (auto* s : sendSliders) s->sync();
         if (const float a = ctx.project.isHeard (*track) ? 1.0f : 0.4f; std::abs (getAlpha() - a) > 0.01f) setAlpha (a);
     }
 
@@ -88,12 +173,22 @@ public:
         r.removeFromTop (6);
         insertsLabel = r.removeFromTop (14);
 
-        const int below = (track != nullptr ? 40 : 0) + 72;    // pan row + a usable fader
+        const bool hasSends = track != nullptr && ! track->isReturn;
+        const int sendsH = hasSends ? 18 + 19 * sendSliders.size() : 0;
+        const int below = (track != nullptr ? 40 : 0) + 72 + sendsH;    // sends, pan row + a usable fader
         const int insertsH = juce::jlimit (InsertList::defaultRowH * 2, juce::jmax (InsertList::defaultRowH * 2, r.getHeight() - below),
                                            inserts.getIdealHeight());
         insertView.setBounds (r.removeFromTop (insertsH));
         inserts.setSize (insertView.getWidth() - (inserts.getIdealHeight() > insertsH ? 7 : 0), inserts.getIdealHeight());
         r.removeFromTop (6);
+        sendsLabel = {};
+        if (hasSends)
+        {
+            sendsLabel = r.removeFromTop (16);
+            addSend.setBounds (sendsLabel.removeFromRight (22).reduced (0, 1));
+            r.removeFromTop (2);
+            for (auto* s : sendSliders) { s->setBounds (r.removeFromTop (17)); r.removeFromTop (2); }
+        }
 
         if (track != nullptr)
         {
@@ -151,10 +246,18 @@ public:
         {
             g.setColour (theme::textDim);
             g.setFont (theme::font (11.0f, true));
-            g.drawText (track == nullptr ? "STEREO OUT" : track->isSubmix ? "SUBMIX" : "AUDIO", ir, juce::Justification::centred);
+            g.drawText (track == nullptr ? "STEREO OUT" : track->isReturn ? "RETURN" : track->isSubmix ? "SUBMIX" : "AUDIO", ir, juce::Justification::centred);
         }
 
-        if (track != nullptr && track->isSubmix)
+        if (track != nullptr && track->isReturn)
+        {
+            int n = 0;
+            for (auto& t : ctx.project.tracks) if (ctx.project.findSend (*t, track->id) != nullptr) ++n;
+            g.setColour (theme::textDim);
+            g.setFont (theme::font (10.5f, true));
+            g.drawText (juce::String (n) + (n == 1 ? " track sends" : " tracks send"), inputRow, juce::Justification::centred);
+        }
+        else if (track != nullptr && track->isSubmix)
         {
             // what plays into it
             int n = 0;
@@ -184,6 +287,7 @@ public:
         g.setColour (theme::textDim);
         g.setFont (theme::font (10.0f, true));
         g.drawText ("EFFECTS", insertsLabel, juce::Justification::centredLeft);
+        if (! sendsLabel.isEmpty()) g.drawText (sendSliders.isEmpty() ? "SENDS  (none)" : "SENDS", sendsLabel, juce::Justification::centredLeft);
         if (track != nullptr)
             if (auto sub = ctx.project.submixOf (*track))
             {
@@ -375,7 +479,9 @@ public:
     TrackPtr track;
     HandleSlider fader;    // moves only when its handle is grabbed
     juce::Slider pan;
-    juce::TextButton mute { "M" }, solo { "S" };
+    juce::TextButton mute { "M" }, solo { "S" }, addSend { "+" };
+    juce::OwnedArray<SendSlider> sendSliders;
+    juce::Rectangle<int> sendsLabel;
     juce::Viewport insertView;
     InsertList inserts;
     juce::Rectangle<int> meterArea, instrumentRow, inputRow, insertsLabel;

@@ -36,6 +36,7 @@ DawImport importMidiFile (const juce::File& file)
     double bpm = 120.0;
     int beatsPerBar = 4;
     bool tempoChanges = false;
+    std::vector<std::pair<double, double>> laterTempos;   // (tick, bpm) after the start
     {
         juce::MidiMessageSequence tempos, sigs;
         mf.findAllTempoEvents (tempos);
@@ -47,7 +48,11 @@ DawImport importMidiFile (const juce::File& file)
             if (spq <= 0) continue;
             const double b = 60.0 / spq;
             if (i == 0 || tempos.getEventPointer (i)->message.getTimeStamp() <= 0.0) bpm = b;
-            else if (std::abs (b - bpm) > 0.5) tempoChanges = true;
+            else
+            {
+                if (std::abs (b - bpm) > 0.5) tempoChanges = true;
+                laterTempos.push_back ({ tempos.getEventPointer (i)->message.getTimeStamp(), b });
+            }
         }
         if (sigs.getNumEvents() > 0)
         {
@@ -68,6 +73,20 @@ DawImport importMidiFile (const juce::File& file)
     root->setAttribute ("version", 1);
     root->setAttribute ("bpm", bpm);
     root->setAttribute ("beatsPerBar", beatsPerBar);
+    // the file's tempo changes (files timed in ticks; SMPTE files are already in seconds at one tempo)
+    if (! smpte && ! laterTempos.empty())
+    {
+        auto* te = root->createNewChildElement ("TEMPO");
+        double last = bpm;
+        for (auto& [tick, b] : laterTempos)
+        {
+            if (! (b >= 20 && b <= 300) || std::abs (b - last) < 0.01) continue;
+            auto* e = te->createNewChildElement ("CHANGE");
+            e->setAttribute ("beat", tick / ppq);
+            e->setAttribute ("bpm", std::round (b * 1000.0) / 1000.0);
+            last = b;
+        }
+    }
     root->setAttribute ("masterVolume", 0.9);
     root->setAttribute ("importedFrom", "MIDI file");
 
@@ -181,7 +200,9 @@ DawImport importMidiFile (const juce::File& file)
     }
 
     if (result.numTracks == 0) { result.error = "This MIDI file has no notes."; return result; }
-    if (tempoChanges) result.notes.add ("The file changes tempo along the way; RENASOUND uses its first tempo (" + juce::String (bpm, 1) + " BPM) throughout.");
+    if (tempoChanges) result.notes.add (smpte ? "The file changes tempo along the way; it's timed in seconds, so RENASOUND plays it at its first tempo ("
+                                                    + juce::String (bpm, 1) + " BPM) throughout."
+                                              : "The file changes tempo along the way: the changes are in the song's tempo row.");
 
     result.project = std::move (root);
     result.ok = true;
