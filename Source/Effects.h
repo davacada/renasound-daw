@@ -139,5 +139,8 @@ std::unique_ptr<BuiltinFx> createTrumpet();
 std::unique_ptr<BuiltinFx> createMutedTrumpet();
 std::unique_ptr<BuiltinFx> createSax();
 juce::AudioProcessorEditor* createFaceplateCharacters (BuiltinFx&);
+// Boom.cpp: how the song sounds in a car, on a phone, in a club... (for listening only)
+std::unique_ptr<BuiltinFx> createBoom();
+juce::AudioProcessorEditor* createFaceplateBoom (BuiltinFx&);
 
 } // namespace rs

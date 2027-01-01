@@ -6,6 +6,12 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.49: Boom
+
+- **Boom** (effects > Utility): hear your song in a car, on a kitchen or clock radio, a phone, laptop, tablet, earbuds, studio headphones, a Bluetooth speaker, a club PA, a living-room TV, a bathroom, a big hall or through the wall. Each place shapes the range, stereo, limiter, strain and room the way those speakers typically do (approximations, not measurements of real models), with what to listen for there.
+- Quiet / Normal / Loud, background noise (road, crowd, room), amount, and loudness matching so you compare sound, not level.
+- Put it last on the master: it's only for listening, so mixdowns and exports go straight through it.
+
 ## What's new in 0.48
 
 - **Autosave every 5 minutes** (File menu, on by default): a saved song is saved where it is; an untitled one goes to a recovery file that RENASOUND offers to open if it closed before you saved.

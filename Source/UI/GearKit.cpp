@@ -66,6 +66,7 @@ namespace
             { "guitareq",    { E::Stompbox, M::BrushedAlu, C (0xffc9ccd0), C (0xff1b1b1b), C (0xffff3d3d), L::Silkscreen, "GRAPHIC EQ", "SEVEN BANDS FOR GUITAR", K::Skirted } },
             // utility
             { "tuner",       { E::Handheld, M::Plastic,    C (0xff1b1e1c), C (0xffe8f5ec), C (0xff46f28a), L::Silkscreen, "TUNER", "PLAY ONE NOTE", K::Minimal } },
+            { "boom",        { E::Desktop,  M::Own,        C (0xfffafafa), C (0xff111111), C (0xffe8402a), L::Silkscreen, "", "", K::Minimal, true } },
             { "analyzer",    { E::Lab,      M::LabBeige,   C (0xffd3cab3), C (0xff2a2620), C (0xff1f7a6b), L::Badge,      "SPECTRUM ANALYSER", "EVERY FREQUENCY, LIVE", K::Fluted } },
             // instruments
             { "synth",       { E::Wedge,    M::Own,        C (0xff0e0f12), C (0xffeceff4), C (0xffff6b5b), L::Silkscreen, "", "", K::Neon, true } },

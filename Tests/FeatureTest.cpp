@@ -4,6 +4,7 @@
 #include "../Source/AudioEngine.h"
 #include "../Source/ClipOps.h"
 #include "../Source/MidiImport.h"
+#include "../Source/Effects.h"
 #include <iostream>
 
 namespace
@@ -413,6 +414,148 @@ int featureTests (int argc, char** argv)
         q.fromXml (*xml);
         auto qt = q.findTrack (t->id);
         ok &= check (qt != nullptr && std::abs (qt->automation[0].valueAt (5.0) - t->automation[0].valueAt (5.0)) < 1e-5f, "curves and steps save and load");
+        std::cout << (ok ? "OK" : "FAILED") << "\n";
+        return ok ? 0 : 1;
+    }
+
+    if (mode == "--featboom" || mode == "--featboomfile")
+    {
+        // --featboom: checks;  --featboomfile <in.wav> <place> <out.wav> [volume 0-2] [noise %]
+        auto setChoice = [] (BuiltinFx& fx, const char* id, int v) { auto* p = fx.state.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 ((float) v)); };
+        auto setFloat = [] (BuiltinFx& fx, const char* id, float v) { auto* p = fx.state.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        auto run = [] (BuiltinFx& fx, juce::AudioBuffer<float>& b, double sr)
+        {
+            fx.setRateAndBufferSizeDetails (sr, 512);
+            fx.prepareToPlay (sr, 512);
+            juce::MidiBuffer midi;
+            for (int pos = 0; pos < b.getNumSamples(); pos += 512)
+            {
+                const int n = juce::jmin (512, b.getNumSamples() - pos);
+                juce::AudioBuffer<float> view (b.getArrayOfWritePointers(), 2, pos, n);
+                fx.processBlock (view, midi);
+            }
+        };
+        if (mode == "--featboomfile")
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (argv[2])));
+            if (rd == nullptr) { std::cout << "can't read\n"; return 1; }
+            juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+            rd->read (&b, 0, b.getNumSamples(), 0, true, true);
+            auto fx = createBoom();
+            setChoice (*fx, "place", juce::String (argv[3]).getIntValue());
+            if (argc >= 6) setChoice (*fx, "volume", juce::String (argv[5]).getIntValue());
+            if (argc >= 7) setFloat (*fx, "noise", (float) juce::String (argv[6]).getDoubleValue());
+            run (*fx, b, rd->sampleRate);
+            writeWav (juce::File (argv[4]), b, rd->sampleRate);
+            return 0;
+        }
+        bool ok = true;
+        const double sr = 48000;
+        // pink-ish noise plus a low sine, 6 s
+        juce::AudioBuffer<float> src (2, (int) (sr * 6));
+        juce::Random rnd (9);
+        float b0 = 0, b1 = 0, b2 = 0;
+        for (int i = 0; i < src.getNumSamples(); ++i)
+        {
+            const float w = rnd.nextFloat() * 2 - 1;
+            b0 = 0.99765f * b0 + w * 0.0990460f; b1 = 0.96300f * b1 + w * 0.2965164f; b2 = 0.57000f * b2 + w * 1.0526913f;
+            const float pink = (b0 + b1 + b2 + w * 0.1848f) * 0.05f;
+            const float sub = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 60.0 * i / sr);
+            src.setSample (0, i, pink + sub);
+            src.setSample (1, i, pink * 0.6f + sub + 0.05f * (rnd.nextFloat() * 2 - 1));
+        }
+        auto band = [sr] (const juce::AudioBuffer<float>& b, double lo, double hi)   // energy in a band (last 3 s), dB
+        {
+            BiquadCoefs h = BiquadCoefs::make (BiquadCoefs::Type::HighPass, sr, lo, 0.7, 0), l = BiquadCoefs::make (BiquadCoefs::Type::LowPass, sr, hi, 0.7, 0);
+            Biquad f1, f2, f3, f4; f1.c = f3.c = h; f2.c = f4.c = l;
+            double e = 0; const int from = b.getNumSamples() / 2;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                float x = 0.5f * (b.getSample (0, i) + b.getSample (1, i));
+                x = f4.process (f3.process (f2.process (f1.process (x, 0), 0), 0), 0);
+                if (i >= from) e += x * x;
+            }
+            return 10 * std::log10 (e / (b.getNumSamples() - from) + 1e-20);
+        };
+        auto rmsDb = [] (const juce::AudioBuffer<float>& b) { const int f = b.getNumSamples() / 2; return juce::Decibels::gainToDecibels (0.5f * (b.getRMSLevel (0, f, f) + b.getRMSLevel (1, f, f))); };
+        const double srcLow = band (src, 40, 120), srcMid = band (src, 1500, 3000);
+        auto names = juce::StringArray { "Off", "Car", "Kitchen radio", "Clock radio", "Phone speaker", "Laptop", "Tablet", "Earbuds", "Studio headphones",
+                                         "Bluetooth speaker", "Club PA", "Living-room TV", "Bathroom", "Big hall", "Next room" };
+        for (int place = 1; place < names.size(); ++place)
+        {
+            auto fx = createBoom();
+            setChoice (*fx, "place", place);
+            juce::AudioBuffer<float> b (src);
+            run (*fx, b, sr);
+            const double low = band (b, 40, 120) - srcLow, mid = band (b, 1500, 3000) - srcMid;
+            const float lvl = rmsDb (b) - rmsDb (src);
+            bool finite = true; float maxDiff = 0;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                finite = finite && std::isfinite (b.getSample (0, i)) && std::isfinite (b.getSample (1, i));
+                if (i > b.getNumSamples() / 2) maxDiff = juce::jmax (maxDiff, std::abs (b.getSample (0, i) - b.getSample (1, i)));
+            }
+            std::cout << "  " << names[place].paddedRight (' ', 18) << " lows " << juce::String (low, 1) << " dB, mids " << juce::String (mid, 1)
+                      << " dB vs the original; level " << juce::String (lvl, 1) << " dB" << (maxDiff < 1e-5f ? ", mono" : "") << "\n";
+            ok &= check (finite, names[place] + ": no bad samples");
+        }
+        // expectations for a few places
+        auto measure = [&] (int place, int volume, double& low, double& mid, float& lvl, float& lrDiff)
+        {
+            auto fx = createBoom();
+            setChoice (*fx, "place", place); setChoice (*fx, "volume", volume);
+            juce::AudioBuffer<float> b (src);
+            run (*fx, b, sr);
+            low = band (b, 40, 120) - srcLow; mid = band (b, 1500, 3000) - srcMid; lvl = rmsDb (b) - rmsDb (src);
+            lrDiff = 0;
+            for (int i = b.getNumSamples() / 2; i < b.getNumSamples(); ++i) lrDiff = juce::jmax (lrDiff, std::abs (b.getSample (0, i) - b.getSample (1, i)));
+        };
+        double lo, mi; float lv, lr;
+        measure (4, 1, lo, mi, lv, lr);
+        ok &= check (mi - lo > 25 && lr < 1e-5f, "phone: the low end is 25+ dB down against the mids, and it's mono");
+        measure (1, 1, lo, mi, lv, lr);
+        ok &= check (lo - mi > 3, "car: the low end comes up against the mids");
+        measure (10, 1, lo, mi, lv, lr);
+        ok &= check (lo - mi > 4, "club: a big low end");
+        measure (14, 1, lo, mi, lv, lr);
+        ok &= check (lo - mi > 20 && lv < -9 && lv > -15, "next room: the highs and mids are gone, and it's quieter (" + juce::String (lv, 1) + " dB)");
+        measure (2, 1, lo, mi, lv, lr);
+        ok &= check (std::abs (lv) < 1.5f, "match loudness: as loud as the original (" + juce::String (lv, 1) + " dB)");
+        double qlo, qmi; float qlv, qlr;
+        measure (1, 0, qlo, qmi, qlv, qlr);
+        measure (1, 1, lo, mi, lv, lr);
+        ok &= check ((qlo - qmi) < (lo - mi) - 3, "listening quietly: less bass");
+        // offline: nothing happens
+        {
+            auto fx = createBoom();
+            setChoice (*fx, "place", 4);
+            fx->setNonRealtime (true);
+            juce::AudioBuffer<float> b (src);
+            run (*fx, b, sr);
+            float diff = 0;
+            for (int ch = 0; ch < 2; ++ch) for (int i = 0; i < b.getNumSamples(); ++i) diff = juce::jmax (diff, std::abs (b.getSample (ch, i) - src.getSample (ch, i)));
+            ok &= check (diff == 0.0f, "in a mixdown / export (offline) it lets the sound straight through");
+        }
+        // switching places while playing: no click
+        {
+            auto fx = createBoom();
+            setChoice (*fx, "place", 1);
+            juce::AudioBuffer<float> tone (2, 512 * 188);
+            for (int i = 0; i < tone.getNumSamples(); ++i) for (int ch = 0; ch < 2; ++ch) tone.setSample (ch, i, 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / sr));
+            fx->setRateAndBufferSizeDetails (sr, 512); fx->prepareToPlay (sr, 512);
+            juce::MidiBuffer midi;
+            float worstJump = 0, last = 0;
+            for (int pos = 0; pos < tone.getNumSamples(); pos += 512)
+            {
+                if (pos == 48000 - 48000 % 512) setChoice (*fx, "place", 4);
+                juce::AudioBuffer<float> view (tone.getArrayOfWritePointers(), 2, pos, 512);
+                fx->processBlock (view, midi);
+                for (int i = 0; i < 512; ++i) { const float v = view.getSample (0, i); if (pos > 4096) worstJump = juce::jmax (worstJump, std::abs (v - last)); last = v; }
+            }
+            // a 1 kHz sine at this level moves at most ~0.04 a sample; a click would jump much more
+            ok &= check (worstJump < 0.12f, "switching from car to phone mid-song doesn't click (largest step " + juce::String (worstJump, 3) + ")");
+        }
         std::cout << (ok ? "OK" : "FAILED") << "\n";
         return ok ? 0 : 1;
     }

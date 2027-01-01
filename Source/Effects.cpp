@@ -658,6 +658,7 @@ const std::vector<BuiltinFxInfo>& getBuiltinFxList()
         { "distortion", "Distortion",  "Overdrive, tube, fuzz, fold and crush, on one band or three", "Character" },
         { "bitcrusher", "Bit Crusher", "Fewer bits, lower sample rate: lo-fi grit", "Character" },
         { "subbass",    "Sub Bass",    "Adds a sub an octave below the bass", "Character" },
+        { "boom",       "Boom",        "Hear the song in a car, on a phone, earbuds, a club, the next room... (listening only)", "Utility" },
         { "tuner",      "Tuner",       "The note you're playing and how far off it is", "Utility" },
         { "analyzer",   "Spectrum Analyser", "Every frequency, live", "Utility" } };
     return list;
@@ -728,6 +729,7 @@ std::unique_ptr<BuiltinFx> createBuiltinFx (const juce::String& id)
     if (id == "trumpet")    return createTrumpet();
     if (id == "mutedtrumpet") return createMutedTrumpet();
     if (id == "sax")        return createSax();
+    if (id == "boom")       return createBoom();
     return nullptr;
 }
 
