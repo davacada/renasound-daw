@@ -422,7 +422,8 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
     quantizeButton.onClick = [this]
     {
         if (clip == nullptr) return;
-        audioedit::quantizeMenu (ctx, { clip->id }, 0.25, [safe = juce::Component::SafePointer<PitchEditor> (this)] { if (safe != nullptr) safe->afterAudioEdit(); })
+        juce::Component::SafePointer<PitchEditor> safe (this);
+        audioedit::quantizeMenu (ctx, { clip->id }, 0.25, [safe] { if (safe != nullptr) safe->afterAudioEdit(); })
             .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&quantizeButton));
     };
     gainSlider.setSliderStyle (juce::Slider::LinearHorizontal);

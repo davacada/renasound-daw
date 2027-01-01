@@ -777,7 +777,8 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
         m.addItem (4, "Humanise a little");
         m.addSeparator();
         for (int v : { 40, 64, 90, 110, 127 }) m.addItem (100 + v, "Set to " + juce::String (v));
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velocityButton), [this, safe = juce::Component::SafePointer<PianoRoll> (this)] (int r)
+        auto* self = this;   // (MSVC: "this" inside a nested lambda's capture list)
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velocityButton), [this, safe = juce::Component::SafePointer<PianoRoll> (self)] (int r)
         {
             if (safe == nullptr || r == 0 || clip == nullptr) return;
             float avg = 0; int n = 0;
@@ -805,7 +806,8 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
         m.addItem (2, "Up a semitone");
         m.addItem (3, "Down a semitone");
         m.addItem (4, "Down an octave");
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transposeButton), [this, safe = juce::Component::SafePointer<PianoRoll> (this)] (int r)
+        auto* self = this;
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transposeButton), [this, safe = juce::Component::SafePointer<PianoRoll> (self)] (int r)
         {
             if (safe == nullptr || r == 0 || clip == nullptr) return;
             const int semis[] { 0, 12, 1, -1, -12 };
