@@ -35,6 +35,12 @@ const char* roleName (Role);   // for people
 
 struct Resonance { float hz = 0, excessDb = 0, persistence = 0; };
 
+// How much a part matters in this song (Sugar 0.3), separate from what the part is
+enum class Priority { Unknown, Foreground, Supporting, Foundation, Atmospheric };
+const char* priorityId (Priority);
+const char* priorityName (Priority);   // for people
+Priority priorityFromId (const juce::String&);
+
 struct Measure
 {
     float peakDb = -150, rmsDb = -150;          // sample peak, RMS over the active parts
@@ -99,6 +105,11 @@ struct TrackAnalysis
                     std::vector<std::pair<juce::String, float>> params; };
     std::vector<FxInfo> fx;                     // every insert, with its settings (built-in effects)
     juce::StringArray warnings;                 // missing files, ...
+
+    // ---- Sugar 0.3 ----
+    Priority priority = Priority::Unknown;      // foreground / supporting / rhythmic foundation / atmosphere
+    juce::StringArray priorityReasons;
+    bool prioritySetByUser = false;
 };
 
 // Things only the whole session can tell: who covers whom
@@ -148,6 +159,10 @@ void identifyRoles (SessionAnalysis&);
 // The person's corrections: track id -> role. Applied after identification; the cross-track measurements
 // (masking, kick/bass, vocal clarity) are worked out again from the stored frames, without listening again.
 void applyRoleOverrides (SessionAnalysis&, const std::map<int, Role>&);
+// Sugar 0.3: what each part is in the song, from its role and how it sounds (called by identifyRoles and
+// applyRoleOverrides); the person's own choices win.
+void assignPriorities (SessionAnalysis&);
+void applyPriorityOverrides (SessionAnalysis&, const std::map<int, Priority>&);
 void relate (SessionAnalysis&);
 
 }

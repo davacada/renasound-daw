@@ -1443,6 +1443,7 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
             const double ratio = data->sampleRate / sampleRate;
             const int fadeLen = (int) (0.003 * sampleRate);
             const int clipLenSamples = (int) (c->lengthSeconds * sampleRate);
+            const float clipGain = c->gainDb == 0.0f ? 1.0f : juce::Decibels::decibelsToGain (c->gainDb);
 
             const int i0 = juce::jmax (0, (int) std::ceil ((cs - startSec) * sampleRate));
             const int i1 = juce::jmin (numSamples, (int) std::ceil ((ce - startSec) * sampleRate));
@@ -1457,9 +1458,9 @@ void AudioEngine::renderTrack (Track& t, double startSec, int numSamples, bool t
 
                 // tiny fades at the clip edges avoid clicks
                 const int posInClip = (int) (tInClip * sampleRate);
-                float g = 1.0f;
-                if (posInClip < fadeLen) g = (float) posInClip / (float) fadeLen;
-                else if (clipLenSamples - posInClip < fadeLen) g = (float) (clipLenSamples - posInClip) / (float) fadeLen;
+                float g = clipGain;
+                if (posInClip < fadeLen) g *= (float) posInClip / (float) fadeLen;
+                else if (clipLenSamples - posInClip < fadeLen) g *= (float) (clipLenSamples - posInClip) / (float) fadeLen;
                 // longer fades / crossfades set on the clip (equal-power curves)
                 if (c->fadeInSeconds > 0 && tInClip < c->fadeInSeconds)
                     g *= (float) std::sin (juce::MathConstants<double>::halfPi * tInClip / c->fadeInSeconds);

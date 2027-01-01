@@ -646,6 +646,7 @@ bool analyse (AudioEngine& engine, Project& project, SessionAnalysis& out, const
         if (std::abs (a.pre.dcOffsetDb) < 150.0f && a.pre.dcOffsetDb > -50.0f) out.warnings.add (a.name + ": DC offset (" + juce::String (a.pre.dcOffsetDb, 1) + " dBFS)");
     }
     identifyRoles (out);
+    assignPriorities (out);
     relate (out);
     return true;
 }
@@ -801,7 +802,73 @@ void applyRoleOverrides (SessionAnalysis& s, const std::map<int, Role>& override
             t.role = t.autoRole; t.roleConfidence = t.autoConfidence; t.roleReasons = t.autoReasons; t.roleSetByUser = false;
         }
     }
+    assignPriorities (s);
     relate (s);
+}
+
+// -----------------------------------------------------------------------------
+//  Sugar 0.3: what each part is in the song. From the role and a few measurements; a starting point the
+//  direction and the person can change (a track the person set keeps what they said).
+// -----------------------------------------------------------------------------
+void assignPriorities (SessionAnalysis& s)
+{
+    auto playing = [] (const TrackAnalysis& t) { return ! t.isSubmix && ! t.mute && t.pre.active >= 0.01f && t.pre.loudness > -70.0f; };
+    bool vocal = false, lead = false;
+    const TrackAnalysis* loudestHarmonic = nullptr;
+    for (auto& t : s.tracks)
+    {
+        if (! playing (t)) continue;
+        vocal = vocal || t.role == Role::LeadVocal;
+        lead = lead || t.role == Role::Lead;
+    }
+    auto padLike = [] (const TrackAnalysis& t) { return t.pre.transientDb < 4.0f && t.pre.onsetsPerSecond < 1.5f && t.pre.active > 0.4f; };
+    for (auto& t : s.tracks)
+        if (playing (t) && t.role == Role::Harmonic && ! padLike (t) && (loudestHarmonic == nullptr || t.pre.loudness + 20 * std::log10 (juce::jmax (1.0e-4f, t.volume)) > loudestHarmonic->pre.loudness + 20 * std::log10 (juce::jmax (1.0e-4f, loudestHarmonic->volume))))
+            loudestHarmonic = &t;
+
+    for (auto& t : s.tracks)
+    {
+        if (t.prioritySetByUser) continue;
+        auto& why = t.priorityReasons;
+        why.clear();
+        Priority p = Priority::Supporting;
+        switch (t.role)
+        {
+            case Role::LeadVocal:    p = Priority::Foreground; why.add ("the lead vocal carries the song"); break;
+            case Role::BackingVocal: p = Priority::Supporting; why.add ("backing vocals support the lead"); break;
+            case Role::Kick: case Role::Snare: case Role::Drums: case Role::Bass:
+                p = Priority::Foundation; why.add (juce::String (roleName (t.role)) + ": part of the groove"); break;
+            case Role::HiHat: case Role::Percussion:
+                if (t.pre.onsetsPerSecond >= 2.0f && t.pre.transientDb >= 6.0f)
+                { p = Priority::Foundation; why.add ("hits " + juce::String (t.pre.onsetsPerSecond, 1) + " times a second with clear attacks: drives the groove"); }
+                else { p = Priority::Supporting; why.add ("occasional or soft hits: colour on top of the groove"); }
+                break;
+            case Role::Lead:
+                if (vocal) { p = Priority::Supporting; why.add ("a lead instrument next to a lead vocal: answers it"); }
+                else { p = Priority::Foreground; why.add ("the lead instrument, and no lead vocal"); }
+                break;
+            case Role::Harmonic:
+                if (padLike (t)) { p = Priority::Atmospheric; why.add ("sustained and soft-edged (attacks " + juce::String (t.pre.transientDb, 1) + " dB, " + juce::String (t.pre.onsetsPerSecond, 1) + " notes/s): pad-like"); }
+                else if (! vocal && ! lead && &t == loudestHarmonic) { p = Priority::Foreground; why.add ("the loudest melodic part, and no vocal or lead instrument"); }
+                else { p = Priority::Supporting; why.add ("chords / accompaniment"); }
+                break;
+            case Role::Fx:           p = Priority::Atmospheric; why.add ("effects and ear candy"); break;
+            default:                 p = Priority::Supporting; why.add ("not sure what it is"); break;
+        }
+        t.priority = p;
+    }
+}
+
+void applyPriorityOverrides (SessionAnalysis& s, const std::map<int, Priority>& overrides)
+{
+    for (auto& t : s.tracks) t.prioritySetByUser = false;
+    assignPriorities (s);
+    for (auto& t : s.tracks)
+        if (auto it = overrides.find (t.id); it != overrides.end() && it->second != Priority::Unknown)
+        {
+            t.priority = it->second; t.prioritySetByUser = true;
+            t.priorityReasons.clear(); t.priorityReasons.add ("set by you");
+        }
 }
 
 // -----------------------------------------------------------------------------
@@ -1097,6 +1164,9 @@ juce::var SessionAnalysis::toVar() const
         id->setProperty ("confidence", r3 (t.roleConfidence));
         id->setProperty ("reasons", juce::var (t.roleReasons));
         id->setProperty ("setByUser", t.roleSetByUser);
+        id->setProperty ("priority", priorityId (t.priority));
+        id->setProperty ("priorityReasons", juce::var (t.priorityReasons));
+        id->setProperty ("prioritySetByUser", t.prioritySetByUser);
         o->setProperty ("identification", juce::var (id));
         if (! t.warnings.isEmpty()) o->setProperty ("warnings", juce::var (t.warnings));
         list.add (juce::var (o));

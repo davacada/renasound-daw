@@ -1,6 +1,7 @@
 #pragma once
 #include "SugarProvider.h"
 #include "SugarGenre.h"
+#include "SugarIntent.h"
 
 // =============================================================================
 //  sugar. — shared parts of the local engine (Clean, Mix, Master, evaluation)
@@ -43,6 +44,7 @@ struct T
 {
     int id = 0; juce::String name, kind, instrument;
     Role role = Role::Unknown; float conf = 0; bool setByUser = false;
+    Priority prio = Priority::Unknown;
     float L = -150; float vol = 1, pan = 0; bool volAuto = false, panAuto = false, mute = false, solo = false, isSubmix = false;
     int submixId = 0;
     juce::StringArray automatedOther;
@@ -70,16 +72,7 @@ struct S
 
 bool parse (const juce::var& analysis, S& out, juce::String& error);
 
-// The creative direction, read as simple instructions (SugarBalance.cpp)
-struct Direction
-{
-    std::map<Role, float> roleDb;          // louder / quieter by kind of part
-    std::map<juce::String, float> nameDb;  // by track name (lower case)
-    juce::StringArray keep;                // leave these alone (role ids or names)
-    float space = 0, warmth = 0, punch = 0;
-    juce::StringArray heard;
-};
-Direction readDirection (const juce::String& text, const juce::StringArray& trackNames);
+
 
 // What the person asked for, read once
 struct Knobs
@@ -95,13 +88,27 @@ struct Knobs
     juce::String targetPreset;
     int iterations = 3;
     bool inFull = false;                                   // a stage of Full Sugar (Balance already set levels and pans)
-    juce::StringArray keep;                                // names / role ids the direction says to leave alone
-    std::map<Role, float> roleDb; std::map<juce::String, float> nameDb;
+    MixIntent intent;                                      // the direction, read into rules (SugarIntent.h)
+    std::map<int, Priority> prio;                          // per track: the analysis, then the person (PARTS), then the direction
     float punch = 0;
-    juce::StringArray heard;
-    bool kept (const T& t) const { return keep.contains (t.name.toLowerCase().trim()) || keep.contains (roleId (t.role)); }
+    juce::StringArray heard;                               // intent.describe()
+    bool kept (const T& t) const { return intent.excluded (t.role, t.name); }
+    bool may (const T& t, Proc p) const { return intent.allows (t.role, t.name, p); }
+    bool wants (const T& t, RuleKind k) const { return intent.has (k, t.role, t.name); }
+    float wishDb (const T& t) const { return intent.levelDb (t.role, t.name); }
+    Priority priorityOf (const T& t) const { auto it = prio.find (t.id); return it != prio.end() ? it->second : t.prio; }
 };
 Knobs readKnobs (const juce::var& settings, const juce::var& analysis, const S&);
+
+// ---- Sugar 0.3: where a part usually sits, and how far off is fine ----
+// LU against the lead vocal (0) for this kind of part, moved by what it is in the song
+float usualOffset (Role, Priority, const Genre*);
+// half the width of the window a part may sit in without a fader move
+inline float windowHalf (Priority p, float intensity) { return (p == Priority::Foreground ? 1.0f : 1.5f) + (1.0f - intensity) * 1.0f; }
+// The part the levels are measured against: the lead vocal, else the loudest kick / drums, else the loudest part
+const T* levelAnchor (const S&);
+// How many dB the part would have to move to get back inside its window (0 = inside), against the anchor
+float levelGap (const S&, const Knobs&, const T&);
 
 // Collects the EQ moves for one track into as few processors as possible: the free bands of a Dynamic EQ the
 // track already has (built-in, switched on) are used first; whatever is left goes into one new Dynamic EQ.

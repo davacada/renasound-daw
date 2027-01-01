@@ -5,6 +5,7 @@
 #include "../Effects.h"
 #include "SugarEvaluate.h"
 #include "SugarGenre.h"
+#include "SugarIntent.h"
 
 // =============================================================================
 //  sugar. — the window
@@ -335,7 +336,7 @@ public:
         direction.setColour (juce::TextEditor::focusedOutlineColourId, col::pink.withAlpha (0.6f));
         direction.setColour (juce::TextEditor::textColourId, col::text);
         direction.setIndents (10, 8);
-        direction.onTextChange = [this] { heard = describeDirection (direction.getText()); repaint(); };
+        direction.onTextChange = [this] { readDirectionNow(); };
         addAndMakeVisible (direction);
 
         addSugar.onClick = [this] { if (job != nullptr) cancel(); else startJob (SugarJob::Run); };
@@ -436,10 +437,13 @@ public:
             g.setFont (face (11.0f)); g.setColour (col::textDim);
             g.drawText (juce::String (juce::roundToInt (s->getValue() * 100)) + "%", juce::Rectangle<float> (b.getX(), b.getBottom() + 18, b.getWidth(), 14), juce::Justification::centred);
         }
-        if (! heard.isEmpty())
+        if (! heard.isEmpty() || ! unheard.isEmpty())
         {
+            // what Sugar will do with the direction, before it does anything (the whole list is in the tooltip)
             g.setFont (face (11.5f)); g.setColour (col::mint.withAlpha (0.85f));
-            g.drawText ("Heard: " + heard.joinIntoString (", "), direction.getBounds().toFloat().translated (0, (float) direction.getHeight() + 2).withHeight (16), juce::Justification::centredLeft);
+            auto line = "Understood: " + (heard.isEmpty() ? juce::String ("nothing it can act on") : heard.joinIntoString ("; "));
+            if (! unheard.isEmpty()) line << juce::String (juce::CharPointer_UTF8 ("   \xc2\xb7   not used: ")) << unheard.joinIntoString (", ");
+            g.drawFittedText (line, direction.getBounds().translated (0, direction.getHeight() + 2).withHeight (16), juce::Justification::centredLeft, 1, 1.0f);
         }
 
         // ---- the review area ----
@@ -641,7 +645,24 @@ private:
     juce::Rectangle<int> screenArea, modeArea, reviewArea, contentArea, tickedArea;
     bool expanded = false;
     float phase = 0;
-    juce::StringArray heard;
+    juce::StringArray heard, unheard;
+    MixIntent intentNow;
+    std::map<int, Priority> priorityOverrides; // the person's say on what each part is in the song
+
+    void readDirectionNow()
+    {
+        juce::StringArray names; for (auto& t : analysed.tracks) names.add (t.name);
+        intentNow = readMixIntent (direction.getText(), names);
+        const auto& i = intentNow;
+        heard = i.describe(); unheard = i.unknown;
+        juce::String tip;
+        if (heard.isEmpty()) tip = "Sugar found nothing it can act on in the direction.";
+        else tip = "How Sugar reads the direction (keywords and phrases, not full sentences):\n- " + heard.joinIntoString ("\n- ");
+        if (! unheard.isEmpty()) tip << "\nNot used: " << unheard.joinIntoString (", ");
+        direction.setTooltip (tip);
+        parts.repaint();
+        repaint();
+    }
 
     std::unique_ptr<SugarJob> job;
     SessionAnalysis analysed;                 // the latest listening (roles, the "before" curve)
@@ -677,14 +698,24 @@ private:
             if (row < 0 || row >= getNumRows()) return;
             const auto& t = p.analysed.tracks[(size_t) row];
             const bool user = p.overrides.count (t.id) > 0;
+            const bool userPrio = t.prioritySetByUser;
+            const int c1 = w * 28 / 100, c2 = w * 20 / 100, c3 = w * 17 / 100;
             g.setFont (face (13.0f, true)); g.setColour (t.mute ? col::textDim : col::text);
-            g.drawText (t.name + (t.mute ? "  (muted)" : t.isSubmix ? "  (submix)" : ""), 12, 0, w / 3, h, juce::Justification::centredLeft);
+            g.drawText (t.name + (t.mute ? "  (muted)" : t.isSubmix ? "  (submix)" : ""), 12, 0, c1 - 12, h, juce::Justification::centredLeft);
             g.setColour (user ? col::mint : col::pink);
-            g.drawText (juce::String (roleName (t.role)) + (user ? "  (yours)" : ""), w / 3, 0, w / 4, h, juce::Justification::centredLeft);
+            g.drawText (juce::String (roleName (t.role)) + (user ? "  (yours)" : ""), c1, 0, c2, h, juce::Justification::centredLeft);
+            const auto said = userPrio ? Priority::Unknown : p.intentNow.priorityFor (t.role, t.name);   // the direction's say, when the person hasn't set one here
+            if (! t.isSubmix && t.pre.active >= 0.01f)
+            {
+                g.setColour (userPrio || said != Priority::Unknown ? col::mint : col::rose);
+                g.drawText (juce::String (priorityName (said != Priority::Unknown ? said : t.priority)).toUpperCase() + (said != Priority::Unknown ? "  (direction)" : userPrio ? "  (yours)" : ""),
+                            c1 + c2, 0, c3 + 40, h, juce::Justification::centredLeft);
+            }
             g.setFont (face (11.0f)); g.setColour (col::textDim);
             juce::StringArray why; for (auto& r : t.roleReasons) if (! r.startsWith ("clip:")) why.add (r);
-            g.drawText (user ? juce::String ("set by you") : juce::String (juce::roundToInt (t.roleConfidence * 100)) + "% sure: " + why.joinIntoString ("; "),
-                        w / 3 + w / 4, 0, w - (w / 3 + w / 4) - 8, h, juce::Justification::centredLeft);
+            auto text = user ? juce::String ("set by you") : juce::String (juce::roundToInt (t.roleConfidence * 100)) + "% sure: " + why.joinIntoString ("; ");
+            if (! t.isSubmix && ! t.priorityReasons.isEmpty()) text << juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) << t.priorityReasons.joinIntoString ("; ");
+            g.drawText (text, c1 + c2 + c3 + 40, 0, w - (c1 + c2 + c3 + 40) - 8, h, juce::Justification::centredLeft);
             g.setColour (juce::Colours::white.withAlpha (0.05f)); g.drawHorizontalLine (h - 1, 8, (float) w - 8);
         }
         void listBoxItemClicked (int row, const juce::MouseEvent&) override
@@ -699,10 +730,28 @@ private:
             for (auto r : all) m.addItem (k++, juce::String (roleName (r)).substring (0, 1).toUpperCase() + juce::String (roleName (r)).substring (1), true, p.analysed.tracks[(size_t) row].role == r);
             m.addSeparator();
             m.addItem (100, "Let Sugar decide", p.overrides.count (id) > 0);
+            // Sugar 0.3: what the part is in the song, separate from what it is
+            juce::PopupMenu pm;
+            pm.setLookAndFeel (&p.look);
+            const Priority prios[] { Priority::Foreground, Priority::Supporting, Priority::Foundation, Priority::Atmospheric };
+            const auto cur = p.analysed.tracks[(size_t) row].priority;
+            int q = 201;
+            for (auto pr : prios) { auto n = juce::String (priorityName (pr)); pm.addItem (q++, n.substring (0, 1).toUpperCase() + n.substring (1), true, cur == pr); }
+            pm.addSeparator();
+            pm.addItem (200, "Let Sugar decide", p.priorityOverrides.count (id) > 0);
+            m.addSeparator();
+            m.addSubMenu ("In the song: " + juce::String (priorityName (cur)), pm);
             juce::Component::SafePointer<SugarPanel> safe (&p);
-            m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, id, all] (int choice)
+            m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, id, all, prios] (int choice)
             {
                 if (safe == nullptr || choice == 0) return;
+                if (choice >= 200)
+                {
+                    if (choice == 200) safe->priorityOverrides.erase (id);
+                    else safe->priorityOverrides[id] = prios[choice - 201];
+                    safe->rolesChanged();
+                    return;
+                }
                 if (choice == 100) safe->overrides.erase (id);
                 else safe->overrides[id] = all[choice - 1];
                 safe->rolesChanged();
@@ -715,8 +764,10 @@ private:
     {
         // corrections take effect at once in the list (and in the next proposal); no listening again
         applyRoleOverrides (analysed, overrides);
+        applyPriorityOverrides (analysed, priorityOverrides);
         parts.updateContent(); parts.repaint();
-        status = overrides.empty() ? juce::String ("Parts as Sugar heard them") : juce::String ((int) overrides.size()) + " part" + (overrides.size() == 1 ? "" : "s") + " corrected  -  used by every mode";
+        const int n = (int) (overrides.size() + priorityOverrides.size());
+        status = n == 0 ? juce::String ("Parts as Sugar heard them") : juce::String (n) + " correction" + (n == 1 ? "" : "s") + "  -  used by every mode";
         statusColour = col::mint;
         refresh();
     }
@@ -778,6 +829,7 @@ private:
         const float ceilings[] { -1.0f, -2.0f, -0.5f, -0.3f };
         s.ceilingDbtp = ceilings[juce::jlimit (0, 3, ceilingBox.getSelectedId() - 1)];
         s.iterations = juce::jlimit (1, 5, roundsBox.getSelectedId());
+        for (auto& [id, pr] : priorityOverrides) s.priorities[id] = priorityId (pr);
         return s;
     }
 
@@ -845,6 +897,9 @@ private:
         {
             analysed = res.before;
             for (auto it = overrides.begin(); it != overrides.end();) it = analysed.find (it->first) == nullptr ? overrides.erase (it) : std::next (it);
+            for (auto it = priorityOverrides.begin(); it != priorityOverrides.end();) it = analysed.find (it->first) == nullptr ? priorityOverrides.erase (it) : std::next (it);
+            applyPriorityOverrides (analysed, priorityOverrides);
+            readDirectionNow();
             parts.updateContent();
             curveFrom (analysed.master, measured); haveMeasured = true; haveAfter = false;
             tab = 1;
@@ -865,6 +920,7 @@ private:
         else
         {
             analysed = res.before;
+            applyPriorityOverrides (analysed, priorityOverrides);
             parts.updateContent();
             basedOn = res.before.fingerprint;
             // the project may have changed while Sugar worked: check the proposal against it as it is now

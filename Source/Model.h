@@ -175,6 +175,7 @@ struct Clip
     double offsetSeconds = 0;   // trimmed from the start of the file
     double lengthSeconds = 0;
     double fadeInSeconds = 0, fadeOutSeconds = 0;   // e.g. crossfades between overlapping clips
+    float gainDb = 0;           // the clip's own level (the Editor's Clip box), before the track's effects
 
     // Pitch editing (audio clips)
     PitchEdit pitch;

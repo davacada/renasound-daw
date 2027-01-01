@@ -310,6 +310,38 @@ ScoreView::ScoreView (AppContext& c) : ctx (c)
     dottedButton.setColour (juce::TextButton::buttonOnColourId, theme::accent.withAlpha (0.6f));
     dottedButton.setTooltip ("Dotted: half as long again");
 
+    // top bar: Notes / Score, like the piano roll
+    pianoRollButton.setButtonText ("Notes");
+    pianoRollButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    addAndMakeVisible (scoreOnButton);
+    scoreOnButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    scoreOnButton.setToggleState (true, juce::dontSendNotification);
+    scoreOnButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+    scoreOnButton.setColour (juce::TextButton::textColourOnId, theme::inkOn (theme::accent));
+
+    // the side panel
+    auto& note = inspector.add ("Adding notes");
+    inspector.addRow (note, { { &lengthButtons[0], 0 }, { &lengthButtons[1], 0 }, { &lengthButtons[2], 0 }, { &lengthButtons[3], 0 }, { &lengthButtons[4], 0 } });
+    inspector.addRow (note, { { &dottedButton, 0 } });
+    auto& marks = inspector.add ("Marks");
+    inspector.addRow (marks, { { &staccatoButton, 0 }, { &accentButton, 0 }, { &slurButton, 0 } });
+    auto& sc = inspector.add ("Score");
+    inspector.addRow (sc, { { &rhythm, 0 } }, "Rhythm");
+    inspector.addRow (sc, { { &swing, 0 } }, "Swing");
+    inspector.addRow (sc, { { &clef, 0 } }, "Clef");
+    inspector.addRow (sc, { { &key, 0 } }, "Key");
+    inspector.addRow (sc, { { &transpose, 0 } }, "Written");
+    inspector.addRow (sc, { { &showButton, 0 } });
+    auto& print = inspector.add ("Print");
+    inspector.addRow (print, { { &printButton, 0 } });
+    auto& tips = inspector.add ("How to");
+    inspector.addRow (tips, { { &hint, 0 } }, {}, 64);
+    hint.setJustificationType (juce::Justification::topLeft);
+    hint.setMinimumHorizontalScale (1.0f);
+    addAndMakeVisible (sidePanel);
+    addAndMakeVisible (inspectorToggle);
+    inspectorToggle.onClick = [this] { resized(); };
+
     ctx.project.addChangeListener (this);
     setWantsKeyboardFocus (true);
     setTool (Tool::Select);
@@ -425,30 +457,20 @@ void ScoreView::rebuild()
 void ScoreView::resized()
 {
     auto r = getLocalBounds();
-    auto bar = r.removeFromTop (34).reduced (8, 4);
-    pianoRollButton.setBounds (bar.removeFromLeft (90));
-    bar.removeFromLeft (10);
-    printButton.setBounds (bar.removeFromRight (120)); bar.removeFromRight (8);
-    transpose.setBounds (bar.removeFromRight (180));  bar.removeFromRight (6);
-    key.setBounds (bar.removeFromRight (165));        bar.removeFromRight (6);
-    clef.setBounds (bar.removeFromRight (135));       bar.removeFromRight (6);
-    rhythm.setBounds (bar.removeFromRight (115));     bar.removeFromRight (6);
+    // top bar (Editor layout B): the part | tools | Notes / Score | side panel
+    auto bar = r.removeFromTop (36).reduced (8, 5);
+    inspectorToggle.setBounds (bar.removeFromRight (30).withSizeKeepingCentre (30, 24)); bar.removeFromRight (10);
+    scoreOnButton.setBounds (bar.removeFromRight (64));
+    pianoRollButton.setBounds (bar.removeFromRight (64)); bar.removeFromRight (14);
+    chordsTool.setBounds (bar.removeFromRight (66)); bar.removeFromRight (4);
+    lyricsTool.setBounds (bar.removeFromRight (64)); bar.removeFromRight (4);
+    addTool.setBounds (bar.removeFromRight (86)); bar.removeFromRight (4);
+    selectTool.setBounds (bar.removeFromRight (70)); bar.removeFromRight (10);
     title.setBounds (bar);
 
-    auto tools = r.removeFromTop (30).reduced (8, 3);
-    selectTool.setBounds (tools.removeFromLeft (64)); tools.removeFromLeft (4);
-    addTool.setBounds (tools.removeFromLeft (80)); tools.removeFromLeft (2);
-    for (auto& b : lengthButtons) { b.setBounds (tools.removeFromLeft (40)); tools.removeFromLeft (2); }
-    dottedButton.setBounds (tools.removeFromLeft (56)); tools.removeFromLeft (4);
-    lyricsTool.setBounds (tools.removeFromLeft (58)); tools.removeFromLeft (2);
-    chordsTool.setBounds (tools.removeFromLeft (60)); tools.removeFromLeft (10);
-    staccatoButton.setBounds (tools.removeFromLeft (68)); tools.removeFromLeft (2);
-    accentButton.setBounds (tools.removeFromLeft (58)); tools.removeFromLeft (2);
-    slurButton.setBounds (tools.removeFromLeft (44)); tools.removeFromLeft (10);
-    showButton.setBounds (tools.removeFromRight (70)); tools.removeFromRight (6);
-    swing.setBounds (tools.removeFromRight (150)); tools.removeFromRight (8);
-    hint.setBounds (tools);
-
+    const bool side = inspectorToggle.getToggleState() && getWidth() > 700;
+    sidePanel.setVisible (side);
+    if (side) sidePanel.setBounds (r.removeFromRight (EditorInspector::preferredWidth));
     viewport.setBounds (r);
     dirty = true;
 }

@@ -6,6 +6,15 @@ A Mixcraft-style music DAW for **macOS and Windows**, written in C++ with JUCE.
 
 ![RENASOUND](docs/screenshot.png)
 
+## What's new in 0.50: a tidier Editor, and Sugar reads your direction
+
+- **The Editor, reorganised.** The piano roll, the audio (pitch) editor and the score now share one layout: the clip, the tools, the grid and Notes / Score along the top; every setting in a side panel of boxes you open and close (hide the whole panel with the button at the top right).
+- **Audio clips:** the amber Selection box (Silence, Remove) shows only while part of the clip is selected; Pitch; and Clip (Warp, Noise reduction, Quantize audio, Render to new clip) with a new **clip Gain**, saved with the project.
+- **MIDI clips:** Sound; Notes with new **Velocity** (louder, softer, even, humanise, set) and **Transpose** menus; and **Selected notes**, with their pitch and one velocity slider for all of them.
+- **Sugar 0.3, first stage.** The creative direction is read into rules, and the window shows what it understood (and which words it didn't use) before anything runs. "Keep the kick punchy" now looks after the kick's punch instead of leaving the kick alone; "keep the vocal level", "keep the guitar's natural sound", "keep the reverb", "don't compress", "dry", "separate the kick and bass", "the piano is the star", "pads in the background" and Spanish phrases each mean what they say.
+- **What each part is in the song:** foreground, supporting, rhythmic foundation or atmosphere, shown and changeable in PARTS.
+- **Level before EQ:** parts sit in a window rather than on a target; a part that's lost because it's too quiet comes up on its fader before anything is cut around it, and the bass keeps the genre's distance to the kick instead of being thinned. On the Cumbia Sucia test (bass 7 dB down), Full Sugar brought it from 7.3 to 1.4 LU under the kick without cutting the bass.
+
 ## What's new in 0.49: Boom
 
 - **Boom** (effects > Utility): hear your song in a car, on a kitchen or clock radio, a phone, laptop, tablet, earbuds, studio headphones, a Bluetooth speaker, a club PA, a living-room TV, a bathroom, a big hall or through the wall. Each place shapes the range, stereo, limiter, strain and room the way those speakers typically do (approximations, not measurements of real models), with what to listen for there.

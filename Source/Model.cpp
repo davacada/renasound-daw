@@ -1016,6 +1016,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
                 ce->setAttribute ("offset", c->offsetSeconds);
                 ce->setAttribute ("length", c->lengthSeconds);
                 if (c->fadeInSeconds > 0)  ce->setAttribute ("fadeIn", c->fadeInSeconds);
+                if (c->gainDb != 0.0f)     ce->setAttribute ("gain", (double) c->gainDb);
                 if (c->fadeOutSeconds > 0) ce->setAttribute ("fadeOut", c->fadeOutSeconds);
                 if (c->pitch.active)
                 {
@@ -1274,6 +1275,7 @@ void Project::fromXml (const juce::XmlElement& root)
                 c->offsetSeconds = ce->getDoubleAttribute ("offset");
                 c->lengthSeconds = ce->getDoubleAttribute ("length", c->audio->getLengthSeconds());
                 c->fadeInSeconds = ce->getDoubleAttribute ("fadeIn");
+                c->gainDb = (float) juce::jlimit (-48.0, 24.0, ce->getDoubleAttribute ("gain", 0.0));
                 c->fadeOutSeconds = ce->getDoubleAttribute ("fadeOut");
                 if (auto* pe = ce->getChildByName ("PITCH"))
                 {

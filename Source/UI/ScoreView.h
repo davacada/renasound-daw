@@ -1,6 +1,7 @@
 #pragma once
 #include "AppContext.h"
 #include "../Score.h"
+#include "EditorInspector.h"
 
 namespace rs
 {
@@ -53,6 +54,10 @@ private:
     juce::TextButton selectTool { "Select" }, addTool { "Add notes" }, lyricsTool { "Lyrics" }, chordsTool { "Chords" };
     juce::TextButton staccatoButton { "Staccato" }, accentButton { "Accent" }, slurButton { "Slur" }, showButton { "Show..." };
     juce::TextButton lengthButtons[5], dottedButton { "dotted" };
+    juce::TextButton scoreOnButton { "Score" };
+    EditorSidePanel sidePanel;              // Editor layout B: note, marks, the score's settings, print
+    EditorInspector& inspector = sidePanel.inspector;
+    InspectorToggle inspectorToggle;
     Tool tool = Tool::Select;
     int addLength = 2;            // index into lengthButtons: whole, half, quarter, eighth, sixteenth
     bool dirty = true;

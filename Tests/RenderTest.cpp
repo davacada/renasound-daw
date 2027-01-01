@@ -30,12 +30,14 @@
 
 int lcsTests (int argc, char** argv);   // LcsTest.cpp
 int featureTests (int argc, char** argv);   // FeatureTest.cpp
+int sugarTests (int argc, char** argv);     // SugarTest.cpp
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     if (argc >= 2 && juce::String (argv[1]).startsWith ("--lcs")) return lcsTests (argc, argv);
     if (argc >= 2 && juce::String (argv[1]).startsWith ("--feat")) return featureTests (argc, argv);
+    if (argc >= 2 && juce::String (argv[1]).startsWith ("--sugar3")) return sugarTests (argc, argv);
     // RenderTest --drums out.wav : a groove on every kit, one after the other
     if (argc >= 3 && juce::String (argv[1]) == "--drums")
     {
@@ -1020,7 +1022,13 @@ int main (int argc, char** argv)
             std::cout << label << " " << juce::String (m.loudness, 2) << " LUFS, TP " << juce::String (m.truePeakDb, 2) << ", LRA " << juce::String (m.loudnessRange, 1)
                       << ", crest " << juce::String (m.crestDb, 1) << ", corr " << juce::String (m.correlation, 2) << ", mono " << juce::String (m.monoLossTotalDb, 2)
                       << (a.vocal.valid ? ", vocal " + juce::String (a.vocal.presenceToRestDb, 1) + " dB" : juce::String())
-                      << (a.kickBass.valid ? ", kick/bass " + juce::String (a.kickBass.overlap, 2) : juce::String()) << ", masking " << (int) a.masking.size() << "\n  bands";
+                      << (a.kickBass.valid ? ", kick/bass " + juce::String (a.kickBass.overlap, 2) : juce::String()) << ", masking " << (int) a.masking.size() << "\n";
+            if (a.kickBass.valid)
+                if (auto* k = a.find (a.kickBass.kickId)) if (auto* b = a.find (a.kickBass.bassId))
+                    std::cout << "  low end: kick " << juce::String (k->postLoudness, 1) << " LUFS, bass " << juce::String (b->postLoudness, 1) << " LUFS (bass - kick "
+                              << juce::String (b->postLoudness - k->postLoudness, 1) << " LU); at the kick's hits the bass is " << juce::String (a.kickBass.bassOverKickDb, 1)
+                              << " dB against it (median)\n";
+            std::cout << "  bands";
             for (int b = 0; b < rs::sugar::numBands; ++b) std::cout << " " << juce::String (m.bands[b], 1);
             std::cout << "\n";
         };

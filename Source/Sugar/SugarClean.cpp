@@ -53,6 +53,7 @@ Plan proposeClean (const S& s, const Knobs& k)
         int position = 0;
 
         // ---- steady background noise on a voice ----
+        const bool eqOk = k.may (t, Proc::CorrectiveEq), cutOk = k.may (t, Proc::Cut), dynOk = k.may (t, Proc::Dynamics);
         if (t.isVocal() && t.kind == "audio" && m.noiseConf >= 0.5f && m.snr > 0 && m.snr < 50.0f)
         {
             if (t.hasAny ({ "voiceclean", "noisegate" })) skipped.add (t.name + ": noise found, but a noise effect is already on it");
@@ -70,7 +71,7 @@ Plan proposeClean (const S& s, const Knobs& k)
         // ---- EQ: low end, mud, harshness, resonances ----
         EqBuilder eq (t, position);
         const float cut = roleLowCut (t);
-        if (! hasLowCut)
+        if (! hasLowCut && cutOk)
         {
             if (cut > 0 && m.lowEdge > 0 && m.lowEdge < 0.8f * cut)
                 eq.lowCut (cut, "1% of its energy sits below " + hzText (m.lowEdge) + ", under where a " + juce::String (roleName (t.role)) + " plays");
@@ -125,14 +126,15 @@ Plan proposeClean (const S& s, const Knobs& k)
                 b.why = "a resonance at " + hzText (r.hz) + " stands " + juce::String (r.excessDb, 1) + " dB out of its neighbourhood in " + juce::String (juce::roundToInt (r.persistence * 100)) + "% of the song";
                 eq.add (b);
             }
-        if (! eq.empty())
+        if (! eq.empty() && (! eqOk || ! cutOk)) skipped.add (t.name + ": EQ corrections found, but the direction says " + (eqOk ? "no cuts" : "no EQ") + " on it");
+        else if (! eq.empty())
         {
             if (eq.emit (plan, partName (t))) ++position;
             ++eqTracks;
         }
 
         // ---- sibilance ----
-        if (t.isVocal() && m.sib95 > -100.0f)
+        if (t.isVocal() && m.sib95 > -100.0f && eqOk)
         {
             const float limit = (t.role == Role::LeadVocal ? 3.0f : 1.0f) + (1.0f - k.intensity) * 2.0f;
             if (m.sib95 > limit)
@@ -150,7 +152,7 @@ Plan proposeClean (const S& s, const Knobs& k)
         }
 
         // ---- a level that jumps around (vocals, lead instruments) ----
-        if ((t.isVocal() || t.role == Role::Lead) && m.lra > 7.0f && m.p50 > -60.0f)
+        if ((t.isVocal() || t.role == Role::Lead) && m.lra > 7.0f && m.p50 > -60.0f && dynOk)
         {
             if (t.hasAny ({ "compressor", "buscomp", "multiband", "leveler" })) skipped.add (t.name + ": uneven level, but it's already compressed");
             else

@@ -32,6 +32,8 @@ struct Settings
     float customLufs = -14.0f;                              // the target when masterTarget is "custom"
     float ceilingDbtp = -1.0f;                              // true-peak ceiling for Master
     int iterations = 3;                                     // evaluation rounds (1..5)
+    // 0.3
+    std::map<int, juce::String> priorities;                 // track id -> priority id the person chose (PARTS)
     juce::var toVar() const;
 };
 

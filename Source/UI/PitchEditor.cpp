@@ -414,6 +414,35 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
         if (ctx.notify) ctx.notify (nid >= 0 ? juce::String (part ? "The selected part is" : "The clip is") + " on a new track below" : juce::String ("Couldn't render that"));
     };
     clearSelButton.onClick = [this] { selA = selB = -1; updateSelectionControls(); repaint(); };
+    clearSelButton.setButtonText ("Clear");
+    clearSelButton.setTooltip ("Forget the selected part");
+    newClipButton.setTooltip ("Copy the clip (or the selected part) onto a new track, with its edits");
+
+    quantizeButton.setTooltip ("Move the hits in this clip onto the grid");
+    quantizeButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        audioedit::quantizeMenu (ctx, { clip->id }, 0.25, [safe = juce::Component::SafePointer<PitchEditor> (this)] { if (safe != nullptr) safe->afterAudioEdit(); })
+            .showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&quantizeButton));
+    };
+    gainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    gainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 20);
+    gainSlider.setRange (-24.0, 12.0, 0.1);
+    gainSlider.setTextValueSuffix (" dB");
+    gainSlider.setDoubleClickReturnValue (true, 0.0);
+    gainSlider.setTooltip ("The clip's own level (double-click: 0 dB)");
+    gainSlider.onDragStart = [this] { ctx.project.beginEdit(); gainEditOpen = true; };
+    gainSlider.onDragEnd = [this] { gainEditOpen = false; ctx.project.changed(); };
+    gainSlider.onValueChange = [this]
+    {
+        if (clip == nullptr) return;
+        if (! gainEditOpen) ctx.project.beginEdit();
+        {
+            const juce::ScopedLock sl (ctx.project.lock);
+            clip->gainDb = (float) gainSlider.getValue();
+        }
+        if (! gainEditOpen) ctx.project.changed();
+    };
     updateSelectionControls();
 
     addAndMakeVisible (title);
@@ -491,6 +520,8 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
     };
 
     addAndMakeVisible (abButton);
+    addAndMakeVisible (inspectorToggle);
+    inspectorToggle.onClick = [this] { resized(); };
     abButton.setClickingTogglesState (true);
     abButton.setTooltip ("Hear the original (on) or your edits (off)");
     abButton.onClick = [this]
@@ -500,6 +531,26 @@ PitchEditor::PitchEditor (AppContext& c, PitchService& s) : ctx (c), service (s)
         clip->pitch.bypass = abButton.getToggleState();
         ctx.project.dirty = true;
     };
+
+    // ---- the side panel: what's selected, pitch, the clip ----
+    auto& sel = inspector.add ("Selection");
+    sel.highlight = true;
+    inspector.addRow (sel, { { &silenceButton, 0 }, { &removeButton, 0 }, { &clearSelButton, 64 } });
+    selSection = &sel;
+    auto& pitchSec = inspector.add ("Pitch");
+    inspector.addRow (pitchSec, { { &keyBox, 64 }, { &scaleBox, 0 } }, "Key");
+    inspector.addRow (pitchSec, { { &correct, 0 } }, "Correct");
+    inspector.addRow (pitchSec, { { &drift, 0 } }, "Drift");
+    inspector.addRow (pitchSec, { { &snapButton, 0 }, { &resetButton, 70 } });
+    auto& clipSec = inspector.add ("Clip");
+    inspector.addRow (clipSec, { { &warpButton, 70 }, { &noiseButton, 0 } });
+    inspector.addRow (clipSec, { { &quantizeButton, 0 } });
+    inspector.addRow (clipSec, { { &gainSlider, 0 } }, "Gain");
+    inspector.addRow (clipSec, { { &newClipButton, 0 } });
+    addAndMakeVisible (sidePanel);
+    selLabel.setVisible (false);
+    correctLabel.setVisible (false);
+    driftLabel.setVisible (false);
 
     scrollY = (int) ((127.5f - 66.0f) * (float) noteH);
     service.addChangeListener (this);
@@ -583,7 +634,7 @@ void PitchEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 void PitchEditor::refreshControls()
 {
     const bool ready = clip != nullptr && clip->pitch.active;
-    title.setText (clip != nullptr ? (track != nullptr ? track->name + "  /  " : juce::String()) + clip->name + "  -  pitch"
+    title.setText (clip != nullptr ? (track != nullptr ? track->name + "  /  " : juce::String()) + clip->name
                                    : juce::String ("Pitch editor"), juce::dontSendNotification);
     for (juce::Component* comp : { (juce::Component*) &keyBox, (juce::Component*) &scaleBox, (juce::Component*) &correct, (juce::Component*) &drift,
                                    (juce::Component*) &snapButton, (juce::Component*) &resetButton, (juce::Component*) &abButton })
@@ -639,29 +690,18 @@ void PitchEditor::resized()
 {
     auto r = getLocalBounds();
     auto bar = r.removeFromTop (toolbarH).reduced (8, 7);
-    {
-        auto row = r.removeFromTop (editBarH).reduced (8, 4);
-        warpButton.setBounds (row.removeFromLeft (70));         row.removeFromLeft (6);
-        noiseButton.setBounds (row.removeFromLeft (130));       row.removeFromLeft (18);
-        selLabel.setBounds (row.removeFromLeft (250));          row.removeFromLeft (6);
-        silenceButton.setBounds (row.removeFromLeft (76));      row.removeFromLeft (6);
-        removeButton.setBounds (row.removeFromLeft (76));       row.removeFromLeft (6);
-        newClipButton.setBounds (row.removeFromLeft (150));     row.removeFromLeft (6);
-        clearSelButton.setBounds (row.removeFromLeft (120));
-    }
+    // top bar (Editor layout B): the clip and what Sugar's pitch tracking is doing | A/B | side panel
     playClip.setBounds (bar.removeFromLeft (34));
     bar.removeFromLeft (8);
-    abButton.setBounds (bar.removeFromRight (52));     bar.removeFromRight (6);
-    resetButton.setBounds (bar.removeFromRight (60));  bar.removeFromRight (6);
-    snapButton.setBounds (bar.removeFromRight (110));  bar.removeFromRight (10);
-    drift.setBounds (bar.removeFromRight (150));
-    driftLabel.setBounds (bar.removeFromRight (48));   bar.removeFromRight (6);
-    correct.setBounds (bar.removeFromRight (150));
-    correctLabel.setBounds (bar.removeFromRight (48)); bar.removeFromRight (8);
-    scaleBox.setBounds (bar.removeFromRight (100));    bar.removeFromRight (4);
-    keyBox.setBounds (bar.removeFromRight (58));       bar.removeFromRight (8);
-    status.setBounds (bar.removeFromRight (110));
+    inspectorToggle.setBounds (bar.removeFromRight (30).withSizeKeepingCentre (30, 24)); bar.removeFromRight (10);
+    abButton.setBounds (bar.removeFromRight (52)); bar.removeFromRight (10);
+    status.setBounds (bar.removeFromRight (150));
     title.setBounds (bar);
+
+    const bool side = inspectorToggle.getToggleState() && getWidth() > 700;
+    sidePanel.setVisible (side);
+    if (side) sidePanel.setBounds (r.removeFromRight (EditorInspector::preferredWidth));
+    contentArea = r;
 
     hScroll.setBounds (r.removeFromBottom (12).withTrimmedLeft (keysWidth).withTrimmedRight (12));
     r.removeFromBottom (waveH);
@@ -799,7 +839,7 @@ void PitchEditor::timerCallback()
 // =============================================================================
 juce::Rectangle<int> PitchEditor::waveArea() const
 {
-    return getLocalBounds().withTrimmedBottom (12).removeFromBottom (waveH).withTrimmedLeft (keysWidth).withTrimmedRight (12);
+    return contentArea.withTrimmedBottom (12).removeFromBottom (waveH).withTrimmedLeft (keysWidth).withTrimmedRight (12);
 }
 
 void PitchEditor::mouseMove (const juce::MouseEvent& e)
@@ -879,6 +919,15 @@ void PitchEditor::updateSelectionControls()
     noiseButton.setEnabled (audio);
     newClipButton.setEnabled (clip != nullptr);
     newClipButton.setButtonText (sel ? "Part to new clip" : "Render to new clip");
+    quantizeButton.setEnabled (audio);
+    gainSlider.setEnabled (clip != nullptr);
+    if (clip != nullptr && ! gainEditOpen) gainSlider.setValue (clip->gainDb, juce::dontSendNotification);
+    if (selSection != nullptr)
+    {
+        inspector.show (*selSection, sel);
+        auto fmt2 = [] (double sec) { return juce::String ((int) (sec / 60)) + ":" + juce::String (std::fmod (sec, 60.0), 1).paddedLeft ('0', 4); };
+        if (sel) inspector.setInfo (*selSection, fmt2 (selA - clip->offsetSeconds) + " - " + fmt2 (selB - clip->offsetSeconds));
+    }
     auto fmt = [] (double sec) { return juce::String ((int) (sec / 60)) + ":" + juce::String (std::fmod (sec, 60.0), 2).paddedLeft ('0', 5); };
     selLabel.setText (sel ? "Selected  " + fmt (selA - clip->offsetSeconds) + " - " + fmt (selB - clip->offsetSeconds)
                             + "  (" + juce::String (selB - selA, 2) + " s)"

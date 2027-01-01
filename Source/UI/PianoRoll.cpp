@@ -707,13 +707,13 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
     preset.setTooltip ("Instrument sound for this track");
 
     addAndMakeVisible (snapBox);
-    snapBox.addItem ("Grid 1/4", 1);
-    snapBox.addItem ("Grid 1/8", 2);
-    snapBox.addItem ("Grid 1/16", 3);
-    snapBox.addItem ("Grid 1/32", 4);
-    snapBox.addItem ("Grid 1/4 triplets", 5);
-    snapBox.addItem ("Grid 1/8 triplets", 6);
-    snapBox.addItem ("Grid 1/16 triplets", 7);
+    snapBox.addItem ("1/4", 1);
+    snapBox.addItem ("1/8", 2);
+    snapBox.addItem ("1/16", 3);
+    snapBox.addItem ("1/32", 4);
+    snapBox.addItem ("1/4 triplets", 5);
+    snapBox.addItem ("1/8 triplets", 6);
+    snapBox.addItem ("1/16 triplets", 7);
     snapBox.setSelectedId (3, juce::dontSendNotification);
     snapBox.onChange = [this]
     {
@@ -739,6 +739,18 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
     addAndMakeVisible (scoreButton);
     scoreButton.setTooltip ("Show this track as sheet music (and print it for other musicians)");
     scoreButton.onClick = [this] { if (onShowScore) onShowScore(); };
+    addAndMakeVisible (notesButton);
+    notesButton.setToggleState (true, juce::dontSendNotification);
+    notesButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+    notesButton.setColour (juce::TextButton::textColourOnId, theme::inkOn (theme::accent));
+    notesButton.setTooltip ("Edit the notes (piano roll)");
+    notesButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    scoreButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    addAndMakeVisible (gridLabel);
+    gridLabel.setText ("GRID", juce::dontSendNotification);
+    gridLabel.setFont (theme::font (10.5f, true));
+    gridLabel.setColour (juce::Label::textColourId, theme::textDim);
+    gridLabel.setJustificationType (juce::Justification::centredRight);
 
     addAndMakeVisible (clearNotes);
     clearNotes.onClick = [this]
@@ -751,6 +763,87 @@ PianoRoll::PianoRoll (AppContext& c) : ctx (c)
         }
         ctx.project.changed();
     };
+
+    // ---- the side panel ----
+    velocityButton.setTooltip ("Change how hard the selected notes are played (all notes if none are selected)");
+    velocityButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        juce::PopupMenu m;
+        m.addItem (1, "Louder (+10%)");
+        m.addItem (2, "Softer (-10%)");
+        m.addSeparator();
+        m.addItem (3, "All the same (the average)");
+        m.addItem (4, "Humanise a little");
+        m.addSeparator();
+        for (int v : { 40, 64, 90, 110, 127 }) m.addItem (100 + v, "Set to " + juce::String (v));
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&velocityButton), [this, safe = juce::Component::SafePointer<PianoRoll> (this)] (int r)
+        {
+            if (safe == nullptr || r == 0 || clip == nullptr) return;
+            float avg = 0; int n = 0;
+            auto targets = grid->selection;
+            if (targets.empty()) for (int i = 0; i < (int) clip->notes.size(); ++i) targets.push_back (i);
+            for (int i : targets) { avg += clip->notes[(size_t) i].velocity; ++n; }
+            avg = n > 0 ? avg / (float) n : 0.8f;
+            juce::Random rnd;
+            grid->changeSelected ([r, avg, &rnd] (MidiNote& x)
+            {
+                if (r == 1) x.velocity = juce::jlimit (0.02f, 1.0f, x.velocity * 1.1f);
+                else if (r == 2) x.velocity = juce::jlimit (0.02f, 1.0f, x.velocity * 0.9f);
+                else if (r == 3) x.velocity = avg;
+                else if (r == 4) x.velocity = juce::jlimit (0.02f, 1.0f, x.velocity + (rnd.nextFloat() - 0.5f) * 0.12f);
+                else if (r > 100) x.velocity = (float) (r - 100) / 127.0f;
+            });
+        });
+    };
+    transposeButton.setTooltip ("Move the selected notes up or down (all notes if none are selected)");
+    transposeButton.onClick = [this]
+    {
+        if (clip == nullptr) return;
+        juce::PopupMenu m;
+        m.addItem (1, "Up an octave");
+        m.addItem (2, "Up a semitone");
+        m.addItem (3, "Down a semitone");
+        m.addItem (4, "Down an octave");
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transposeButton), [this, safe = juce::Component::SafePointer<PianoRoll> (this)] (int r)
+        {
+            if (safe == nullptr || r == 0 || clip == nullptr) return;
+            const int semis[] { 0, 12, 1, -1, -12 };
+            grid->transpose (semis[r]);
+        });
+    };
+    selNoteLabel.setFont (theme::font (13.0f, true));
+    selVelocity.setSliderStyle (juce::Slider::LinearHorizontal);
+    selVelocity.setTextBoxStyle (juce::Slider::TextBoxRight, false, 36, 20);
+    selVelocity.setRange (1, 127, 1);
+    selVelocity.setTooltip ("Velocity of the selected notes");
+    selVelocity.onDragStart = [this] { ctx.project.beginEdit(); velocityEditOpen = true; };
+    selVelocity.onDragEnd = [this] { velocityEditOpen = false; ctx.project.changed(); };
+    selVelocity.onValueChange = [this]
+    {
+        if (clip == nullptr || grid->selection.empty()) return;
+        if (! velocityEditOpen) ctx.project.beginEdit();
+        {
+            const juce::ScopedLock sl (ctx.project.lock);
+            for (int i : grid->selection) if (i < (int) clip->notes.size()) clip->notes[(size_t) i].velocity = (float) selVelocity.getValue() / 127.0f;
+        }
+        grid->repaint();
+        if (! velocityEditOpen) ctx.project.changed();
+    };
+
+    auto& sound = inspector.add ("Sound");
+    inspector.addRow (sound, { { &preset, 0 } });
+    auto& notesSec = inspector.add ("Notes");
+    inspector.addRow (notesSec, { { &quantize, 0 }, { &velocityButton, 0 } });
+    inspector.addRow (notesSec, { { &transposeButton, 0 }, { &clearNotes, 0 } });
+    auto& sel = inspector.add ("Selected notes");
+    inspector.addRow (sel, { { &selNoteLabel, 0 } }, "Pitch");
+    inspector.addRow (sel, { { &selVelocity, 0 } }, "Velocity");
+    selSection = &sel;
+    inspector.show (sel, false);
+    addAndMakeVisible (sidePanel);
+    addAndMakeVisible (inspectorToggle);
+    inspectorToggle.onClick = [this] { resized(); };
 
     scrollY = (127 - 76) * noteHeight;   // start around C4-E5
     ctx.project.addChangeListener (this);
@@ -806,6 +899,8 @@ void PianoRoll::refreshHeader()
     }
     quantize.setEnabled (clip != nullptr);
     clearNotes.setEnabled (clip != nullptr);
+    velocityButton.setEnabled (clip != nullptr);
+    transposeButton.setEnabled (clip != nullptr);
 }
 
 void PianoRoll::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -819,18 +914,22 @@ void PianoRoll::resized()
 {
     auto r = getLocalBounds();
     auto bar = r.removeFromTop (toolbarHeight).reduced (8, 5);
+    // top bar (Editor layout B): the clip | tools | grid | Notes / Score | side panel
     playClip.setBounds (bar.removeFromLeft (36));
     bar.removeFromLeft (8);
-    selectTool.setBounds (bar.removeFromLeft (78));
-    editTool.setBounds (bar.removeFromLeft (64));
-    drawTool.setBounds (bar.removeFromLeft (70));
-    bar.removeFromLeft (14);
-    clearNotes.setBounds (bar.removeFromRight (64)); bar.removeFromRight (6);
-    scoreButton.setBounds (bar.removeFromRight (64)); bar.removeFromRight (6);
-    quantize.setBounds (bar.removeFromRight (80));   bar.removeFromRight (6);
-    snapBox.setBounds (bar.removeFromRight (100));   bar.removeFromRight (6);
-    preset.setBounds (bar.removeFromRight (140));    bar.removeFromRight (6);
+    inspectorToggle.setBounds (bar.removeFromRight (30).withSizeKeepingCentre (30, 24)); bar.removeFromRight (10);
+    scoreButton.setBounds (bar.removeFromRight (64));
+    notesButton.setBounds (bar.removeFromRight (64)); bar.removeFromRight (14);
+    snapBox.setBounds (bar.removeFromRight (110));   bar.removeFromRight (4);
+    gridLabel.setBounds (bar.removeFromRight (38));  bar.removeFromRight (10);
+    drawTool.setBounds (bar.removeFromRight (70));
+    editTool.setBounds (bar.removeFromRight (64));
+    selectTool.setBounds (bar.removeFromRight (78)); bar.removeFromRight (10);
     title.setBounds (bar);
+
+    const bool side = inspectorToggle.getToggleState() && getWidth() > 700;
+    sidePanel.setVisible (side);
+    if (side) sidePanel.setBounds (r.removeFromRight (EditorInspector::preferredWidth));
 
     hScroll.setBounds (r.removeFromBottom (12).withTrimmedLeft (keysWidth).withTrimmedRight (12));
     ruler.setBounds (r.removeFromTop (rulerHeight).withTrimmedLeft (keysWidth).withTrimmedRight (12));
@@ -960,10 +1059,32 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 void PianoRoll::timerCallback()
 {
     if (ctx.engine.isPlaying() && clip != nullptr) grid->repaint();
+    updateSelectedNote();
     playClip.setEnabled (clip != nullptr);
     const bool on = clip != nullptr && ctx.engine.getPlayingClipId() == clip->id;
     playClip.setToggleState (on, juce::dontSendNotification);
     playClip.setIcon (on ? IconButton::Icon::Stop : IconButton::Icon::Play);
+}
+
+void PianoRoll::updateSelectedNote()
+{
+    if (selSection == nullptr) return;
+    const bool any = clip != nullptr && ! grid->selection.empty();
+    inspector.show (*selSection, any);
+    if (! any || velocityEditOpen) return;
+    static const char* names[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    int lo = 127, hi = 0; float vel = 0; int n = 0;
+    for (int i : grid->selection)
+        if (i < (int) clip->notes.size())
+        {
+            auto& x = clip->notes[(size_t) i];
+            lo = juce::jmin (lo, x.pitch); hi = juce::jmax (hi, x.pitch); vel += x.velocity; ++n;
+        }
+    if (n == 0) return;
+    auto name = [] (int p) { return juce::String (names[p % 12]) + juce::String (p / 12 - 1); };
+    selNoteLabel.setText (lo == hi ? name (lo) : name (lo) + " - " + name (hi), juce::dontSendNotification);
+    inspector.setInfo (*selSection, n == 1 ? juce::String ("1 note") : juce::String (n) + " notes");
+    selVelocity.setValue (juce::roundToInt (vel / (float) n * 127.0f), juce::dontSendNotification);
 }
 
 } // namespace rs

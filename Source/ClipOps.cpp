@@ -518,10 +518,10 @@ int newClipFromRange (Project& p, int clipId, double from, double to)
     for (int i = 0; i < z - a; ++i)
     {
         const double t = (a + i) / sr;
-        float g = 1.0f;
+        float g = juce::Decibels::decibelsToGain (c->gainDb);
         if (c->fadeInSeconds > 0 && t < c->fadeInSeconds) g *= (float) std::sin (juce::MathConstants<double>::halfPi * t / c->fadeInSeconds);
         if (c->fadeOutSeconds > 0 && len - t < c->fadeOutSeconds) g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, len - t) / c->fadeOutSeconds);
-        if (g < 1.0f) for (int ch = 0; ch < 2; ++ch) part.setSample (ch, i, part.getSample (ch, i) * g);
+        if (g != 1.0f) for (int ch = 0; ch < 2; ++ch) part.setSample (ch, i, part.getSample (ch, i) * g);
     }
     const bool whole = a == 0 && z == n;
     const auto name = base (c->name) + (whole ? " (rendered)" : " (part)");
@@ -668,7 +668,7 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
                     const int k = (int) sp;
                     if (k < 0 || k + 1 >= src.getNumSamples()) continue;
                     const float frac = (float) (sp - k);
-                    float g = 1.0f;
+                    float g = juce::Decibels::decibelsToGain (c->gainDb);
                     if (c->fadeInSeconds > 0 && t < c->fadeInSeconds) g *= (float) std::sin (juce::MathConstants<double>::halfPi * t / c->fadeInSeconds);
                     if (c->fadeOutSeconds > 0 && c->lengthSeconds - t < c->fadeOutSeconds)
                         g *= (float) std::sin (juce::MathConstants<double>::halfPi * juce::jmax (0.0, c->lengthSeconds - t) / c->fadeOutSeconds);
@@ -683,6 +683,8 @@ std::vector<int> join (Project& p, const std::vector<int>& ids)
             joined->audio = file.existsAsFile() ? p.audioCache.load (file) : nullptr;
             if (joined->audio == nullptr) continue;
             joined->name = joined->name + " (joined)";
+            joined->gainDb = 0;   // each clip's level is in the mix already
+            joined->fadeInSeconds = joined->fadeOutSeconds = 0;
             joined->offsetSeconds = 0;
             joined->lengthSeconds = spanSec;
         }

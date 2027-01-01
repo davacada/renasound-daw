@@ -76,6 +76,7 @@ bool parse (const juce::var& a, S& s, juce::String& error)
             t.id = (int) num (v["id"], 0); t.name = v["name"].toString(); t.kind = v["kind"].toString(); t.instrument = v["instrument"].toString();
             t.role = roleFromId (v["identification"]["role"].toString());
             t.conf = num (v["identification"]["confidence"], 0); t.setByUser = (bool) v["identification"]["setByUser"];
+            t.prio = priorityFromId (v["identification"]["priority"].toString());
             t.L = num (v["postFaderLoudnessLufs"], -150);
             t.vol = num (v["volume"], 1); t.pan = num (v["pan"], 0);
             t.volAuto = (bool) v["automation"]["volume"]; t.panAuto = (bool) v["automation"]["pan"];
@@ -116,12 +117,22 @@ Knobs readKnobs (const juce::var& st, const juce::var& analysis, const S& s)
     auto knob = [&st] (const char* id) { return juce::jlimit (0.0f, 1.0f, num (st[id], 0.5f)); };
     juce::StringArray names; for (auto& t : s.tracks) names.add (t.name);
     k.direction = st["direction"].toString();
-    const auto d = readDirection (k.direction, names);
+    k.intent = readMixIntent (k.direction, names);
+    const auto& d = k.intent;
     k.warmth = juce::jlimit (0.0f, 1.0f, knob ("warmth") + d.warmth * 0.5f);
     k.intensity = knob ("intensity");
     k.space = juce::jlimit (0.0f, 1.0f, knob ("space") + d.space);
     k.w = juce::jlimit (-1.0f, 1.0f, (knob ("warmth") - 0.5f) * 2.0f + d.warmth);
-    k.keep = d.keep; k.roleDb = d.roleDb; k.nameDb = d.nameDb; k.punch = d.punch; k.heard = d.heard;
+    k.punch = d.punch; k.heard = d.describe();
+    // what each part is in the song: the analysis, the person's choice in PARTS, then what the direction says
+    for (auto& t : s.tracks)
+    {
+        Priority p = t.prio;
+        if (auto* pr = st["priorities"].getDynamicObject())
+            if (auto v = pr->getProperty (juce::String (t.id)); ! v.isVoid()) { auto q = priorityFromId (v.toString()); if (q != Priority::Unknown) p = q; }
+        if (auto q = d.priorityFor (t.role, t.name); q != Priority::Unknown) p = q;
+        k.prio[t.id] = p;
+    }
     const auto g = st["genre"].toString();
     if (g.isEmpty() || g == "automatic") { k.genre = &guessGenre (analysis, k.genreReasons); k.genreGuessed = true; }
     else k.genre = &genreById (g);
@@ -132,6 +143,56 @@ Knobs readKnobs (const juce::var& st, const juce::var& analysis, const S& s)
     k.iterations = juce::jlimit (1, 5, (int) num (st["iterations"], 3));
     k.inFull = (bool) st["inFull"];
     return k;
+}
+
+// -----------------------------------------------------------------------------
+float usualOffset (Role r, Priority p, const Genre* g)
+{
+    float o;
+    switch (r)
+    {
+        case Role::LeadVocal:    o = 0.0f; break;
+        case Role::BackingVocal: o = -6.0f; break;
+        case Role::Kick:         o = -1.0f; break;
+        case Role::Drums:        o = -1.0f; break;
+        case Role::Snare:        o = -3.5f; break;
+        case Role::Bass:         o = -3.0f; break;
+        case Role::Percussion:   o = -9.0f; break;
+        case Role::HiHat:        o = -11.0f; break;
+        case Role::Harmonic:     o = -6.0f; break;
+        case Role::Lead:         o = -2.0f; break;
+        case Role::Fx:           o = -9.0f; break;
+        default:                 o = -7.0f; break;
+    }
+    if (g != nullptr) if (auto it = g->levelDelta.find (r); it != g->levelDelta.end()) o += it->second;
+    switch (p)
+    {
+        case Priority::Foreground:  o = juce::jmax (o, -2.0f); break;                               // up where the main thing sits
+        case Priority::Atmospheric: o = juce::jmin (o - 3.0f, -9.0f); break;                        // behind everything
+        case Priority::Foundation:  if (r == Role::HiHat || r == Role::Percussion) o += 3.0f; break; // the groove, not decoration
+        default: break;
+    }
+    return o;
+}
+
+const T* levelAnchor (const S& s)
+{
+    const T* a = s.lead();
+    if (a == nullptr) for (auto& t : s.tracks) if (t.usable() && (t.role == Role::Kick || t.role == Role::Drums) && (a == nullptr || t.L > a->L)) a = &t;
+    if (a == nullptr) for (auto& t : s.tracks) if (t.usable() && (a == nullptr || t.L > a->L)) a = &t;
+    return a;
+}
+
+float levelGap (const S& s, const Knobs& k, const T& t)
+{
+    const T* a = levelAnchor (s);
+    if (a == nullptr || a == &t || ! t.usable()) return 0;
+    const float refL = a->L - usualOffset (a->role, k.priorityOf (*a), k.genre) - k.wishDb (*a);
+    const float target = refL + usualOffset (t.role, k.priorityOf (t), k.genre) + k.wishDb (t);
+    const float half = windowHalf (k.priorityOf (t), k.intensity);
+    if (t.L < target - half) return target - half - t.L;
+    if (t.L > target + half) return target + half - t.L;
+    return 0;
 }
 
 // -----------------------------------------------------------------------------

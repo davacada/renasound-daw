@@ -1,4 +1,4 @@
-# sugar. — the intelligent sound engine (Sugar 0.2)
+# sugar. — the intelligent sound engine (Sugar 0.3, in progress)
 
 Sugar is RENASOUND's mixing and mastering assistant. It **listens** to the whole song, **works out which part
 is which** (and lets you correct it), **proposes** changes with a reason for each, **tries the proposal in a
@@ -21,7 +21,8 @@ Everything runs on your computer. There is no account, no API key and no network
 | `Source/Sugar/SugarEvaluate.h/.cpp` | Evaluation loop, Full Sugar, merging stages into one plan, `sugar.evaluation/1` |
 | `Source/Sugar/SugarGenre.h/.cpp` | Genre profiles, the automatic guess, loudness presets, tonal targets |
 | `Source/Sugar/SugarLocal.h/.cpp` | Shared parts of the local engine (reading the analysis, knobs, the EQ builder) |
-| `Source/Sugar/SugarBalance.cpp` | Balance, the creative-direction reader, the provider itself |
+| `Source/Sugar/SugarBalance.cpp` | Balance and the provider itself |
+| `Source/Sugar/SugarIntent.h/.cpp` | 0.3: the creative direction read into rules (`MixIntent`), and what each part is in the song (`Priority`) |
 | `Source/Sugar/SugarClean.cpp` | Clean |
 | `Source/Sugar/SugarMix.cpp` | Mix |
 | `Source/Sugar/SugarMaster.cpp` | Master |
@@ -317,6 +318,87 @@ Agreement is within 0.05 LU and 0.1 dB TP. LRA is an EBU-style approximation (3 
 
 ---
 
+## 8b. Sugar 0.3, stage 1: intent, musical hierarchy and adaptive balance
+
+### The direction, read into rules
+
+The creative direction is read into a list of rules (`MixIntent`, `Source/Sugar/SugarIntent.cpp`). Each rule names a part,
+or a kind of part, or a track by its own name, and says **what about it** the person cares about:
+
+| Said | Rule | What it allows and stops |
+|---|---|---|
+| "leave the bass alone", "don't touch", "no toques", a bare "keep the ukulele" | Exclude | nothing at all changes on that part |
+| "keep the vocal level", "don't turn the vocal down" | ProtectLevel | the fader stays; compensation after processing goes to the effect's own output instead |
+| "keep the guitar's natural sound / character / tone" | PreserveCharacter | no tone EQ, compression, transient shaping, saturation or widening; level, pan and corrective EQ still allowed |
+| "keep the reverb on the vocals", "keep its effects" | ProtectEffects | no new space effects, no changes to the ones it has |
+| "don't EQ / cut / compress", "dry vocals" | NoEq / NoCuts / NoDynamics / NoSpace | only that kind of processing |
+| "vocals up a bit", "bass down 2 dB" | Level | +1.5 dB for "a bit", ±2.5 dB by default, ±4 for "a lot", or the dB said |
+| "more present / clearer / forward / melodic" | Presence | level first, then a presence boost |
+| "keep the kick punchy" | Punch (keep) | the kick's punch is looked after: it is **not** excluded, it can still be levelled and corrected, it gets no EQ cut at the bass's fundamental, and Punch is added only if it measures short of the genre |
+| "more weight / warm / fat" | Weight | a shelf, never a cut elsewhere; the bass gets no cut at the kick |
+| "tight / controlled" | Tight | compression welcome where parts jump |
+| "kick and bass are fighting", "separate them", "distinguishable" | Resolve | those two are checked first, with a lower masking threshold |
+| "the piano is the star", "pads in the background", "the percussion drives the groove" | SetPriority | foreground / atmosphere / rhythmic foundation |
+
+Clauses are split on punctuation, "but" and "then", and on "and" / "y" only when both halves say something of
+their own ("keep the kick punchy and the bass warm" is two rules, and the second one keeps the verb "keep";
+"leave the guitar and the piano alone" is one rule for both). "Them" after a clause that named two parts means
+those two. Spanish and English words are both read. Words that were not used are listed.
+
+**What this is and isn't:** a keyword and phrase reader with clause splitting and negation. It doesn't understand
+sentences. That's why the window shows, under the direction box, exactly what it understood (and which words it
+didn't use) before anything runs, and the proposal's first note repeats it.
+
+### What each part is in the song
+
+Each part gets a **priority**, separate from what it is: foreground, supporting, rhythmic foundation or atmosphere
+(`assignPriorities`, in the analysis):
+
+- the lead vocal is foreground;
+- kick, snare, drums and bass are the rhythmic foundation;
+- hats and percussion are foundation when they hit often with clear attacks (≥ 2 a second, ≥ 6 dB), otherwise supporting;
+- a lead instrument is foreground when there's no lead vocal;
+- chords / keys are atmosphere when sustained and soft-edged, the foreground when they're the loudest melodic part and nothing else leads, otherwise supporting;
+- effects parts are atmosphere.
+
+The reasons are in the PARTS tab, where a click on a part sets it (a submenu next to the role). A priority said in
+the direction shows there too, marked "(direction)". Order of say: the analysis, then the PARTS tab, then the direction.
+
+### Adaptive balance: windows, level first
+
+- **Windows, not targets.** Balance gives each part a window (±1.5 LU, ±1.0 for the foreground, a little wider at low
+  Intensity) around where that kind of part usually sits against the anchor, moved by its priority (foreground
+  up where the main thing is, atmosphere at least 9 LU behind, foundation percussion 3 LU up) and by the person's
+  level wishes. A part inside its window doesn't move; a part outside moves toward the nearest edge, not the centre.
+- **Kick and bass keep their distance.** When the kick hits its limit, the bass follows so the two keep the genre's
+  usual distance instead of the bass being left under the kick.
+- **Level before EQ (Mix).** A part that is lost because it is too quiet for what it is comes up on its fader
+  before anything is cut from the parts around it:
+  - a vocal under its window comes up (at most 3 dB), and presence EQ is added only for what's still missing;
+  - in masking, the part that matters more comes up first when it's under its window; otherwise the one that matters less gets the cut;
+  - a bass more than 2 LU further under the kick than the genre has it comes up (at most 4 dB) and then gets no cut at the kick.
+- **Kick and bass without thinning the bass.** The bass gets a dip at the kick's fundamental only when it is as loud as the kick on the kick's hits (median ≥ -1 dB), and the dip is dynamic (only while the bass is loud there), so its weight stays. When the kick already leads, Sugar says so and cuts nothing.
+- **After processing.** The evaluation re-measures every part and compensates (fader, or the effect's output for protected or automated faders), and a bass that measures under its window after processing gets level, not a deeper cut. These are K-weighted loudness measurements (LUFS), not hearing.
+
+### Benchmark: Cumbia Sucia (measured)
+
+The Cumbia Sucia session (24 tracks) with the bass pulled 7 dB down, Full Sugar, genre Latin / Cumbia, direction
+"a clean, controlled, powerful modern Latin mix; keep the kick punchy and the bass melodic, clearly distinguishable kick and bass":
+
+| | bass − kick (LU) | bass at the kick's hits (median) | EQ cuts on the bass | EQ cuts on the kick |
+|---|---|---|---|---|
+| before | -7.3 | -6.7 dB | | |
+| Full Sugar, with the direction | -1.4 | -1.7 dB | none (only the 25 Hz subsonic filter from Clean) | none |
+| Full Sugar, no direction | -0.9 | -1.4 dB | none (only the 25 Hz subsonic filter) | -1.5 dB at the bass's 95 Hz |
+
+The bass got +5.2 dB of fader (Balance kept it with the kick instead of pulling it down with everything else); the
+kick kept its punch. On the same session balanced first and the bass 11 dB down, Mix alone raised the bass +4 dB
+(bass − kick from -6.0 to -2.0 LU) and cut nothing from it.
+
+Sugar can't hear whether the kick and bass *sound* distinguishable. What it measures is the loudness distance
+between them and the bass's level at the kick's hits. The benchmark shows it now solves this case with level
+rather than cuts. It doesn't show that the result sounds right: that still needs a listen.
+
 ## 9. Tests (RenderTest)
 
 | Mode | What it checks |
@@ -324,13 +406,17 @@ Agreement is within 0.05 LU and 0.1 dB TP. LRA is an EBU-style approximation (3 
 | `--sandbox <project>` | The sandbox renders bit-identically to the project, never takes the project's lock, resets exactly, and leaves the project untouched. |
 | `--sugaran <project> [out.json]` | Prints the 0.2 analysis. |
 | `--sugar2 <project> <balance\|clean\|mix\|master\|full> [genre] [target] [outdir] [direction]` | The whole pipeline: evaluation in the sandbox; the project untouched meanwhile; validation against the real project; applying; a render of the real project matching the sandbox's measurement; A equal to before; undo restoring the project's fingerprint exactly. Writes `analysis.json`, `instructions.json`, `evaluation.json`, `before.wav` and `after.wav`. |
+| `--sugar3intent` | 0.3: 21 directions read into rules (exclusion vs protecting a level vs keeping a quality, "and" lists, Spanish, track names, unknown words), the priority offsets and the level window. |
+| `--sugar3propose <analysis.json> <mode> [direction]` | 0.3: the local engine's first proposal for a saved analysis, printed (no audio). |
 | `--sugarsafety <project>` | Cancellation (and the same sandbox working afterwards); a missing plugin and a deleted audio file reported; muted tracks left alone; 12 hostile or broken instruction sets refused; 2000 instructions capped; a fader move making a proposal stale (and fitting again when put back); a different project refusing it; Clean run twice adding nothing; undo restoring the project. |
 
 ---
 
 ## 10. Known limits (0.2)
 
-- Masking is measured, but Sugar's answer is a static complementary EQ cut: no sidechain ducking. When kick and bass still overlap, it says so.
+- Masking is measured; the answers are level, a static complementary cut, or (kick and bass) a dynamic dip. Sidechain comes with Unmask (0.3, stage 2).
+- The direction reader (0.3) is keywords and phrases with clauses and negation, not sentence understanding. What it understood is always shown.
+- Master mode still judges tone against the genre's tonal target by itself (it cut 2.5 dB of lows on the benchmark): mastering intelligence is 0.3 stage 7.
 - Sections are fixed 4-bar phrases from the tempo. There are no verse/chorus labels and no per-section automation.
 - Resonance, mud and harshness detection are measured heuristics. Sustained notes can look like resonances: the evaluation removes
   cuts that turn out to be the part itself, but a careful listen is still worth it.

@@ -25,6 +25,12 @@ juce::var Settings::toVar() const
     o->setProperty ("customLufs", customLufs);
     o->setProperty ("ceilingDbtp", ceilingDbtp);
     o->setProperty ("iterations", iterations);
+    if (! priorities.empty())
+    {
+        auto* pr = new juce::DynamicObject();
+        for (auto& [id, p] : priorities) pr->setProperty (juce::String (id), p);
+        o->setProperty ("priorities", juce::var (pr));
+    }
     return juce::var (o);
 }
 

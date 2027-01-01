@@ -88,7 +88,7 @@ bool refine (Plan& plan, const S& before, const S& after, const Knobs& k, int it
                     }
                     if (undone) continue;   // measure again before touching the fader
                 }
-            if (! b->volAuto)
+            if (! b->volAuto && k.may (*b, Proc::Level))
             {
                 auto* c = trackChange (plan, id);
                 const float now = c != nullptr && c->volume ? *c->volume : b->vol;
@@ -118,14 +118,14 @@ bool refine (Plan& plan, const S& before, const S& after, const Knobs& k, int it
                 auto* mk = paramOf (*comp, "makeup");
                 const float v = juce::jlimit (0.0f, 24.0f, (mk ? *mk : 0.0f) + dev);
                 setParam (*comp, "makeup", v);
-                notes.add (round + b->name + " (automated fader): compressor makeup " + juce::String (v, 1) + " dB.");
+                notes.add (round + b->name + (b->volAuto ? " (automated fader)" : " (level kept as asked)") + ": compressor makeup " + juce::String (v, 1) + " dB.");
                 changed = true;
             }
             else if (auto* eq = findInsert (plan, id, "builtin:dyneq"))
             {
                 auto* o = paramOf (*eq, "output");
                 setParam (*eq, "output", juce::jlimit (-18.0f, 18.0f, (o ? *o : 0.0f) + dev));
-                notes.add (round + b->name + " (automated fader): EQ output " + signedDb (dev) + ".");
+                notes.add (round + b->name + (b->volAuto ? " (automated fader)" : " (level kept as asked)") + ": EQ output " + signedDb (dev) + ".");
                 changed = true;
             }
         }
@@ -165,21 +165,35 @@ bool refine (Plan& plan, const S& before, const S& after, const Knobs& k, int it
                 notes.add (round + "the vocal is still " + juce::String (-after.vocal.presenceToRestDb, 1) + " dB under the rest where words live; +1 dB.");
                 changed = true;
             }
-        // kick and bass still on top of each other: a deeper cut in the bass at the kick
-        if (before.kickBass.valid && after.kickBass.valid && after.kickBass.overlap > 0.35f && after.kickBass.overlap > before.kickBass.overlap - 0.1f)
+        // kick and bass still on top of each other: level first when the bass is now too quiet for what it is, a deeper
+        // (dynamic) dip at the kick only when the bass still covers the kick's hits
+        const T* bassAfter = after.find (before.kickBass.bassId);
+        const bool bassLow = bassAfter != nullptr && ! k.inFull && levelGap (after, k, *bassAfter) >= 1.0f;
+        if (before.kickBass.valid && after.kickBass.valid && bassLow && k.may (*bassAfter, Proc::Level))
+            if (auto it = plan.intentDb.find (bassAfter->id); it == plan.intentDb.end() || it->second < 3.0f)
+            {
+                const float up = juce::jmin (1.5f, levelGap (after, k, *bassAfter));
+                plan.intentDb[bassAfter->id] += up;
+                notes.add (round + bassAfter->name + " measured " + juce::String (levelGap (after, k, *bassAfter), 1) + " LU under its window: " + signedDb (up) + " (level, not EQ).");
+                changed = true;
+            }
+        if (before.kickBass.valid && after.kickBass.valid && ! bassLow && after.kickBass.overlap > 0.35f && after.kickBass.overlap > before.kickBass.overlap - 0.1f
+            && after.kickBass.bassOverKickDb > -1.0f)
             if (auto* eq = findInsert (plan, before.kickBass.bassId, "builtin:dyneq"))
                 for (int n = 1; n <= 6; ++n)
                 {
-                    auto* fr = paramOf (*eq, "freq" + juce::String (n)); auto* g = paramOf (*eq, "gain" + juce::String (n));
+                    auto* fr = paramOf (*eq, "freq" + juce::String (n));
+                    const bool dyn = paramOf (*eq, "dyn" + juce::String (n)) != nullptr && *paramOf (*eq, "dyn" + juce::String (n)) > 0.5f;
+                    auto* g = paramOf (*eq, (dyn ? "range" : "gain") + juce::String (n));
                     if (fr == nullptr || g == nullptr || std::abs (*fr - before.kickBass.kickHz) > 2.0f) continue;
                     if (*g <= -4.5f)
                     {
-                        plan.notes.addIfNotAlreadyThere ("Kick and bass still share the low end on most hits. EQ has done what it should; a sidechain (Compressor or Gater keyed from the kick on the bass) would separate them further.");
+                        plan.notes.addIfNotAlreadyThere ("Kick and bass still share the low end on most hits. EQ has done what it should without thinning the bass; Unmask's sidechain (coming in the next stage) separates them in time instead.");
                         break;
                     }
                     *g = juce::jmax (-4.5f, *g - 1.0f);
                     eq->why << " Deepened to " << signedDb (*g) << " after measuring.";
-                    notes.add (round + "kick and bass still overlap on " + juce::String (juce::roundToInt (after.kickBass.overlap * 100)) + "% of hits; bass cut at " + hzText (*fr) + " now " + signedDb (*g) + ".");
+                    notes.add (round + "kick and bass still overlap on " + juce::String (juce::roundToInt (after.kickBass.overlap * 100)) + "% of hits; bass dip at " + hzText (*fr) + " now " + signedDb (*g) + ".");
                     changed = true;
                     break;
                 }

@@ -161,6 +161,46 @@ int featureTests (int argc, char** argv)
         return ok ? 0 : 1;
     }
 
+    if (mode == "--featclipgain")
+    {
+        // the Editor's Clip box: a clip's own gain, in playback, in a rendered part, and in the project file
+        bool ok = true;
+        AudioCache cache; Project p (cache); AudioEngine engine (p);
+        p.bpm = 120;
+        const double sr = 48000;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rs-feat-clipgain");
+        dir.deleteRecursively(); dir.createDirectory();
+        juce::AudioBuffer<float> tone (2, (int) (sr * 2));
+        for (int i = 0; i < tone.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch) tone.setSample (ch, i, 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr));
+        auto f = writeWav (dir.getChildFile ("tone.wav"), tone, sr);
+        auto t = p.addTrack (Track::Type::Audio);
+        t->volume = 1.0f;
+        auto c = p.addAudioClip (t->id, f, 0);
+        juce::String e;
+        engine.prepareAllOffline();
+        auto rms = [&]
+        {
+            juce::AudioBuffer<float> out;
+            ok &= engine.renderMix (out, 0, false, {}, e);
+            const double rate = engine.getSampleRate();
+            return out.getRMSLevel (0, (int) (0.5 * rate), (int) (1.0 * rate));
+        };
+        const float a0 = rms();
+        c->gainDb = -6.0f;
+        const float a6 = rms();
+        ok &= check (std::abs (juce::Decibels::gainToDecibels (a6 / a0) + 6.0f) < 0.05f, "clip gain -6 dB plays 6 dB quieter (" + juce::String (juce::Decibels::gainToDecibels (a6 / a0), 2) + " dB)");
+        auto xml = p.toXml();
+        AudioCache cache2; Project q (cache2);
+        q.fromXml (*xml);
+        ok &= check (! q.tracks.empty() && ! q.tracks[0]->clips.empty() && std::abs (q.tracks[0]->clips[0]->gainDb + 6.0f) < 1.0e-4f, "the gain is saved with the project");
+        c->gainDb = 0.0f;
+        auto xml0 = p.toXml();
+        ok &= check (! xml0->toString().contains ("gain=\""), "0 dB isn't written (older versions read the file the same)");
+        std::cout << (ok ? "ALL OK" : "SOME FAILED") << "\n";
+        return ok ? 0 : 1;
+    }
+
     if (mode == "--featsends")
     {
         bool ok = true;

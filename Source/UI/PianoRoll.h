@@ -1,6 +1,7 @@
 #pragma once
 #include "AppContext.h"
 #include "EditorRuler.h"
+#include "EditorInspector.h"
 
 namespace rs
 {
@@ -47,7 +48,18 @@ private:
     std::unique_ptr<Grid> grid;
     juce::ScrollBar hScroll { false }, vScroll { true };
     juce::ComboBox preset, snapBox;
-    juce::TextButton quantize { "Quantize" }, clearNotes { "Clear" }, scoreButton { "Score" };
+    juce::TextButton quantize { "Quantize" }, clearNotes { "Clear notes" }, scoreButton { "Score" }, notesButton { "Notes" },
+                     velocityButton { "Velocity" }, transposeButton { "Transpose" };
+    juce::Label gridLabel, selNoteLabel;
+    juce::Slider selVelocity;
+    bool velocityEditOpen = false;
+
+    // the side panel (Editor layout B): sound, notes, the selected note
+    EditorSidePanel sidePanel;
+    EditorInspector& inspector = sidePanel.inspector;
+    InspectorToggle inspectorToggle;
+    EditorInspector::Section* selSection = nullptr;
+    void updateSelectedNote();
     EditorRuler ruler { ctx };
     IconButton playClip { "Play clip", IconButton::Icon::Play };
 

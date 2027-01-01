@@ -188,7 +188,7 @@ Plan mergeStages (const std::vector<Plan>& stages, const std::vector<std::vector
                 bool found = false;
                 for (auto& kv : ins.params) if (kv.first == c.param) { kv.second = c.value; found = true; }
                 if (! found) ins.params.push_back ({ c.param, c.value });
-                ins.why << " " << c.why;
+                if (c.why.isNotEmpty() && ! ins.why.contains (c.why)) ins.why << " " << c.why;   // one reason per change, not one per parameter
                 continue;
             }
             bool replaced = false;
@@ -203,8 +203,9 @@ Plan mergeStages (const std::vector<Plan>& stages, const std::vector<std::vector
                 {
                     if (c.volume) x.volume = c.volume;
                     if (c.pan) x.pan = c.pan;
-                    juce::StringArray parts; parts.addTokens (c.why, ".", ""); parts.trim(); parts.removeEmptyStrings();
-                    for (auto& sentence : parts) if (! x.why.contains (sentence)) x.why << " " << sentence << ".";
+                    // sentences end in ". " (a "." inside "+4.0 dB" is not the end of one)
+                    juce::StringArray parts; parts.addTokens ((c.why + " ").replace (". ", "\x01"), "\x01", ""); parts.trim(); parts.removeEmptyStrings();
+                    for (auto& sentence : parts) if (! x.why.contains (sentence)) x.why << " " << sentence << (sentence.endsWithChar ('.') ? "" : ".");
                     merged = true;
                 }
             if (! merged) out.tracks.push_back (c);

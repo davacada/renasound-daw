@@ -2,6 +2,7 @@
 #include "AppContext.h"
 #include "../Pitch.h"
 #include "EditorRuler.h"
+#include "EditorInspector.h"
 
 namespace rs
 {
@@ -81,6 +82,16 @@ private:
     juce::TextButton warpButton { "Warp" }, noiseButton { "Noise reduction" }, silenceButton { "Silence" },
                      removeButton { "Remove" }, newClipButton { "Render to new clip" }, clearSelButton { "Clear selection" };
     juce::Label selLabel;
+    juce::TextButton quantizeButton { "Quantize audio" };
+    juce::Slider gainSlider;
+    bool gainEditOpen = false;
+
+    // the side panel (Editor layout B): selection, pitch, clip
+    EditorSidePanel sidePanel;
+    EditorInspector& inspector = sidePanel.inspector;
+    InspectorToggle inspectorToggle;
+    EditorInspector::Section* selSection = nullptr;
+    juce::Rectangle<int> contentArea;   // everything left of the side panel
     bool selecting = false;
     double selDown = 0;
     juce::Rectangle<int> waveArea() const;
